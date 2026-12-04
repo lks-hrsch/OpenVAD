@@ -86,12 +86,14 @@ Three datasets, all 16 kHz mono (owner, 2026-12-04):
 `bench-prepare` reuses the training package's readers: the published rows and `openvad_train.dataset.audio.load_audio` for the two accuracy datasets (`load_audio` needs ffmpeg for the `file` rows of VoxPopuli and LibriVAD), and `openvad_train.sources.librivad.adapter_small.clips` for `librivad-small`.
 It writes, under `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` on the share:
 
-- `manifest.parquet`: `file_id` (the row's `sample_id`), `n_samples`, `n_frames`, `sha256` of the cached audio, `unit` (the bootstrap unit, below), and the strata the scoring uses (`source`, `condition`, `noise`, `snr_db`, `concat`);
+- `manifest.parquet`: `file_id` (the row's `sample_id`), `n_samples`, `n_frames`, `sha256` of the cached audio, `unit` (the bootstrap unit, below), and the strata the scoring uses (`source`, `condition`, `noise`, `snr_db`, `concat`). For LibriVAD rows the published `snr_db` is null and `condition` is `as_is`, so noise type, SNR and plain or concatenated come from the `sample_id` path (`librivad/<LibriSpeech|LibriSpeechConcat>/test-clean/<Noise>_noise/<snr>/<utt>`); published rows have no clip column, so a clip is the `sample_id` without its `@` suffix;
 - `labels.parquet` (accuracy datasets only): `file_id`, `frame`, `label` (0 non-speech, 1 speech, 2 masked, as published) and `competing` (true where the frame lies inside a segment of a mixed competing talker, from the row's `segments`).
 
 `n_frames` is the length of the row's published `labels`, which the driver's frame count follows.
 
-The audio goes to a local cache, never to the share: `$OPENVAD_BENCH_CACHE`, default `/tmp/openvad-bench` (owner, 2026-12-04), as one float32 WAV per file, the samples `load_audio` returns. All three datasets take about 21 GB. `/tmp` is wiped at every boot, so `bench-prepare` refills only the files that are missing or whose SHA-256 differs from the manifest; setting `OPENVAD_BENCH_CACHE` to a persistent directory avoids the daily refill.
+The audio goes to a local cache, never to the share: `$OPENVAD_BENCH_CACHE`, default `/tmp/openvad-bench` (owner, 2026-12-04), as one float32 WAV per file, the samples `load_audio` returns. All three datasets take about 30 GB (float32 at 16 kHz is 230 MB per hour, 128.6 h). The cache is a temporary local copy in the sense of [ADR 0024](../adr/0024-training-data-licence-policy.md); `OPENVAD_BENCH_CACHE` moves it to another local temporary directory. `/tmp` is wiped at every boot, so `bench-prepare` refills only the files that are missing or whose SHA-256 differs from the manifest.
+
+`bench-prepare` groups rows by their source file, so that each multi-hour VoxPopuli recording (1,273 rows from 480 files) is decoded once per worker.
 
 Bootstrap units (`unit`): the speaker where the row has one; the call for CallHome; the clip for FLEURS, which has no speaker ids; the clean utterance for LibriVAD (the last segment of `sample_id`, as `content_unit` in `dataset/tiers.py`), whose mixtures share their speech (owner, 2026-12-04).
 
@@ -142,7 +144,7 @@ The driver owns everything else:
 
 ## Predictions
 
-- The front runs prediction jobs (one system, dataset and chunk size each) in parallel, one process per physical core, each pinned to one hardware thread of its core with `sched_setaffinity` (owner, 2026-12-04). The topology comes from sysfs; on the workstation that is 12 processes on logical CPUs 0 to 11, with the SMT siblings 12 to 23 idle.
+- The front runs prediction jobs (one system, dataset and chunk size each) in parallel, one process per physical core, each pinned to one hardware thread of its core with `sched_setaffinity` (owner, 2026-12-04). The topology comes from sysfs; on the workstation that is 12 processes on logical CPUs 0 to 11, with the SMT siblings 12 to 23 idle. Memory bounds the parallelism too: each adapter's `system.toml` declares its measured peak RSS per process, and the front starts a job only while the declared RSS of the running jobs stays below the available memory minus 2 GB (the workstation has 30 GB, of which about 14 GB is usually free).
 - A job writes its predictions in parts of a few hundred files; a part is written under a temporary name and renamed, so a job stopped at night resumes at the first missing part.
 - `run_id` is the SHA-256 of: the manifest's SHA-256, chunk samples (left out for non-causal systems), sample rate, system name, version, weights SHA-256, the SHA-256 of the adapter's `uv.lock`, the adapter's source digest and the driver's source digest. Commit, machine and governor are recorded, not hashed.
 - A run lives in `$OPENVAD_DATA_DIR/benchmarks/runs/<system>/<run_id>/` with `predictions/part-NNNN.parquet` (`file_id`, `frame`, `speech_prob`), `events/part-NNNN.parquet` (`file_id`, `emit_sample`, `end_sample`, `prob`) and `meta.json`, written last, which marks a finished run. A finished run is reused unless `--force`.
@@ -162,7 +164,7 @@ Per system, chunk size and dataset:
 
 Per dataset:
 
-- `openvad-medium` is reported as one pooled number over all its rows, competing talkers left in (owner, 2026-12-04). Its rows with a mixed competing talker (2,360, 13%) also report BG-FAR ([ADR 0022](../adr/0022-frame-labels.md)), the share of `competing` frames labelled 0 that a system calls speech, and P_miss on the dominant speaker (owner, 2026-12-04). The labels mark only the dominant speaker as speech while the reference VADs detect any speech; the results note states this task difference beside the numbers. Babble rows have no talker segments and stay in the pooled number only.
+- `openvad-medium` is reported as one pooled number over all its rows, competing talkers left in (owner, 2026-12-04). Its rows with a mixed competing talker (2,360, 13%) also report BG-FAR ([ADR 0022](../adr/0022-frame-labels.md)): the share of `competing` frames labelled 0 (the background talker speaks, the dominant speaker is silent) that a system calls speech; and P_miss on the dominant speaker over the `competing` frames labelled 1, where both talk (owner, 2026-12-04). The 6 dB margin variant of ADR 0022, which needs each mix rendered again without the talker, is deferred (owner, 2026-12-04). The labels mark only the dominant speaker as speech while the reference VADs detect any speech; the results note states this task difference beside the numbers. Babble rows have no talker segments and stay in the pooled number only.
 - `librivad-medium` also reports every threshold-free metric and P_miss per noise type, per SNR and per `concat`, as the LibriVAD paper does.
 
 Results go to `$OPENVAD_DATA_DIR/benchmarks/results/<dataset>.parquet` (one row per system, chunk size and stratum) and a Markdown table beside it, which the command prints.
@@ -177,7 +179,7 @@ Results go to `$OPENVAD_DATA_DIR/benchmarks/results/<dataset>.parquet` (one row 
 - All audio is loaded and cut into chunks before the clock starts; only `push` and `flush` are timed; nothing is written until the end. One warm-up pass precedes the 10 runs.
 - Reported per system and chunk size: mean RTF over the runs with its standard deviation (owner, 2026-12-04), per-push time p50, p99 and max, peak RSS, the bytes of the weights file, and algorithmic latency. An empty detector measures the driver's own overhead, reported beside.
 - The 10 runs must give identical outputs.
-- The first timing pass prints its wall time. Where all systems at 10 runs do not fit one evening, the slow systems drop to 5 runs, and the report says so (proposal).
+- The unit of timing is one system at one chunk size: its warm-up and 10 runs happen in one go, and its `timing.json` is written as soon as it ends (owner, 2026-12-04). A campaign that does not fit one evening resumes the next evening at the first unit without a `timing.json`; governor and boost are recorded per unit, so one table may mix evenings but one unit never does. The first unit prints its wall time; where the campaign would take more than two evenings, the slow systems drop to 5 runs, and the report says so (proposal).
 - `timing.json` per system and chunk size records the build-and-hardware fields (machine, CPU, flags, versions, commit, governor and boost, threads, pinning) and the core of every run. Headline numbers come only from the reference CPU.
 
 ## Output
@@ -194,11 +196,13 @@ Results go to `$OPENVAD_DATA_DIR/benchmarks/results/<dataset>.parquet` (one row 
 
 Made with the implementation:
 
+- [ADR 0004](../adr/0004-project-scope.md) (Accepted): non-causal means needing the whole file, so the non-causal upper bounds are pyannote and LibriVAD ViT, and look-ahead counts as latency; the first baseline is an exception to "thresholds are chosen on dev only"; bootstrap intervals resample the units of [Datasets](#datasets), not files (owner, 2026-12-04). The same "every system except pyannote" wording in `.claude/CLAUDE.md`, `benchmarking/CLAUDE.md` and the prediction spec follows.
 - [ADR 0003](../adr/0003-isolated-benchmark-adapters.md): adapters may depend on the shared `benchmarking/driver` package and still talk to the front through files only; the reference systems add LibriVAD ViT and NeMo MarbleNet v2.0; Silero is pinned at 6.3 (owner, 2026-12-04).
 - [ADR 0020](../adr/0020-evaluation-benchmarks.md):
   - the first baseline uses default thresholds (owner, 2026-12-04);
   - the OpenVAD test set is reported as one pooled number, replacing "reported per dataset" for it (owner, 2026-12-04);
   - look-ahead counts as algorithmic latency, and only whole-file systems are non-causal (owner, 2026-12-04);
+  - the BG-FAR definition of [Scoring](#scoring), also in [ADR 0022](../adr/0022-frame-labels.md), which closes its open question on what BG-FAR computes and defers the 6 dB margin (owner, 2026-12-04);
   - the telephone condition is rendered to files before prediction, since prediction and scoring are separate steps (proposal, replacing "at scoring time").
 - [Benchmark prediction spec](benchmark-predictions.md): predictions in parts per run with `file_id`, the events files, and the `meta.json` keys of this spec.
 - `benchmarking/CLAUDE.md` and `.claude/CLAUDE.md`: the layout, recipes and `OPENVAD_BENCH_CACHE`.
@@ -219,4 +223,5 @@ Made with the implementation:
 - Breakdowns of `openvad-medium` by condition, SNR, codec and band (plan week 16).
 - OpenVAD through the same interface (PyTorch adapter and the Rust engine; ADR 0003's open question).
 - Timing under full-node load (company cluster).
+- BG-FAR with ADR 0022's 6 dB margin against a rendering without the competing talker.
 - False triggers per hour on noise-only and music-only audio, threshold transfer across conditions, MACs per frame.
