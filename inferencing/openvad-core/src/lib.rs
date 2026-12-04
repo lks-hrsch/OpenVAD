@@ -9,6 +9,11 @@ use std::fmt;
 
 use safetensors::{Dtype, SafeTensors};
 
+mod resample;
+mod resample_coefficients;
+
+pub use resample::{GROUP_DELAY_16K, HALF_BAND, decimate_2x, interpolate_2x};
+
 /// Error returned by [`load_f32`].
 #[derive(Debug)]
 pub enum Error {
@@ -66,6 +71,8 @@ pub fn load_f32(bytes: &[u8], name: &str) -> Result<(Vec<usize>, Vec<f32>), Erro
 ///
 /// `input` is `rows * in_features`, `weight` is `out_features * in_features`
 /// and `out_features` is `bias.len()`. The result is `rows * out_features`.
+/// Each output is one `mul_add` chain over the features in ascending order from
+/// a zero accumulator, plus the bias (ADR 0026).
 ///
 /// # Panics
 ///
@@ -85,7 +92,13 @@ pub fn linear(input: &[f32], weight: &[f32], bias: &[f32], in_features: usize) -
             weight
                 .chunks_exact(in_features)
                 .zip(bias)
-                .map(move |(w, b)| row.iter().zip(w).map(|(x, w)| x * w).sum::<f32>() + b)
+                .map(move |(w, b)| {
+                    let mut acc = 0.0_f32;
+                    for (&x, &w) in row.iter().zip(w) {
+                        acc = x.mul_add(w, acc);
+                    }
+                    acc + b
+                })
         })
         .collect()
 }

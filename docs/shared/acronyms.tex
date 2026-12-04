@@ -108,13 +108,14 @@
 \DeclareAcronym{snr}{short = SNR, long = signal-to-noise ratio, definition = {Ratio of signal level to noise level; define per utterance or segment and state the level reference (ITU-T P.56).}}
 \DeclareAcronym{spcen}{short = sPCEN, long = PCEN with learned per-channel smoothing, definition = {PCEN whose per-channel smoothing is learned; LEAF's compression.}}
 \DeclareAcronym{sre}{short = SRE, long = National Institute of Standards and Technology Speaker Recognition Evaluation, definition = {Evaluation series of the National Institute of Standards and Technology for speaker recognition.}}
+\DeclareAcronym{ssn}{short = SSN, long = speech-shaped noise, definition = {Noise with the long-term spectrum of speech; here Gaussian white noise through an all-pole filter fitted to one speaker, as in LibriVAD.}}
 \DeclareAcronym{ssr}{short = SSR, long = silence-to-speech ratio, definition = {Ratio of silence to speech. LibriVAD reports it as a percentage (\textasciitilde{}34\,\%) and also says ``speech-to-silence'', so define it precisely ourselves (e.g.\ share of non-speech frames). Source: LibriVAD.}}
 \DeclareAcronym{stft}{short = STFT, long = short-time Fourier transform, definition = {Fourier transform over short windowed frames.}}
 \DeclareAcronym{stl}{short = STL, long = ITU-T Software Tool Library, definition = {ITU-T G.191 reference tools for speech and audio coding experiments. Source: ITU-T G.191.}}
 \DeclareAcronym{stoi}{short = STOI, long = short-time objective intelligibility, definition = {Intrusive speech intelligibility metric. Source: Taal et al. 2011.}}
 \DeclareAcronym{swc}{short = SWC, long = Spoken Wikipedia Corpora, definition = {Read Wikipedia articles in English, German and Dutch with word alignments (Hamburg FDR record 1875), CC BY-SA 4.0.}}
 \DeclareAcronym{threegpp}{short = 3GPP, long = 3rd Generation Partnership Project, definition = {Standards body for mobile telephony; publishes the AMR, AMR-WB and EVS codecs with their reference code.}}
-\DeclareAcronym{tir}{short = TIR, long = target-to-interference ratio, definition = {Level ratio of the foreground speaker to a competing talker over speech-active frames. Source: Foreground VAD (Yang et al. 2026).}}
+\DeclareAcronym{tir}{short = TIR, long = target-to-interference ratio, definition = {Level ratio of the foreground speaker, over its speech-active samples, to a competing talker, over the samples its segments cover. Source: Foreground VAD (Yang et al. 2026), where the ratio is over speech-active frames.}}
 \DeclareAcronym{vad}{short = VAD, long = voice activity detection, definition = {Detecting whether speech is present.}}
 \DeclareAcronym{vnni}{short = VNNI, long = Vector Neural Network Instructions, definition = {AVX-512 INT8 dot-product instructions.}}
 \DeclareAcronym{vnr}{short = VNR, long = voice-to-noise ratio, definition = {Segmental, auditory-weighted ratio of voice to noise; the label is VNR above a threshold. Source: Braun \& Tashev 2021.}}

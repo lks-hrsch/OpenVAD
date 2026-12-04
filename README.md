@@ -33,8 +33,10 @@ OpenVAD is developed as part of the Master's thesis "Reproducible Real-Time Voic
 Without Nix:
 
 1. Install [rustup](https://rustup.rs) (the toolchain comes from `rust-toolchain.toml`), [uv](https://docs.astral.sh/uv/) and [just](https://just.systems).
-2. Run `git clone --recursive` on this repository, then `uv sync --all-packages`.
-3. Run `cargo test --workspace` and `uv run pytest`.
-4. The thesis builds in the Nix docs shell, see [docs/README.md](docs/README.md).
+2. Clone this repository with a plain `git clone` (not `--recursive`: the Kaldi and MFA submodules under `tools/` are fetched only by `just build-mfa`), then run `just setup`.
+3. Install ffmpeg 8.1.3 built with the AMR encoders, which the dataset builder and its codec tests need (the Nix shells provide it): configure it with `--enable-version3 --enable-libopencore-amrnb --enable-libvo-amrwbenc --enable-libopus --enable-libvorbis` among others; the full configure line is in [data/README.md](data/README.md#ffmpeg-for-dataset-construction).
+   `just check` fails when a codec or construct test would skip for lack of it; without it `uv run pytest` skips some of these tests and fails the rest.
+4. Run `cargo test --workspace` and `uv run pytest`.
+5. The thesis builds in the Nix docs shell, see [docs/README.md](docs/README.md).
 
 With Nix: run `direnv allow`, then `just setup` and `just check`.

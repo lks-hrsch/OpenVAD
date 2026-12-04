@@ -9,7 +9,7 @@ Status: Accepted (2026-10-31)
 - L2 is 1 MB per core (2 MB on the Xeon Platinum 8470) and is the meaningful limit. In 1 MB that is about 250 k parameters in FP32, about 500 k in BF16 (a PyTorch study only, [0016](0016-int8-ptq-optional-pruning-cut.md)) and about 1 M in INT8, minus headroom for state and activations.
 - For a single stream, memory bandwidth is not the bottleneck. The limit matters for p99 per-frame latency and when one core serves many calls.
 
-Machine details are in [build-and-hardware.md](../../notes/build-and-hardware.md).
+Machine details are in [build-and-hardware.md](../notes/build-and-hardware.md).
 
 ## Decision
 

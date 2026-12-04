@@ -16,7 +16,7 @@ The benchmark output is `speech_prob` per 10 ms frame ([spec](../spec/benchmark-
 
 ## Consequences
 
-- Robustness comes from the training data: noise augmentation ([0023](0023-dataset-composition.md)) and telephone channel simulation ([0021](0021-telephone-channel-simulation.md)).
+- Robustness comes from the training data: noise augmentation ([spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources)) and telephone channel simulation ([0021](0021-telephone-channel-simulation.md)).
 
 ## Open questions
 

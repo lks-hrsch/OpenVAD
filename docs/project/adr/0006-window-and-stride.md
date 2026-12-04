@@ -16,7 +16,7 @@ The grid under consideration: window 30 ms with stride 10 / 15 / 30 ms; window 3
 - Strides of 8/15/16/32 ms do not fall on the 10 ms grid; outputs are mapped onto it by causal hold ([spec](../spec/benchmark-predictions.md)).
 - The engine buffers internally up to the model's stride ([0009](0009-native-16khz-and-one-resampler.md)), so the stride sets the minimum latency.
 - Candidate to add: 20 ms × {10, 20} ms (aligned with 20 ms RTP/G.711 packets, verify).
-- The production voicebot feeds its VAD 512-sample blocks at 16 kHz (32 ms); see [build-and-hardware.md](../../notes/build-and-hardware.md).
+- The production voicebot feeds its VAD 512-sample blocks at 16 kHz (32 ms); see [build-and-hardware.md](../notes/build-and-hardware.md).
 
 ## Open questions
 

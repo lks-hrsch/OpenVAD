@@ -21,7 +21,9 @@ In an `Accepted` record, mark only decisions made after the status date.
 
 Numbers are never reused, because code and data manifests cite them.
 A merged record keeps one existing number. A removed number stays listed here, and live links to it are updated in the same change.
-0020, 0023 and 0024 are cited by manifests on the data share and cannot be removed.
+
+Removed: 0023, merged into 0018, 0028 and 0029.
+Raw fetch manifests on the data share still cite "ADR 0023".
 
 Unused numbers: 0007, 0019.
 
@@ -36,6 +38,6 @@ In this order; only the first two are required:
 - `## Deferred`
 - `## References`
 
-Inventory (sizes, counts, URLs, checksums) belongs in `docs/notes/` or `data/README.md`, unless a decision rests on it.
+Inventory (sizes, counts, URLs, checksums) belongs in `docs/project/notes/` or `data/README.md`, unless a decision rests on it.
 
 Acronyms are defined in [`docs/shared/acronyms.tex`](../../shared/acronyms.tex).

@@ -17,13 +17,15 @@ url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [dependency-groups]
-dev = ["pytest", "ruff", "basedpyright"]
+dev = ["pytest", "pytest-xdist", "ruff", "basedpyright"]
+# Rule-based lexicons for languages with an acoustic model and no lexicon (dataset/lexicon.py); not a default group.
+align = ["epitran"]
 
 [tool.ruff]
 line-length = 120
 target-version = "py312"
 src = ["training/src", "training/tests/support", "inferencing/openvad/src", "inferencing/openvad-rs/python"]
-extend-exclude = ["docs"]
+extend-exclude = ["docs", "tools"]
 
 [tool.ruff.lint]
 select = [
@@ -41,12 +43,13 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-# Configure import sorting behavior
+# Configure import sorting behaviour
 force-single-line = false
 lines-after-imports = 2
 
 [tool.basedpyright]
 typeCheckingMode = "standard"
+exclude = ["tools", "**/node_modules", "**/__pycache__", "**/.*"]
 extraPaths = ["training/tests/support"]
 
 [tool.pytest.ini_options]

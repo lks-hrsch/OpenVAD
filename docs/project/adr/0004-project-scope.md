@@ -20,7 +20,7 @@ It must show how far a fully open voice activity detector gets on noisy telephon
 - Every system except pyannote, which is a labelled non-causal upper bound, runs causally through one streaming interface and is fed identical chunks: the harness pushes the same fixed chunk into every system and each adapter buffers internally to its model's native call size.
   The OpenVAD resampler is used for every 8 and 16 kHz conversion; other rates in data preparation use ffmpeg ([0009](0009-native-16khz-and-one-resampler.md)) (owner, 2026-11-04) and outputs map onto the 10 ms grid ([spec](../spec/benchmark-predictions.md)).
 - Algorithmic latency is reported per system, state is reset per file, and the speech prior is reported.
-- The production voicebot runs on the company cluster. Machines and compute are listed in [build-and-hardware.md](../../notes/build-and-hardware.md).
+- The production voicebot runs on the company cluster. Machines and compute are listed in [build-and-hardware.md](../notes/build-and-hardware.md).
 
 ## Consequences
 

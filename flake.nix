@@ -11,8 +11,13 @@
       url = "github:cachix/git-hooks.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # The docs shell builds tudcd-scr from the submodule.
-    self.submodules = true;
+    # The docs shell builds tudcd-scr from this input, not from the docs/tudcd-scr submodule: self.submodules
+    # would make every Nix user fetch the tools/ submodules too. The rev here and the gitlink of
+    # docs/tudcd-scr must name the same commit; change both together (see docs/README.md).
+    tudcd-scr = {
+      url = "github:tud-cd/tudcd-scr/c436bf5dfd1b178316baa2e712b7cbad857dc086";
+      flake = false;
+    };
   };
 
   outputs =
@@ -21,6 +26,7 @@
       nixpkgs,
       rust-overlay,
       git-hooks,
+      tudcd-scr,
     }:
     let
       systems = [
@@ -50,6 +56,45 @@
               pkgs.zlib
             ]
             + ":/run/opengl-driver/lib";
+        };
+
+      # The one ffmpeg of every shell: nixpkgs' ffmpeg 8.1.3 with only what the dataset builder, its tests and
+      # `just fetch ava` use. Everything native (the MP3, Vorbis, FLAC, Opus, AAC and PCM decoders, g722, the
+      # Ogg, Matroska and WAV demuxers, the resampler) is built in whatever the flags. The libraries are the Opus,
+      # AMR-NB and AMR-WB encoders of the stored codec legs (the AMR ones need version3, so GPL stays off), libvorbis
+      # (the codec tests encode Ogg Vorbis with it) and TLS for the AVA S3 mirror. ffmpeg-full loads 291 shared
+      # libraries on every spawn (about 80 ms) and the builder spawns ffmpeg per clip. The same flags, as configure
+      # flags, are in data/README.md for a machine without Nix.
+      ffmpegFor =
+        pkgs:
+        pkgs.ffmpeg_8.override {
+          withFullDeps = false;
+          withSmallDeps = false;
+          withHeadlessDeps = false;
+          withGPL = false;
+          withVersion3 = true;
+          withOpus = true;
+          withVorbis = true;
+          withOpencoreAmrnb = true;
+          withVoAmrwbenc = true;
+          withGnutls = true;
+          withZlib = true;
+          withNetwork = true;
+          # Off, ffmpeg 8.1.3 fails to compile libavutil/tests/pixelutils.c.
+          withPixelutils = true;
+          # Both on in ffmpeg-full. Hardcoded tables replace tables generated at run time with a libm that may round differently.
+          withHardcodedTables = true;
+          withSafeBitstreamReader = true;
+          buildFfmpeg = true;
+          buildFfprobe = true;
+          buildAvcodec = true;
+          # Off, tools/uncoded_frame fails to link.
+          buildAvdevice = true;
+          buildAvformat = true;
+          buildAvfilter = true;
+          buildAvutil = true;
+          buildSwresample = true;
+          buildSwscale = true;
         };
 
       # TeX Live set for the thesis; extend only when LuaLaTeX reports "file not found".
@@ -94,7 +139,7 @@
         pkgs.stdenvNoCC.mkDerivation {
           pname = "tudcd-scr";
           version = "0.7.1";
-          src = ./docs/tudcd-scr;
+          src = tudcd-scr;
           nativeBuildInputs = [ (pkgs.texliveBasic.withPackages (ps: [ ps.l3build ])) ];
           buildPhase = "HOME=$TMPDIR l3build unpack";
           installPhase = ''
@@ -133,7 +178,6 @@
               };
             };
             nixfmt.enable = true;
-            typos.enable = true;
             end-of-file-fixer.enable = true;
             trim-trailing-whitespace.enable = true;
             check-added-large-files = {
@@ -171,18 +215,44 @@
                 rust
                 pkgs.maturin
                 pkgs.uv
-                pkgs.ffmpeg
+                (ffmpegFor pkgs)
                 pkgs.python312
                 pkgs.just
-                pkgs.typos
                 pkgs.nixfmt
-              ];
+              ]
+              # Praat is the owner's hand-check labelling tool (ADR 0025), runs as a tool, never enters the release (Linux only in nixpkgs).
+              ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.praat ];
               inherit (hooksFor system true) shellHook;
             }
           );
         in
         {
           inherit default;
+          # Tools for `just build-mfa` (tools/README.md): enter with `nix develop .#align`.
+          align = pkgs.mkShell (
+            shellEnv pkgs
+            // {
+              inputsFrom = [ default ];
+              packages = [
+                pkgs.cmake
+                pkgs.curl
+                pkgs.sqlite
+                (pkgs.postgresql.withPackages (ps: [ ps.pgvector ]))
+              ];
+            }
+            // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+              OPENBLAS_ROOT = pkgs.symlinkJoin {
+                name = "openblas-root";
+                paths = [
+                  # Not pkgs.openblas: on x86_64 that is ILP64 (64-bit integers) and Kaldi passes 32-bit ones.
+                  pkgs.openblasCompat
+                  pkgs.openblasCompat.dev
+                  # Kaldi links -lgfortran with OpenBLAS.
+                  pkgs.gfortran.cc.lib
+                ];
+              };
+            }
+          );
           docs = pkgs.mkShell (
             shellEnv pkgs
             // {

@@ -54,9 +54,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 
 ## Build and hardware rules
 
-Details and machine tables: `docs/notes/build-and-hardware.md`.
-
-None of the kernel tiers, `OPENVAD_KERNEL`, golden checksums, the 2:1 resampler or the streaming API exist yet; add each with its first user.
+Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 
 - PyTorch comes only as uv wheels pinned in `uv.lock`, never from nixpkgs.
 - Release artifacts (wheels) target the generic baselines and select SIMD kernels at runtime.
@@ -76,7 +74,7 @@ None of the kernel tiers, `OPENVAD_KERNEL`, golden checksums, the 2:1 resampler 
 - Timing and RTF are measured on CPU only, never GPU. On the TU Dresden HPC, CPU timing runs on Barnard (Sapphire Rapids CPU nodes), not Capella (GPU nodes); headline RTF comes from the reference CPU (the workstation, see the notes).
 - Every benchmark report records machine, CPU, flags, tier, versions, commit, governor/boost, threads and pinning (fields in the notes).
 - The engine runs one stream on one thread; benchmarks pin one thread per stream on Linux.
-- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`.
+- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements only scalar code: the 2:1 resampler, `linear` and the safetensors loader `load_f32`; the streaming API, rate checks, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
 - Speed baselines: Silero on ONNX Runtime with `intra_op_num_threads = 1`; PyTorch with `torch.set_num_threads(1)`.
 
 ## Working rules
@@ -84,7 +82,7 @@ None of the kernel tiers, `OPENVAD_KERNEL`, golden checksums, the 2:1 resampler 
 - KISS and YAGNI: build nothing without a present user; defer it and list it.
 - Conventional Commits.
 - Never use the em dash character.
-- Tests mirror the implementation tree and keep its file names: `training/src/openvad_train/fetch/callhome.py` is tested by `training/tests/openvad_train/fetch/callhome.py`, and a crate's `src/lib.rs` by its `tests/lib.rs`. Helpers shared across test files live in `training/tests/support/`. Never add an `__init__.py` under a tests tree: pytest would import it as the real package and shadow it, so code in a package's `__init__.py` keeps a `test_*.py` file.
+- Tests mirror the implementation tree and keep its file names: `training/src/openvad_train/sources/callhome/fetch.py` is tested by `training/tests/openvad_train/sources/callhome/fetch.py`, and a crate's `src/lib.rs` by its `tests/lib.rs`. Helpers shared across test files live in `training/tests/support/`. Never add an `__init__.py` under a tests tree: pytest would import it as the real package and shadow it, so code in a package's `__init__.py` keeps a `test_*.py` file.
 
 ## Language
 
@@ -95,6 +93,7 @@ None of the kernel tiers, `OPENVAD_KERNEL`, golden checksums, the 2:1 resampler 
 ## Design records
 
 - Design decisions are ADRs, one decision per record. Before writing or changing one, read `docs/project/adr/README.md` for the status values and the rule that only the owner changes a status.
+- New specs go to `docs/project/spec/`, never `docs/superpowers/`. Implementation plans stay uncommitted in `.superpowers/plan/`.
 - `docs/shared/acronyms.tex` is the single source of truth for acronyms. Every new acronym gets `short`, `long` and `definition` there.
 
 ## Repo map
@@ -103,23 +102,22 @@ None of the kernel tiers, `OPENVAD_KERNEL`, golden checksums, the 2:1 resampler 
 - `inferencing/openvad-core`: Rust inference engine.
 - `inferencing/openvad-rs`: PyO3 bindings.
 - `inferencing/fixtures`: parity fixtures.
-- `training/`: the `openvad_train` package (dataset fetchers, smoke fixture and docs exports so far).
+- `training/`: the `openvad_train` package with dataset fetchers, the `dataset/` construction pipeline (per-source stages, `just dataset`), the smoke fixture and docs exports.
+- `tools/`: MFA and Kaldi as shallow submodules, `tools/mfa` (the uv project that builds them), `tools/README.md`.
 - `benchmarking/`: conventions only (`CLAUDE.md`), no adapters yet.
-- `docs/`: thesis, ADRs and specs (`docs/project/`); see `docs/README.md`.
-- `docs/notes`: build and hardware, dataset, forced-alignment and speech-quality notes.
-- `docs/superpowers/`: historical datasets design and plan (superseded).
+- `docs/`: thesis and shared LaTeX sources; see `docs/README.md`.
+- `docs/project/`: ADRs (`adr/`), specs, some of them historical designs (`spec/`), and notes and research findings (`notes/`); the full layout is in the [repository structure spec](../docs/project/spec/repo-structure.md).
 - `data/`: git-ignored data and weights, only `data/README.md` is committed.
 - `justfile`, `flake.nix`, `Cargo.toml`, `pyproject.toml`, `rust-toolchain.toml`: build and environment.
 
 ## `just` recipes
 
-- `just setup`: fetch submodules and install the Python workspace.
+- `just setup`: fetch the `docs/tudcd-scr` submodule and install the Python workspace (never clones `tools/`).
 - `just fmt`: format all code.
-- `just check`: lint and type-check everything, plus fixtures, the engine guard and tests.
+- `just check`: lint and type-check everything, plus the lockfile check, the large-file guard, fixtures, the engine guard and tests.
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
-- `just fixtures`: regenerate the parity fixture.
-- `just check-fixtures`: fail if the committed fixture is stale.
+- `just fixtures`: regenerate the parity fixture (`just check` fails if the committed one is stale).
 - `just lint-py`: lint, format-check and type-check Python.
 - `just test-rs`: run Rust tests.
 - `just lint-rs`: check Rust formatting and clippy.
@@ -127,4 +125,7 @@ None of the kernel tiers, `OPENVAD_KERNEL`, golden checksums, the 2:1 resampler 
 - `just thesis`: build the thesis PDF into `docs/thesis/build`.
 - `just watch <doc>`: rebuild a document on every save.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
+- `just dataset <stage>`: run one dataset construction stage (`python -m openvad_train.dataset`); every stage is listed in `data/README.md`.
+- `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
+- `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
 - `just skills`: restore the Claude skills pinned in `skills-lock.json` (needs Node).

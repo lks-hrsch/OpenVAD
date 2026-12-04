@@ -4,7 +4,7 @@ Status: Accepted (2026-11-04)
 
 ## Context
 
-The engine is hand-written ([0001](0001-no-onnx-in-engine.md)) and the wheel for each architecture must run correctly on every machine of that architecture in [build-and-hardware.md](../../notes/build-and-hardware.md): Zen 4, Zen 5 (possible upgrade), Apple M3 Pro, Sapphire Rapids and Cascade Lake.
+The engine is hand-written ([0001](0001-no-onnx-in-engine.md)) and the wheel for each architecture must run correctly on every machine of that architecture in [build-and-hardware.md](../notes/build-and-hardware.md): Zen 4, Zen 5 (possible upgrade), Apple M3 Pro, Sapphire Rapids and Cascade Lake.
 Wide SIMD pays off at VAD size (hidden size 64 to 128) only with a batch API across concurrent streams, because per-call overhead dominates.
 Cascade Lake lowers its clock under heavy 512-bit instructions, and the slowdown also affects other services on that core.
 
@@ -47,7 +47,8 @@ In implementation order:
 
 ## Consequences
 
-- The tiers, `OPENVAD_KERNEL`, golden checksums, the 2:1 resampler and the streaming API do not exist yet; each is added with its first user.
+- No second tier, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The 2:1 resampler exists in the scalar tier only ([0009](0009-native-16khz-and-one-resampler.md)).
+- The first golden checksum is the bitwise known vector in `inferencing/openvad-core/tests/resample.rs`: 80 fixed input samples, and the exact `f32` bit patterns of the 40 decimated outputs and of the 80 interpolated outputs of its first 40 samples, compared on every machine. It covers the resampler only, with a fixed input vector rather than a test file. Test 1 (every tier against `scalar`) waits for a second tier.
 
 ## Open questions
 
@@ -57,4 +58,4 @@ In implementation order:
 
 ## References
 
-- [build-and-hardware.md](../../notes/build-and-hardware.md): ISA matrix, kernel tiers and determinism rules.
+- [build-and-hardware.md](../notes/build-and-hardware.md): ISA matrix, kernel tiers and determinism rules.

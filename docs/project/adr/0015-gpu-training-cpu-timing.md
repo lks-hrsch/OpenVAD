@@ -6,7 +6,7 @@ Status: Accepted (2026-10-30)
 
 The experiments need many runs × seeds ([0017](0017-experiment-budget.md)).
 The production target and the Rust engine are CPU only.
-Training GPUs are the RTX 4090 (workstation, sm_89) and the NVIDIA H100 (TU Dresden HPC Capella, sm_90, blocked for training until the owner decides otherwise, [0024](0024-training-data-licence-policy.md)); see [build-and-hardware.md](../../notes/build-and-hardware.md).
+Training GPUs are the RTX 4090 (workstation, sm_89) and the NVIDIA H100 (TU Dresden HPC Capella, sm_90, blocked for training until the owner decides otherwise, [0024](0024-training-data-licence-policy.md)); see [build-and-hardware.md](../notes/build-and-hardware.md).
 
 ## Decision
 

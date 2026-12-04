@@ -12,21 +12,20 @@ Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-
 
 - Vary one factor at a time around a baseline (STFT/log-mel → conv → LSTM/GRU, 16 kHz, FP32), ≈ 20 configs. Window and stride follow [0006](0006-window-and-stride.md), which is Open; 32/16 ms is the proposed window and stride, open in 0006.
 - Stages (owner, 2026-11-04):
-  - LibriVAD `small` train and OpenVAD Small compare architectures, run separately (owner, 2026-11-04) and never mixed (owner, 2026-11-03);
-  - OpenVAD Small also finds hyperparameters;
-  - OpenVAD Large is the full training.
-- Screen with 1 seed; use 3 seeds only for winners and headline results, on the Large tier.
-- There will be a Small and a Large set, each with a train, validation (dev) and test split, and Small is a subset of Large ([0023](0023-dataset-composition.md)) (owner, 2026-11-06).
-- Running on LibriVAD `small` train makes architectures comparable with the LibriVAD paper models. LibriVAD test splits are never trained on: `medium` test is a benchmark and `small` test is the paper-comparison row ([0020](0020-evaluation-benchmarks.md)). LibriVAD `medium` train reaches training only through Large (owner, 2026-11-04).
-- LibriVAD has no validation split at the pinned revision, so screening validates on the OpenVAD dev split.
+  - OpenVAD Small compares architectures (owner, 2026-12-01) and finds hyperparameters;
+  - the full training runs on one of the tiers, and scaling tests across the tiers decide which (owner, 2026-12-01).
+- Screen with 1 seed; use 3 seeds only for winners and headline results, on the tier of the full training.
+- The tiers Small, Medium, Large and Big are nested, each a superset of the one below (owner, 2026-11-27), and each has a train, validation (dev) and test split (owner, 2026-11-06; [0018](0018-datasets.md#tiers)).
+- LibriVAD test splits are never trained on: `medium` test and `small` test are benchmarks (owner, 2026-11-04; [0020](0020-evaluation-benchmarks.md)). Nothing trains on `small` train (owner, 2026-12-01).
+- LibriVAD `medium` train reaches training through the tiers: Small and Medium take rows of it, as English's only source ([0028](0028-small-tier.md), [0029](0029-medium-tier.md)) (owner, 2026-11-27).
 - Early stopping and checkpoint choice use a fixed subset of 15 to 30 h of dev.
-- Retune the 2 or 3 best configurations at Large scale (learning rate, width, epochs) before their seeds; a scaling check between the tiers is optional.
+- Retune the 2 or 3 best configurations on the tier of the full training (learning rate, width, epochs) before their seeds.
 - Compare runs by steps or frames seen, not by epochs.
 - Number formats only on the final model.
 
 ## Open questions
 
+- Which tier the full training uses; scaling tests across the tiers decide it (owner, 2026-12-01). Large is not defined ([0018](0018-datasets.md#tiers)).
 - What does the budget cap: the number of configurations per axis, the number of runs, or GPU-hours? Only about 20 configurations are fixed so far.
 - Is week 10 the variants slot, and where is the work plan?
-- Were the LibriVAD paper models trained on `small` train?
 - Where does the optional native 8 kHz model ([0009](0009-native-16khz-and-one-resampler.md)) fit in the budget?
