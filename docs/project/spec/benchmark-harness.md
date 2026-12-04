@@ -1,0 +1,222 @@
+# Benchmark harness spec
+
+The harness that runs the reference VADs, and later OpenVAD, on the evaluation benchmarks, times them and scores them.
+It is week 3 of the work plan (evaluation framework with a common streaming interface and metrics) and gives the first baseline table, before any OpenVAD model exists.
+
+## Intent
+
+- One command runs any system on any prepared dataset, scores it and prints a results table (owner, 2026-12-04).
+- The first baseline runs every reference system on LibriVAD `medium` test and on the OpenVAD Medium test split, and times every causal system on LibriVAD `small` test (owner, 2026-12-04). It shows where current VADs stand on the data OpenVAD is built around.
+- Accuracy and speed are measured by the same harness, under the rules of [ADR 0004](../adr/0004-project-scope.md), [ADR 0015](../adr/0015-gpu-training-cpu-timing.md) and the [build and hardware notes](../notes/build-and-hardware.md).
+
+## Goals
+
+- Every causal system sees the same fixed chunks, buffers to its own call size, and is mapped onto the 10 ms grid by causal hold, as `benchmarking/CLAUDE.md` and the [benchmark prediction spec](benchmark-predictions.md) state.
+- Adding a system is adding one adapter directory; adding a dataset is adding one prepare step.
+- A rerun of an unchanged system on an unchanged dataset reuses its predictions, and an interrupted run resumes.
+
+## Non-goals
+
+- 8 kHz and telephone conditions, the other benchmarks, dev-tuned thresholds, breakdowns of the OpenVAD dataset and OpenVAD adapters: listed under [Deferred](#deferred), built when they have a user.
+- Post-processing (hangover, smoothing) of any system: every system is scored on its raw `speech_prob` ([ADR 0020](../adr/0020-evaluation-benchmarks.md#scoring)).
+- A leaderboard or web report.
+
+## Anti-goals
+
+- A system labelled causal that needs the whole file, or whose declared look-ahead is wrong. Both are tested, not assumed.
+- Speed numbers that include file I/O, Python start-up or another job's load.
+- Third-party weights, data or predictions in the repository ([ADR 0024](../adr/0024-training-data-licence-policy.md)).
+
+## Constraints
+
+- Each system runs in its own uv project under `benchmarking/adapters/<system>/`, with its own lock, not a workspace member ([ADR 0003](../adr/0003-isolated-benchmark-adapters.md)). pyannote and onnxruntime conflict, and TEN VAD's Agora non-compete keeps it isolated.
+- ONNX Runtime is allowed in `benchmarking/` only. PyTorch comes as CPU wheels pinned in the adapter's `uv.lock`.
+- Adapters never import `openvad-rs`. The first run is 16 kHz only and needs no resampling.
+- Everything runs on CPU, never on a GPU (owner, 2026-12-04). Timing follows the [build and hardware notes](../notes/build-and-hardware.md): one thread per stream, pinned, on the reference CPU (the workstation, Ryzen 9 7900X), and every report records the fields listed there.
+- Datasets and anything rendered from them stay on the share; the workstation may hold temporary copies ([ADR 0024](../adr/0024-training-data-licence-policy.md)). The share is limited by its operations per second: few, large files there.
+- The workstation shuts down at night, so long runs must resume.
+- The repo works without Nix: every step runs with standalone uv.
+
+## Approaches
+
+1. **One CLI that drives isolated adapters (chosen, owner, 2026-12-04).** A small front package runs each system in its own environment (`uv run --project benchmarking/adapters/<system>`); inside, a shared driver library pushes the chunks, applies causal hold and writes predictions; the front then scores. One command for the user, conflicts stay contained, one chunk loop for every system. Cost: adapters import the shared driver, which loosens ADR 0003's "files, not imports" wording (see [Record changes](#record-changes)).
+2. **One script, one environment for all systems.** Literally one file, but it overturns accepted ADR 0003: conflicting dependencies and the TEN non-compete share one lock, and one version bump breaks every system. Rejected.
+3. **One CLI that streams audio to adapter subprocesses over a pipe.** One chunk loop by construction and an easy later plug-in for the Rust engine, but the pipe overhead sits inside the timed path and it breaks "files only". Rejected.
+
+## Layout
+
+```
+benchmarking/
+  CLAUDE.md
+  bench/                     the front: CLI, dataset preparation, scheduling, scoring (uv workspace member, package openvad_bench)
+  driver/                    shared driver: Detector protocol, chunk loop, causal hold, timer, writer (numpy, soundfile, pyarrow)
+  adapters/<system>/         one uv project per system: pyproject.toml, uv.lock, system.toml, adapter module
+```
+
+`bench` joins `[tool.uv.workspace].members`, the ruff paths and the pytest `testpaths`; it depends on `openvad_train` for the dataset readers.
+`driver` is a plain package that each adapter depends on by path (`[tool.uv.sources]`); its dependency ranges are loose so that it resolves in every adapter's lock.
+
+## Command line
+
+```
+just bench [--system <name>]... [--dataset <name>]... [--chunk-ms 32|20]... [--speed] [--force]
+just bench-prepare <dataset>
+just bench-fetch <system>
+just bench-verify <system>
+```
+
+- `just bench` with no `--system` runs every system, with no `--dataset` every accuracy dataset, with no `--chunk-ms` both chunk sizes. It predicts what is not cached, scores, writes the results and prints the table.
+- `--chunk-ms` is the harness chunk. 32 ms (512 samples at 16 kHz, Silero's call size) is the standard; 20 ms (320 samples, a typical RTP packet) is the second size; every causal system runs at both, for accuracy and for speed (owner, 2026-12-04).
+- `--speed` runs the timing of [Speed](#speed) instead of predictions; it never runs together with anything else.
+- `--force` ignores the cache.
+- `just bench-prepare <dataset>` writes the dataset's manifest and labels to the share once, and fills the local audio cache ([Datasets](#datasets)).
+- `just bench-fetch <system>` downloads the system's pinned weights into `$OPENVAD_DATA_DIR/models/<system>/` and checks them against a SHA-256 written in the adapter.
+- `just bench-verify <system>` runs the causality tests of [Tests](#tests) on real audio with the real weights.
+
+## Datasets
+
+Three datasets, all 16 kHz mono (owner, 2026-12-04):
+
+| Name | Use | Content | Size |
+|---|---|---|---|
+| `librivad-medium` | accuracy | LibriVAD `medium` test as generated: the rows of the published `librivad-test.parquet` | 20,844 files, 64.47 h, 9 noises x 6 SNRs, plain and concatenated |
+| `openvad-medium` | accuracy | the OpenVAD Medium test split: the rows with `in_medium` of every `<source>-test.parquet` in `processed/openvad-v1/` | 17,953 rows, 57.33 h, 7 sources, 46 languages |
+| `librivad-small` | timing only | LibriVAD `small` test: the `test-clean` folders under `raw/librivad-small/generated/` | 2,214 files, about 6.8 h (estimate; the prepare step measures it) |
+
+`bench-prepare` reuses the training package's readers: the published rows and `openvad_train.dataset.audio.load_audio` for the two accuracy datasets (`load_audio` needs ffmpeg for the `file` rows of VoxPopuli and LibriVAD), and `openvad_train.sources.librivad.adapter_small.clips` for `librivad-small`.
+It writes, under `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` on the share:
+
+- `manifest.parquet`: `file_id` (the row's `sample_id`), `n_samples`, `n_frames`, `sha256` of the cached audio, `unit` (the bootstrap unit, below), and the strata the scoring uses (`source`, `condition`, `noise`, `snr_db`, `concat`);
+- `labels.parquet` (accuracy datasets only): `file_id`, `frame`, `label` (0 non-speech, 1 speech, 2 masked, as published) and `competing` (true where the frame lies inside a segment of a mixed competing talker, from the row's `segments`).
+
+`n_frames` is the length of the row's published `labels`, which the driver's frame count follows.
+
+The audio goes to a local cache, never to the share: `$OPENVAD_BENCH_CACHE`, default `/tmp/openvad-bench` (owner, 2026-12-04), as one float32 WAV per file, the samples `load_audio` returns. All three datasets take about 21 GB. `/tmp` is wiped at every boot, so `bench-prepare` refills only the files that are missing or whose SHA-256 differs from the manifest; setting `OPENVAD_BENCH_CACHE` to a persistent directory avoids the daily refill.
+
+Bootstrap units (`unit`): the speaker where the row has one; the call for CallHome; the clip for FLEURS, which has no speaker ids; the clean utterance for LibriVAD (the last segment of `sample_id`, as `content_unit` in `dataset/tiers.py`), whose mixtures share their speech (owner, 2026-12-04).
+
+## Driver
+
+An adapter implements one protocol:
+
+```python
+class Detector(Protocol):
+    def reset(self, sample_rate: int) -> None: ...          # new file, fresh state
+    def push(self, chunk: np.ndarray) -> list[tuple[int, float]]: ...   # float32 mono; returns (end_sample, prob) pairs
+    def flush(self) -> list[tuple[int, float]]: ...          # end of file; may emit what is still buffered
+    def meta(self) -> dict: ...                              # system, version, weights_sha256, runtime, native window, lookahead_ms, causal, default_threshold
+```
+
+`end_sample` is the index one past the last input sample the probability depends on. The adapter declares `lookahead_ms`: how far `end_sample` lies past the end of the audio the probability describes.
+
+**Causal** means the system uses only audio it has already received when it emits a probability. Look-ahead is allowed and counts as algorithmic latency (owner, 2026-12-04): a model that describes a frame using the next 30 ms is causal, with 30 ms more latency. A system that needs the whole file is non-causal.
+
+The driver owns everything else:
+
+- **Chunks.** It reads each cached file once and pushes consecutive chunks of `chunk_samples`; the last chunk may be shorter. The sequence of `(offset, length)` and the file's SHA-256 go into `chunk_sha256` in `meta.json`, so "identical chunks" is checkable across systems.
+- **Emission time.** Each returned pair is stamped with `emit_sample`, the number of samples pushed when it was returned; pairs from `flush` get `n_samples`.
+- **Causal hold.** Frame `f` (0 to `n_frames - 1`) ends at `e_f = min((f + 1) * 160, n_samples)` and takes the probability of the most recent pair with `emit_sample <= e_f`; before the first pair it takes 0.0 (proposal: what a real-time caller sees). A pair is never used for a frame that ends before it was emitted.
+- **Latency.** The driver records, per file, the largest `emit_sample - end_sample` (buffering delay). Algorithmic latency per system and chunk size is that buffering delay plus `lookahead_ms`, in ms.
+- **Threads.** Every adapter process uses one thread (OMP, MKL, PyTorch and ONNX Runtime set to one), for predictions as for timing.
+- **Non-causal systems.** A system with `causal = false` (pyannote, LibriVAD ViT) gets the whole file in one `push`, and the hold keys on `end_sample` instead of `emit_sample`. It runs once per dataset whatever the chunk size, is labelled non-causal in every table, and gets no speed figure.
+
+## Systems
+
+| Name | Upstream | Pin | Causal | Score | Default threshold |
+|---|---|---|---|---|---|
+| `webrtc-m0` to `webrtc-m3` | `wiseman/py-webrtcvad` | 2.0.10 | yes | binary per mode, 30 ms frames | 0.5 on the 0/1 output |
+| `silero` | `snakers4/silero-vad` | 6.3, ONNX on ONNX Runtime | yes | probability, 512 samples | 0.5 |
+| `ten` | `TEN-framework/ten-vad` | 1.0.6.10 | yes | probability, hop 256 | upstream default |
+| `firered` | `FireRedTeam/FireRedVAD` Stream-VAD | `fireredvad` 0.0.2 | yes | raw probability, 10 ms | upstream default |
+| `marblenet` | `nvidia/frame_vad_multilingual_marblenet_v2.0` | NeMo 2.3.0 | if it streams | probability, 20 ms | upstream default |
+| `pyannote` | `pyannote/segmentation-3.0` | pyannote.audio 4.2.0 | no | 1 minus P(non-speech) | upstream default |
+| `librivad-vit` | `zhenghuatan/librivad`, ViT-MFCC weights from `LibriVAD/LibriVAD` | pinned HF revision | no | softmax probability | 0.5 |
+
+- The systems are the five of ADR 0003 plus LibriVAD ViT and NeMo MarbleNet v2.0, with Silero pinned at 6.3 (owner, 2026-12-04).
+- WebRTC gives no probability, so its four aggressiveness modes are four rows with no AUC, AP, EER or minDCF (proposal).
+- Each adapter's `system.toml` records the upstream link, the code and weights licences, the pin, the default threshold and where upstream documents it (0.5 where it documents none, and the table says so), and the look-ahead with the upstream source (paper, model card or code) that shows it.
+- `marblenet` is causal if it runs in streaming mode with a finite look-ahead and `bench-verify` passes; otherwise it runs whole-file and is labelled non-causal.
+- `pyannote` needs a Hugging Face token for the gated model (`HF_TOKEN` in `.env`, which `just` loads; the owner accepts the model's conditions). `librivad-vit` uses the checkpoint behind the paper's LibriVAD results, downloaded by `bench-fetch` from the pinned `LibriVAD/LibriVAD` revision (the dataset fetcher leaves `Eval-ViT-MFCC/` out); its weights are CC BY-NC-SA 4.0 and used for benchmarking only. Neither is redistributed. TEN's `system.toml` and README state the Agora conditions.
+- A system whose weights or token are missing is skipped with a message naming `just bench-fetch <system>`; the other systems still run.
+- Pins and licences in this table come from a web survey of 2026-12-04 and are checked again when each adapter is pinned.
+
+## Predictions
+
+- The front runs prediction jobs (one system, dataset and chunk size each) in parallel, one process per physical core, each pinned to one hardware thread of its core with `sched_setaffinity` (owner, 2026-12-04). The topology comes from sysfs; on the workstation that is 12 processes on logical CPUs 0 to 11, with the SMT siblings 12 to 23 idle.
+- A job writes its predictions in parts of a few hundred files; a part is written under a temporary name and renamed, so a job stopped at night resumes at the first missing part.
+- `run_id` is the SHA-256 of: the manifest's SHA-256, chunk samples (left out for non-causal systems), sample rate, system name, version, weights SHA-256, the SHA-256 of the adapter's `uv.lock`, the adapter's source digest and the driver's source digest. Commit, machine and governor are recorded, not hashed.
+- A run lives in `$OPENVAD_DATA_DIR/benchmarks/runs/<system>/<run_id>/` with `predictions/part-NNNN.parquet` (`file_id`, `frame`, `speech_prob`), `events/part-NNNN.parquet` (`file_id`, `emit_sample`, `end_sample`, `prob`) and `meta.json`, written last, which marks a finished run. A finished run is reused unless `--force`.
+
+## Scoring
+
+The front scores each finished run against `labels.parquet`. Masked frames (label 2: CallHome around turn changes, 35.6% of its frames; SWC, 11.5%; 1.28% of `openvad-medium`) are left out of every metric (owner, 2026-12-04).
+
+Every system is scored at its default threshold, never tuned, for the first baseline (owner, 2026-12-04). The threshold chosen on our own dev split ([ADR 0020](../adr/0020-evaluation-benchmarks.md#scoring)) stays the rule for the thesis results and is added once the dev split is exported.
+
+Per system, chunk size and dataset:
+
+- **Threshold-free:** frame AUC, AP, EER, and minDCF as in the LibriVAD paper (the paper's cost parameters, checked against it when implemented).
+- **At the default threshold:** P_miss, P_FA and F1, with the speech prior beside F1.
+- **Boundaries** (proposal; a scoring rule on the raw probability, not post-processing): a detected onset is the first frame of a run of at least 5 frames (50 ms) at or above the threshold; onset delay is its distance from the reference onset, searched from 200 ms before the reference onset to the end of the reference segment, and negative when early; a reference segment without one has a missed onset. Offset delay is measured the same way with runs below the threshold after the reference offset, up to the next reference onset. Reported: median and 90th percentile of both, and the share of missed onsets.
+- **Confidence intervals:** 95% bootstrap intervals, 1,000 resamples with a fixed seed, resampling the `unit`s of the manifest.
+
+Per dataset:
+
+- `openvad-medium` is reported as one pooled number over all its rows, competing talkers left in (owner, 2026-12-04). Its rows with a mixed competing talker (2,360, 13%) also report BG-FAR ([ADR 0022](../adr/0022-frame-labels.md)), the share of `competing` frames labelled 0 that a system calls speech, and P_miss on the dominant speaker (owner, 2026-12-04). The labels mark only the dominant speaker as speech while the reference VADs detect any speech; the results note states this task difference beside the numbers. Babble rows have no talker segments and stay in the pooled number only.
+- `librivad-medium` also reports every threshold-free metric and P_miss per noise type, per SNR and per `concat`, as the LibriVAD paper does.
+
+Results go to `$OPENVAD_DATA_DIR/benchmarks/results/<dataset>.parquet` (one row per system, chunk size and stratum) and a Markdown table beside it, which the command prints.
+
+## Speed
+
+`--speed` times every causal system at both chunk sizes on the whole of `librivad-small` (owner, 2026-12-04).
+
+- Two timing processes run at once, one on each CCD of the reference CPU, so they never share an L3 cache (owner, 2026-12-04). Nothing else runs meanwhile.
+- Each process does 10 timed runs in a row and moves to another physical core of its own CCD before each run (owner, 2026-12-04). On the workstation the cores are 1 to 5 and 7 to 11, one hardware thread each, with the SMT siblings idle; cores 0 and 6 take most interrupts and are left out (proposal). The CCD grouping comes from the L3 ids in sysfs.
+- Each run pins itself with `sched_setaffinity`, checks it, and sets one thread as in [Driver](#driver).
+- All audio is loaded and cut into chunks before the clock starts; only `push` and `flush` are timed; nothing is written until the end. One warm-up pass precedes the 10 runs.
+- Reported per system and chunk size: mean RTF over the runs with its standard deviation (owner, 2026-12-04), per-push time p50, p99 and max, peak RSS, the bytes of the weights file, and algorithmic latency. An empty detector measures the driver's own overhead, reported beside.
+- The 10 runs must give identical outputs.
+- The first timing pass prints its wall time. Where all systems at 10 runs do not fit one evening, the slow systems drop to 5 runs, and the report says so (proposal).
+- `timing.json` per system and chunk size records the build-and-hardware fields (machine, CPU, flags, versions, commit, governor and boost, threads, pinning) and the core of every run. Headline numbers come only from the reference CPU.
+
+## Output
+
+- The first baseline's results go into a numbers-only note, `docs/project/notes/baseline-results.md` (no audio, predictions or per-file data), committed and tagged `v0.1` (proposal, accepted by the owner, 2026-12-04). Thesis figures come later through `openvad_train.export_docs`.
+
+## Tests
+
+- In `just check`, with synthetic audio and fake detectors, no weights: the chunk sequence (offsets, lengths, short last chunk, `chunk_sha256`); causal hold against hand-computed events (a 512-sample buffer, a 15 ms stride, a declared look-ahead, the initial value, the frame count from `n_frames`); reset per file and independence of file order; resuming from parts; the cache key; every metric against hand-computed values, masked frames and BG-FAR included; the bootstrap's seed and unit; the core-rotation plan from a fake sysfs topology.
+- `just bench-verify <system>`, with the real weights, outside `just check`: the end-sample test. For a sample of emitted pairs, it reruns the file with every sample after the pair's `end_sample` replaced by loud noise, fed through the same chunks, and requires the pair with that `end_sample` to have the same probability, exactly; cut points are not aligned to the chunk, the frame or the native window. A failure means the adapter understates `end_sample` (or its look-ahead), so its latency would be reported too low. Non-causal systems skip it. Look-ahead inside one model call is invisible to this test, so the declared look-ahead in `system.toml` and its upstream source are reviewed with each adapter.
+- Tests mirror the tree as `.claude/CLAUDE.md` requires.
+
+## Record changes
+
+Made with the implementation:
+
+- [ADR 0003](../adr/0003-isolated-benchmark-adapters.md): adapters may depend on the shared `benchmarking/driver` package and still talk to the front through files only; the reference systems add LibriVAD ViT and NeMo MarbleNet v2.0; Silero is pinned at 6.3 (owner, 2026-12-04).
+- [ADR 0020](../adr/0020-evaluation-benchmarks.md):
+  - the first baseline uses default thresholds (owner, 2026-12-04);
+  - the OpenVAD test set is reported as one pooled number, replacing "reported per dataset" for it (owner, 2026-12-04);
+  - look-ahead counts as algorithmic latency, and only whole-file systems are non-causal (owner, 2026-12-04);
+  - the telephone condition is rendered to files before prediction, since prediction and scoring are separate steps (proposal, replacing "at scoring time").
+- [Benchmark prediction spec](benchmark-predictions.md): predictions in parts per run with `file_id`, the events files, and the `meta.json` keys of this spec.
+- `benchmarking/CLAUDE.md` and `.claude/CLAUDE.md`: the layout, recipes and `OPENVAD_BENCH_CACHE`.
+- `docs/shared/acronyms.tex`: any acronym the results introduce (AP, minDCF, BG-FAR, RTF, CCD if missing).
+
+## Left to the builder
+
+- The adapter internals for each upstream API, and how each system's native window maps to `end_sample` and `lookahead_ms`.
+- How the call of a CallHome row is derived from its `sample_id`.
+- The exact package and module names, the part size, and the form of `system.toml`.
+- The table layout of the printed results.
+
+## Deferred
+
+- 8 kHz and telephone conditions (need the `openvad-rs` resampler and G.711 rendered offline into the cache).
+- The other fetched benchmarks: AVA-Speech (needs its 16 kHz step), Picovoice (needs the 32 ms scoring rule), Simsamu, LibriVAD `small` test for accuracy (the check against the LibriVAD paper's numbers); and Fearless Steps once access exists.
+- Dev-tuned thresholds on our own dev split.
+- Breakdowns of `openvad-medium` by condition, SNR, codec and band (plan week 16).
+- OpenVAD through the same interface (PyTorch adapter and the Rust engine; ADR 0003's open question).
+- Timing under full-node load (company cluster).
+- False triggers per hour on noise-only and music-only audio, threshold transfer across conditions, MACs per frame.
