@@ -1,71 +1,82 @@
 {
-  "version": 1,
   "skills": {
     "coding-standards": {
-      "source": "affaan-m/ecc",
-      "sourceType": "github",
+      "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+      "computedHash": "7fc24f273f3203023b0e2b3d5c9d1172f5e3301ed4623859bda3399e163c1e4d",
       "skillPath": "skills/coding-standards/SKILL.md",
-      "computedHash": "94f8d33db00faef148fb7a9f88c2e37e4d2afe109cdb9978b06fe280892de405"
+      "source": "affaan-m/ecc",
+      "sourceType": "github"
     },
     "docstring": {
-      "source": "pytorch/pytorch",
-      "sourceType": "github",
+      "commit": "3f993217020ea1ff0d1e4a90398b89f261739c1b",
+      "computedHash": "a375a11a7291f107846d5ba730326342f8aeba98bcbe923c1391ec133b464613",
       "skillPath": ".agents/skills/docstring/SKILL.md",
-      "computedHash": "8f9ef1fd3551beb6d9760515930ab76e380195a27a675df013268c3fa50c83ce"
+      "source": "pytorch/pytorch",
+      "sourceType": "github"
     },
     "find-skills": {
-      "source": "vercel-labs/skills",
-      "sourceType": "github",
+      "commit": "71e158fd4abf3aa2f1c9d51d06e83d74a1cfa862",
+      "computedHash": "7bc223e2aafbdbf6e50ea243ba6ef67fe432bb069ab439fea0390795dac0bf7f",
       "skillPath": "skills/find-skills/SKILL.md",
-      "computedHash": "b146008599c31057cef1c145774cea5d5afb30e8f43fa802e47a4b461419aaaf"
+      "source": "vercel-labs/skills",
+      "sourceType": "github"
     },
     "hf-cli": {
-      "source": "huggingface/skills",
-      "sourceType": "github",
+      "commit": "b76dfd959d2b2efdd4ccd385df702a962b659cf2",
+      "computedHash": "93f97ea53c839f5641b95a15e066871fb70ce68007663c11e728b0a3ac59f90d",
       "skillPath": "skills/hf-cli/SKILL.md",
-      "computedHash": "78ed13a0095b1c7a9820e31274118f289e23bc24012915e6380a7645fc906d03"
+      "source": "huggingface/skills",
+      "sourceType": "github"
     },
     "huggingface-datasets": {
-      "source": "huggingface/skills",
-      "sourceType": "github",
+      "commit": "b76dfd959d2b2efdd4ccd385df702a962b659cf2",
+      "computedHash": "be979e085283148b152ea225c8608adcee5778a5b3023c5692619a0fdeb64ffa",
       "skillPath": "skills/huggingface-datasets/SKILL.md",
-      "computedHash": "d28d1ee4a61133ab6c1e12c74094681c2026c7e656784bd09831f91618fd0120"
+      "source": "huggingface/skills",
+      "sourceType": "github"
     },
     "latex-paper-en": {
-      "source": "bahayonghang/academic-writing-skills",
-      "sourceType": "github",
+      "commit": "3f908f9866b9d086909494c3acdb46fd61a66054",
+      "computedHash": "39ba7ba2dbf3fbb352427671f372b4528c050ad7f933ac0aabeaa14446320b33",
       "skillPath": "academic-writing-skills/latex-paper-en/SKILL.md",
-      "computedHash": "c1ca54bd7c9896b273cdf44b2b6fb30b242369c12d63d9d678b420512348e2c9"
+      "source": "bahayonghang/academic-writing-skills",
+      "sourceType": "github"
     },
     "python-patterns": {
-      "source": "affaan-m/ecc",
-      "sourceType": "github",
+      "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+      "computedHash": "2771a46d843b25e27277c1acf10d1748fc75850ad3c2549dea3597db9354b0e6",
       "skillPath": "skills/python-patterns/SKILL.md",
-      "computedHash": "3ce7d51e18d3e2fa79635e569e73a8d269bc484ff1095fae7c414543f023e95e"
+      "source": "affaan-m/ecc",
+      "sourceType": "github"
     },
     "python-testing": {
-      "source": "affaan-m/ecc",
-      "sourceType": "github",
+      "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+      "computedHash": "8a8be888ec64744560903855e07cc667e323e52a4d1fd415809218e6fff5a241",
       "skillPath": "skills/python-testing/SKILL.md",
-      "computedHash": "f057c2d50d29efe29a1f9e7ac3bc11ebb60f773c5b3831fe2b9cf9ad6786d755"
+      "source": "affaan-m/ecc",
+      "sourceType": "github"
     },
     "pytorch-patterns": {
-      "source": "affaan-m/ecc",
-      "sourceType": "github",
+      "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+      "computedHash": "27f10c0703d3673e050b2200d12aafdc1542352a13d5a2ba6511a7fd31e370fd",
       "skillPath": "skills/pytorch-patterns/SKILL.md",
-      "computedHash": "eb170710a86bc3bc292ad27fddbdf15e46f707eab139e192bad59099cb47586a"
+      "source": "affaan-m/ecc",
+      "sourceType": "github"
     },
     "rust-patterns": {
-      "source": "affaan-m/ecc",
-      "sourceType": "github",
+      "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+      "computedHash": "14ef9aaa812d58a8342ac913f2c00b1564b85606e588c9a2d9a4e4ffe2e5441e",
       "skillPath": "skills/rust-patterns/SKILL.md",
-      "computedHash": "7119b88682b5773ef83ac6d01153ac2a0683be28b01ea46a2b0512fe74b30420"
+      "source": "affaan-m/ecc",
+      "sourceType": "github"
     },
     "rust-testing": {
-      "source": "affaan-m/ecc",
-      "sourceType": "github",
+      "commit": "4adeee6732a12d1540f49a4d50a38ce8c97f9a53",
+      "computedHash": "4a16853504a8d9ee1af3abb29e4db9b506ddc46f5ef6bafff45193a1a1a1e520",
       "skillPath": "skills/rust-testing/SKILL.md",
-      "computedHash": "bd66d6441ff6d3a6acb89c902cd6a01bf58410aec3ecbc43d45409b3a3788ac8"
+      "source": "affaan-m/ecc",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
