@@ -270,6 +270,6 @@ build-mfa:
 mfa *args:
     PATH="$PWD/tools/kaldi/dist/bin:$PATH" uv run --project tools/mfa --no-sync mfa {{args}}
 
-# restore the Claude skills pinned in skills-lock.json (needs Node; experimental command)
+# restore the Claude skills pinned in skills-lock.json (needs Node)
 skills:
-    npx skills experimental_install
+    npx skills install --frozen-lockfile

@@ -81,6 +81,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 
 - KISS and YAGNI: build nothing without a present user; defer it and list it.
 - Conventional Commits.
+- Commit inside `nix develop` (`nix develop -c git commit ...`): the pre-commit hooks come from `git-hooks.nix` in `flake.nix` and run only there. Never bypass them with `PRE_COMMIT_ALLOW_NO_CONFIG`.
 - Never use the em dash character.
 - Tests mirror the implementation tree and keep its file names: `training/src/openvad_train/sources/callhome/fetch.py` is tested by `training/tests/openvad_train/sources/callhome/fetch.py`, and a crate's `src/lib.rs` by its `tests/lib.rs`. Helpers shared across test files live in `training/tests/support/`. Never add an `__init__.py` under a tests tree: pytest would import it as the real package and shadow it, so code in a package's `__init__.py` keeps a `test_*.py` file.
 
@@ -102,7 +103,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `inferencing/openvad-core`: Rust inference engine.
 - `inferencing/openvad-rs`: PyO3 bindings.
 - `inferencing/fixtures`: parity fixtures.
-- `training/`: the `openvad_train` package with dataset fetchers, the `dataset/` construction pipeline (per-source stages, `just dataset`), the smoke fixture and docs exports.
+- `training/`: the `openvad_train` package: `sources/<name>/` (each data source's fetcher and, for the speech corpora, its adapter), `raw.py` (shared download, manifest and lock helpers), the `dataset/` construction pipeline (`just dataset`), the smoke fixture and docs exports.
 - `tools/`: MFA and Kaldi as shallow submodules, `tools/mfa` (the uv project that builds them), `tools/README.md`.
 - `benchmarking/`: conventions only (`CLAUDE.md`), no adapters yet.
 - `docs/`: thesis and shared LaTeX sources; see `docs/README.md`.

@@ -13,7 +13,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 | `benchmarking/` | conventions only (`CLAUDE.md`); no adapters yet |
 | `docs/` | the thesis, its shared sources and the project documents ([docs/README.md](../../README.md)) |
 | `data/` | git-ignored data and weights; only [data/README.md](../../../data/README.md) is committed |
-| `.claude/` | the project `CLAUDE.md` and settings |
+| `.claude/` | the project `CLAUDE.md`, settings and the hookify rules (`hookify.*.local.md`) |
 | `justfile`, `pyproject.toml`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/config.toml`, `flake.nix`, `.envrc`, `.env.example` | build and environment |
 | `uv.lock`, `Cargo.lock`, `flake.lock`, `skills-lock.json` | lockfiles |
 
