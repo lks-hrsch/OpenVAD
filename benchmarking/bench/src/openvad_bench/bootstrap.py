@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from openvad_bench.metrics import _scored
+from openvad_bench.metrics import _called, _scored
 
 
 BINS = 1024
@@ -89,7 +89,7 @@ def unit_confusions(
     s, speech = _scored(scores[keep], labels[keep])
     unit = unit_idx[keep]
     _require_units(unit, n_units)
-    called = s >= s.dtype.type(threshold)
+    called = _called(s, threshold)
     counts = np.zeros((n_units, 4))
     for column, cell in enumerate((speech & called, ~speech & called, ~speech & ~called, speech & ~called)):
         counts[:, column] = np.bincount(unit[cell], minlength=n_units)

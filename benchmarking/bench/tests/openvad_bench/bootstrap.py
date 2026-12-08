@@ -178,6 +178,20 @@ def test_unit_confusions_reject_integer_scores():
         unit_confusions(np.zeros(2, dtype=np.int64), u8([0, 1]), u8([0, 1]), 0.5, n_units=1)
 
 
+@pytest.mark.parametrize(("threshold", "error"), [(math.nan, ValueError), (None, TypeError)])
+def test_unit_confusions_need_a_finite_threshold(threshold, error):
+    with pytest.raises(error):
+        unit_confusions(np.zeros(2, dtype=np.int64), f32([0.9, 0.1]), u8([0, 1]), threshold, n_units=1)
+
+
+def test_unit_counts_reject_a_label_beyond_the_mask():
+    unit, scores, labels = np.zeros(2, dtype=np.int64), f32([0.9, 0.1]), u8([3, 0])
+    with pytest.raises(ValueError, match="labels must be 0, 1 or 2"):
+        unit_hists(unit, scores, labels, n_units=1)
+    with pytest.raises(ValueError, match="labels must be 0, 1 or 2"):
+        unit_confusions(unit, scores, labels, 0.5, n_units=1)
+
+
 def test_unit_counts_reject_a_unit_index_beyond_n_units():
     unit, scores, labels = np.array([0, 2]), f32([0.9, 0.1]), u8([0, 1])
     with pytest.raises(ValueError, match=r"unit index 2 .* n_units=2"):

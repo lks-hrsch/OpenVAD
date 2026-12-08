@@ -7,7 +7,7 @@
 
 import numpy as np
 
-from openvad_bench.metrics import MASKED, _scored
+from openvad_bench.metrics import _called, _scored
 
 
 FRAME_MS = 10
@@ -37,24 +37,21 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
     [max(s - ONSET_EARLY_FRAMES, end of the previous segment), e) it gives the delay; if it starts before the window
     it is a merged onset; with no such detection the onset is missed (a detection that ends before s is a false alarm).
     Offset (only when the segment was detected): the first drop starting in [max(e - OFFSET_EARLY_FRAMES, s, end of
-    the detection), next onset or file end) gives the delay; a drop starting earlier and covering frame e is a
-    premature offset, otherwise the offset is missed. A boundary is scored only when the frame outside the segment is
-    label 0 and at least SUSTAIN_FRAMES frames remain after it.
+    the detection), next onset or file end) gives the delay, and without one the offset is missed. The offset is
+    premature instead when the last drop starting earlier (after the detection) is not followed by a detection that
+    starts before e, so a call shorter than SUSTAIN_FRAMES does not undo an early drop. A boundary is scored only when
+    the frame outside the segment is label 0 and at least SUSTAIN_FRAMES frames remain after it.
     """
-    _scored(scores, labels)  # checks only (shape, float, no NaN): runs need every frame, masked ones included
-    if labels.dtype != np.uint8:
-        raise TypeError(f"labels must be uint8, got {labels.dtype}")
-    if np.any(labels > MASKED):
-        raise ValueError(f"labels must be 0, 1 or 2, got {labels.max()}")
+    _scored(scores, labels)  # checks only: the runs below need every frame, masked ones included
     n = labels.size
-    called = scores >= scores.dtype.type(threshold)
+    called = _called(scores, threshold)
     ref_start, ref_end = _runs(labels == 1)
     up_start, up_end = _runs(called)
     down_start, down_end = _runs(~called)
     up_ok = (up_end - up_start) >= SUSTAIN_FRAMES
     down_ok = (down_end - down_start) >= SUSTAIN_FRAMES
     up_start, up_end = up_start[up_ok], up_end[up_ok]
-    down_start, down_end = down_start[down_ok], down_end[down_ok]
+    down_start = down_start[down_ok]
     out: dict = {
         "onset_ms": [],
         "offset_ms": [],
@@ -85,9 +82,9 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
         if outcome != "missed" and e < n and labels[e] == 0 and n - e >= SUSTAIN_FRAMES:
             out["offsets_scored"] += 1
             offset_window = max(e - OFFSET_EARLY_FRAMES, s)
-            premature = (down_start >= detection_end) & (down_start < offset_window) & (down_end > e)
+            early = down_start[(down_start >= detection_end) & (down_start < offset_window)]
             drops = down_start[(down_start >= max(offset_window, detection_end)) & (down_start < next_start)]
-            if premature.any():
+            if early.size and not np.any((up_start > early[-1]) & (up_start < e)):
                 out["premature_offsets"] += 1
             elif drops.size:
                 out["offset_ms"].append(float((drops[0] - e) * FRAME_MS))
@@ -96,7 +93,7 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
     return out
 
 
-COUNTS = (
+_COUNTS = (
     "missed_onsets",
     "merged_onsets",
     "missed_offsets",
@@ -117,7 +114,7 @@ def summarise_boundaries(results: list[dict]) -> dict:
         delays = [d for r in results for d in r[f"{edge}_ms"]]
         for name, q in (("median", 50), ("p90", 90)):
             out[f"{edge}_{name}_ms"] = float(np.percentile(delays, q)) if delays else float("nan")
-    for key in COUNTS:
+    for key in _COUNTS:
         out[key] = sum(r[key] for r in results)
     for edge in ("onset", "offset"):
         scored = out[f"{edge}s_scored"]

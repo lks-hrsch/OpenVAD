@@ -5,6 +5,7 @@
 
 """Exact frame metrics from raw scores; labels are 0 (non-speech), 1 (speech) and 2 (masked, never counted)."""
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,10 +23,22 @@ def _scored(scores: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.ndar
         raise ValueError(f"scores {scores.shape} and labels {labels.shape} must be 1-D and of equal shape")
     if scores.dtype.kind != "f":
         raise TypeError(f"scores must be floating point, got {scores.dtype}")
-    if np.isnan(scores).any():
-        raise ValueError("scores contain NaN")
+    if not np.isfinite(scores).all():
+        raise ValueError("scores contain NaN or infinity")
+    if labels.dtype != np.uint8:
+        raise TypeError(f"labels must be uint8, got {labels.dtype}")
+    if np.any(labels > MASKED):
+        raise ValueError(f"labels must be 0, 1 or 2, got {labels.max()}")
     keep = labels != MASKED
     return scores[keep], labels[keep] == 1
+
+
+def _called(scores: np.ndarray, threshold: float) -> np.ndarray:
+    """score >= threshold, inclusive, compared in the scores' dtype."""
+    # NumPy would turn a None threshold into NaN, and NaN calls nothing speech without an error
+    if not math.isfinite(threshold):
+        raise ValueError(f"threshold must be finite, got {threshold}")
+    return scores >= scores.dtype.type(threshold)
 
 
 def roc_counts(scores: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -121,7 +134,7 @@ class Confusion:
 def confusion(scores: np.ndarray, labels: np.ndarray, threshold: float) -> Confusion:
     """Counts of the unmasked frames; speech is score >= threshold, inclusive, compared in the scores' dtype."""
     s, speech = _scored(scores, labels)
-    called = s >= s.dtype.type(threshold)
+    called = _called(s, threshold)
     return Confusion(
         tp=int(np.sum(called & speech)),
         fp=int(np.sum(called & ~speech)),

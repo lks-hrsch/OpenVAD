@@ -177,6 +177,32 @@ def test_a_drop_up_to_200_ms_before_the_offset_is_a_negative_offset():
     assert r["offset_ms"] == [-50.0]
 
 
+# One long segment, 30..99 (offset 100), in a file of 130 frames.
+LONG = "0" * 30 + "1" * 70 + "0" * 30
+
+
+def test_a_short_blip_does_not_end_an_early_drop():
+    # Silent from frame 45 except a blip on frames 90 and 91: the detector stopped 550 ms early, and a call too short
+    # to be a detection does not undo that.
+    r = delays("." * 33 + "#" * 12 + "." * 45 + "##" + "." * 38, LONG)
+    assert (r["premature_offsets"], r["offset_ms"]) == (1, [])
+
+
+def test_only_a_detection_that_returns_before_the_offset_undoes_an_early_drop():
+    head = "." * 33 + "#" * 12 + "." * 45  # silent from frame 45; the detector calls again on frame 90
+    assert delays(head + "#" * 5 + "." * 35, LONG)["offset_ms"] == [-50.0]
+    assert delays(head + "#" * 4 + "." * 36, LONG)["premature_offsets"] == 1
+    # Back on frames 55 to 59 and silent again from frame 60: the last early drop is the one that counts.
+    assert delays("." * 33 + "#" * 12 + "." * 10 + "#" * 5 + "." * 70, LONG)["premature_offsets"] == 1
+
+
+def test_a_premature_offset_stands_when_the_detector_only_returns_after_the_segment():
+    # Segment 30..69 (offset 70). The drop on frame 45 is 250 ms early and the next detection starts on frame 75, after
+    # the offset, so the later drop on frame 90 (+200 ms) is not measured.
+    r = delays("." * 33 + "#" * 12 + "." * 30 + "#" * 15 + "." * 10, "0" * 30 + "1" * 40 + "0" * 30)
+    assert (r["premature_offsets"], r["offset_ms"]) == (1, [])
+
+
 def test_a_drop_more_than_200_ms_before_the_offset_is_a_premature_offset():
     # Segment 30..69 (offset 70), called on frames 33 to 44 and below for good from frame 45, 250 ms early.
     reference = "0" * 30 + "1" * 40 + "0" * 30
@@ -254,17 +280,24 @@ def test_a_file_without_speech_has_no_segments():
     assert counts(r) == (0, 0, 0, 0, 0, 0)
 
 
-def test_counts_add_up_on_random_frames():
+def test_counts_add_up_on_random_runs():
+    # Runs of geometric length (labels about 15 frames, calls about 6), so that every outcome occurs.
     rng = np.random.default_rng(4)
+    outcomes = ["onset_ms", "merged_onsets", "missed_onsets", "offset_ms", "missed_offsets", "premature_offsets"]
+    seen = dict.fromkeys(outcomes, 0)
     for _ in range(200):
         n = int(rng.integers(20, 300))
-        labels = rng.choice([0, 1, 2], size=n, p=[0.5, 0.4, 0.1]).astype(np.uint8)
-        scores = rng.random(n).astype(np.float32)
-        r = boundary_delays(scores, labels, 0.5)
+        values = np.where(rng.random(n) < 0.1, 2, np.arange(n) % 2)
+        labels = np.repeat(values, rng.geometric(1 / 15, n))[:n].astype(np.uint8)
+        called = np.repeat(np.arange(n) % 2, rng.geometric(1 / 6, n))[:n]
+        r = boundary_delays(np.where(called, 0.9, 0.1).astype(np.float32), labels, 0.5)
         assert len(r["onset_ms"]) + r["merged_onsets"] + r["missed_onsets"] == r["onsets_scored"]
         assert len(r["offset_ms"]) + r["missed_offsets"] + r["premature_offsets"] == r["offsets_scored"]
         assert r["onsets_scored"] <= r["segments"]
         assert r["offsets_scored"] <= r["segments"]
+        for key in outcomes:
+            seen[key] += len(r[key]) if key.endswith("_ms") else r[key]
+    assert all(seen.values()), seen
 
 
 def test_summarise_pools_files():
@@ -325,3 +358,9 @@ def test_labels_other_than_uint8_0_1_2_are_rejected():
         boundary_delays(scores, np.array([0, 1, 0], dtype=np.int64), 0.5)
     with pytest.raises(ValueError, match="labels must be 0, 1 or 2"):
         boundary_delays(scores, np.array([0, 3, 0], dtype=np.uint8), 0.5)
+
+
+@pytest.mark.parametrize(("threshold", "error"), [(math.nan, ValueError), (None, TypeError)])
+def test_a_threshold_that_is_not_a_finite_number_is_an_error(threshold, error):
+    with pytest.raises(error):
+        boundary_delays(*frames("#" * 10, "1" * 10), threshold)

@@ -225,6 +225,32 @@ def test_a_competing_array_that_is_not_bool_is_an_error(restricted, dtype):
         restricted(BG_SCORES, BG_LABELS, BG_COMPETING.astype(dtype), 0.5)
 
 
+@pytest.mark.parametrize(("threshold", "error"), [(math.nan, ValueError), (None, TypeError), ("0.5", TypeError)])
+def test_confusion_needs_a_finite_threshold(threshold, error):
+    with pytest.raises(error):
+        confusion(BG_SCORES, BG_LABELS, threshold)
+
+
+@pytest.mark.parametrize(("threshold", "error"), [(math.nan, ValueError), (None, TypeError)])
+@pytest.mark.parametrize("restricted", [bg_far, competing_miss])
+def test_restricted_counts_need_a_finite_threshold(restricted, threshold, error):
+    with pytest.raises(error):
+        restricted(BG_SCORES, BG_LABELS, BG_COMPETING, threshold)
+
+
+@pytest.mark.parametrize("bad", [math.inf, -math.inf])
+def test_infinite_scores_are_an_error(bad):
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        auc(f32([0.1, bad, 0.8]), u8([0, 1, 1]))
+
+
+def test_labels_other_than_uint8_0_1_2_are_an_error():
+    with pytest.raises(ValueError, match="labels must be 0, 1 or 2, got 3"):
+        confusion(f32([0.9, 0.1]), u8([3, 0]), 0.5)
+    with pytest.raises(TypeError, match="labels must be uint8, got int64"):
+        confusion(f32([0.9, 0.1]), np.array([1, 0]), 0.5)
+
+
 def test_nan_scores_are_an_error_and_not_ranked_last():
     with pytest.raises(ValueError, match="NaN"):
         auc(f32([0.1, math.nan, 0.8]), u8([0, 1, 1]))
