@@ -1,0 +1,19 @@
+upstream = "https://github.com/TEN-framework/ten-vad"
+pin = "1.0.6.10"
+version = "1.0.6.10"
+code_licence = "Apache-2.0 with Agora conditions (see README.md)"
+weights_licence = "Apache-2.0 with Agora conditions; the model is embedded in the binary"
+weights_sha256 = "none"
+needs_weights = false
+causal = true
+binary = false
+lookahead_ms = 0.0
+lookahead_source = "none documented upstream: 0"
+default_threshold = 0.5
+default_threshold_source = "README: the default threshold of 0.5 gives the binary flag; TenVad(hop_size=256, threshold=0.5)"
+peak_rss_mb = 100
+module = "openvad_adapter_ten"
+
+[[row]]
+name = "ten"
+variant = {}
