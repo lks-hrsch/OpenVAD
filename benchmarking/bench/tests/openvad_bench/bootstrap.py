@@ -86,9 +86,18 @@ def test_unit_hists_split_classes_and_drop_masked_frames():
 
 
 def test_unit_hists_reject_scores_outside_the_unit_interval():
-    for bad in (-0.1, 1.5, math.nan):
+    for bad in (-0.1, 1.5):
         with pytest.raises(ValueError, match=r"\[0, 1\]"):
             unit_hists(np.array([0, 0]), f32([0.5, bad]), u8([0, 1]), n_units=1)
+
+
+def test_unit_hists_reject_scores_that_are_not_floating_point_or_hold_nan():
+    unit, labels = np.zeros(2, dtype=np.int64), u8([0, 1])
+    for bad in (u8([0, 1]), np.array([False, True])):
+        with pytest.raises(TypeError, match="floating point"):
+            unit_hists(unit, bad, labels, n_units=1)
+    with pytest.raises(ValueError, match="NaN"):
+        unit_hists(unit, f32([0.5, math.nan]), labels, n_units=1)
 
 
 def test_unit_hists_where_restricts_frames():

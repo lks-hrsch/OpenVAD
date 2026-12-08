@@ -59,9 +59,9 @@ def unit_hists(
 ) -> np.ndarray:
     """(n_units, 2 * BINS) counts: columns 0..BINS-1 speech frames per score bin, BINS..2*BINS-1 non-speech frames."""
     keep = _kept(labels, where)
+    s, speech = _scored(scores[keep], labels[keep])
     _require_units(unit_idx[keep], n_units)
-    key = unit_idx[keep].astype(np.int64) * BINS + bin_index(scores[keep])
-    speech = labels[keep] == 1
+    key = unit_idx[keep].astype(np.int64) * BINS + bin_index(s)
     # shortcut: a dense matrix, 0.8 GB at 50,000 units; use a sparse form beyond that
     hists = np.zeros((n_units, 2 * BINS))
     hists[:, :BINS] = np.bincount(key[speech], minlength=n_units * BINS).reshape(n_units, BINS)
