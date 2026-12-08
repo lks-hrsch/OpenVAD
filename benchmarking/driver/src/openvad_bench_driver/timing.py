@@ -98,6 +98,12 @@ def _percentiles(push_ns: np.ndarray) -> dict[str, int]:
     return {"push_ns_p50": int(p50), "push_ns_p99": int(p99), "push_ns_max": int(push_ns.max())}
 
 
+def _require_causal(meta: dict) -> None:
+    """Refuse a non-causal system."""
+    if not meta["causal"]:
+        raise ValueError("the system is not causal: a whole-file system has no speed figure")
+
+
 def time_system(
     detector_factory: Callable[[], Detector],
     files: list[np.ndarray],
@@ -113,8 +119,7 @@ def time_system(
     audio_seconds = sum(len(f) for f in files) / sample_rate
     detector = detector_factory()
     meta = detector.meta()
-    if not meta["causal"]:
-        raise ValueError("the system is not causal: a whole-file system has no speed figure")
+    _require_causal(meta)
 
     reference, *_ = _timed_pass(detector, chunks, sample_rate, cores[0])  # warm-up
     if not reference:  # a latency of lookahead_ms alone would look like a result
@@ -168,9 +173,11 @@ def time_system(
 def cmd_time(args: argparse.Namespace) -> int:
     """Run `time_system` on every file of the manifest and write timing.json atomically."""
     rows = load_manifest(args.manifest)
+    detector = load_detector(args.adapter, args.system, args.weights_dir)
+    _require_causal(detector.meta())  # a bad row fails before gigabytes of audio are read
     files = [load_audio_checked(args.cache, row) for row in rows]  # all audio is in memory before the clock starts
     result = time_system(
-        lambda: load_detector(args.adapter, args.system, args.weights_dir),
+        lambda: detector,
         files,
         SAMPLE_RATE,
         args.chunk_samples,

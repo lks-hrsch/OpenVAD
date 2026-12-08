@@ -295,10 +295,23 @@ def test_chunk_sha256_of_a_non_causal_empty_file_has_no_chunk():
 
 
 def test_a_causal_system_that_never_emits_is_refused(monkeypatch, tmp_path):
-    message = r"^fake is causal but emitted no pair.*delete the run directory " + re.escape(str(tmp_path / "run"))
+    message = r"^fake emitted no pair in the whole run; delete the run directory " + re.escape(str(tmp_path / "run"))
     with pytest.raises(RuntimeError, match=message):
         run_predict(monkeypatch, tmp_path, ScriptedDetector([]))
     assert not (tmp_path / "run" / "meta.json").exists()
+
+
+def test_a_non_causal_system_that_never_emits_is_refused(monkeypatch, tmp_path):
+    message = r"^fake emitted no pair in the whole run; delete the run directory " + re.escape(str(tmp_path / "run"))
+    with pytest.raises(RuntimeError, match=message):
+        run_predict(monkeypatch, tmp_path, ScriptedDetector([], meta=default_meta(causal=False)), chunk=None)
+    assert not (tmp_path / "run" / "meta.json").exists()
+
+
+def test_a_crash_in_the_adapter_names_the_file(monkeypatch, tmp_path):
+    with pytest.raises(BoomError) as error:
+        run_predict(monkeypatch, tmp_path, LagDetector(fail_on_reset=3))  # one reset per file: the third is f2
+    assert error.value.__notes__ == ["while predicting f2"]
 
 
 def test_meta_has_latency_and_chunk_digest(monkeypatch, tmp_path):

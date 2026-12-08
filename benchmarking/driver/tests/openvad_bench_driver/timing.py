@@ -311,6 +311,23 @@ def test_time_command_of_a_system_without_weights_records_zero_bytes(calm_cpu, p
     assert json.loads(out.read_text())["weights_bytes"] == 0
 
 
+@pytest.mark.parametrize(
+    ("meta", "systems", "message"),
+    [(default_meta(causal=False), None, "not causal"), (default_meta(), {"other": {}}, "no system 'fake'")],
+    ids=["non-causal row", "unknown row name"],
+)
+def test_time_command_refuses_a_bad_row_before_reading_audio(one_thread, monkeypatch, tmp_path, meta, systems, message):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", WindowDetector(512, meta=meta), systems=systems)
+
+    def no_read(cache, row):
+        raise AssertionError(f"read {row['file_id']} before the row was checked")
+
+    monkeypatch.setattr(timing, "load_audio_checked", no_read)
+    with pytest.raises(ValueError, match=message):
+        cli.main(time_argv(data, tmp_path / "timing.json", tmp_path / "w"))
+
+
 def test_time_command_refuses_a_process_that_is_not_single_thread(pins, monkeypatch, tmp_path, capsys):
     data = make_dataset(tmp_path, SPECS)
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512))
