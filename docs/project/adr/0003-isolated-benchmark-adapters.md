@@ -8,7 +8,7 @@ The reference VADs have conflicting dependencies (pyannote, onnxruntime) and can
 
 ## Decision
 
-Each reference VAD runs as its own uv project under `benchmarking/adapters/<system>/`, with its own lock file. It is not a workspace member.
+Each reference VAD runs as its own uv project under `benchmarking/adapters/<adapter>/`, with its own lock file. It is not a workspace member.
 Each adapter pins the exact upstream version and documents the licence and upstream link.
 
 A reference adapter may depend on one package of ours, the shared `benchmarking/driver` (the `Detector` protocol, the chunk loop and causal hold), and imports nothing else of ours; adapters and the front exchange data through files only, as defined in the [benchmark prediction spec](../spec/benchmark-predictions.md) and the [benchmark harness spec](../spec/benchmark-harness.md) (owner, 2026-12-04).

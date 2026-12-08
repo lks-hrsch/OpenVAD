@@ -136,9 +136,9 @@ $OPENVAD_DATA_DIR/
       data/<source>/<split>/<tier>/<n>.tar   constructed audio only
     work/<build>/             stage state, per source: index/, words/, plan/, fragments/; handcheck/{report.json,ready-report.{json,md}} once the hand labels were scored against the build (`handcheck-score`) and `ready-compare` ran, and an optional `key.json`
   models/checkpoints
-  models/<adapter>/           third-party weights of a reference system, fetched by `just bench-fetch <row>`
+  models/<adapter>/           third-party weights of a reference system, fetched by `just bench-fetch <system>`
   benchmarks/                 the benchmark harness (`just bench-*`)
-    prepared/<dataset>/       manifest.parquet, labels.parquet (accuracy datasets)
+    prepared/<dataset>/       manifest.parquet, labels.parquet (accuracy datasets only)
     runs/<system>/<run_id>/   predictions/part-NNNN.parquet, events/part-NNNN.parquet, meta.json
     timing/<system>/<chunk_samples>/<run_id>/timing.json
     results/                  <dataset>.parquet and .md, speed.parquet and .md

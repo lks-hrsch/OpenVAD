@@ -105,7 +105,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `inferencing/fixtures`: parity fixtures.
 - `training/`: the `openvad_train` package: `sources/<name>/` (each data source's fetcher and, for the speech corpora, its adapter), `raw.py` (shared download, manifest and lock helpers), the `dataset/` construction pipeline (`just dataset`), the smoke fixture and docs exports.
 - `tools/`: MFA and Kaldi as shallow submodules, `tools/mfa` (the uv project that builds them), `tools/README.md`.
-- `benchmarking/`: the benchmark harness: `bench/` (the front, package `openvad_bench`: preparation, scheduling, scoring), `driver/` (the shared driver, package `openvad_bench_driver`), `adapters/<adapter>/` (one uv project per reference system) and `CLAUDE.md`.
+- `benchmarking/`: the benchmark harness: `bench/` (the front, package `openvad_bench`: preparation, scheduling, scoring), `driver/` (the shared driver, package `openvad_bench_driver`), `adapters/<adapter>/` (one uv project per adapter; an adapter may serve several rows) and `CLAUDE.md`.
 - `docs/`: thesis and shared LaTeX sources; see `docs/README.md`.
 - `docs/project/`: ADRs (`adr/`), specs, some of them historical designs (`spec/`), and notes and research findings (`notes/`); the full layout is in the [repository structure spec](../docs/project/spec/repo-structure.md).
 - `data/`: git-ignored data and weights, only `data/README.md` is committed.
@@ -118,7 +118,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just check`: lint and type-check everything, plus the lockfile check, the large-file guard, fixtures, the engine guard and tests.
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
-- `just bench [--system <name>]... [--dataset <name>]... [--chunk-ms 32|20]... [--speed] [--force]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
+- `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
 - `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`).
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.

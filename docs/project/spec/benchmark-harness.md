@@ -29,7 +29,7 @@ It is week 3 of the work plan (evaluation framework with a common streaming inte
 
 ## Constraints
 
-- Each system runs in its own uv project under `benchmarking/adapters/<adapter>/`, with its own lock, not a workspace member ([ADR 0003](../adr/0003-isolated-benchmark-adapters.md)). pyannote and onnxruntime conflict, and TEN VAD's Agora non-compete keeps it isolated.
+- Each adapter is its own uv project under `benchmarking/adapters/<adapter>/`, with its own lock, not a workspace member ([ADR 0003](../adr/0003-isolated-benchmark-adapters.md)). pyannote and onnxruntime conflict, and TEN VAD's Agora non-compete keeps it isolated.
 - ONNX Runtime is allowed in `benchmarking/` only. PyTorch comes as CPU wheels pinned in the adapter's `uv.lock`.
 - Adapters never import `openvad-rs`. The first run is 16 kHz only and needs no resampling.
 - Everything runs on CPU, never on a GPU (owner, 2026-12-04). Timing follows the [build and hardware notes](../notes/build-and-hardware.md): one thread per stream, pinned, on the reference CPU (the workstation, Ryzen 9 7900X), and every report records the fields listed there.
@@ -50,7 +50,7 @@ benchmarking/
   CLAUDE.md
   bench/                     the front: CLI, dataset preparation, scheduling, scoring (uv workspace member, package openvad_bench)
   driver/                    shared driver: Detector protocol, chunk loop, causal hold, timer, writer (uv workspace member, package openvad_bench_driver; numpy, soundfile, pyarrow)
-  adapters/<adapter>/        one uv project per system: pyproject.toml, uv.lock, system.toml, adapter module
+  adapters/<adapter>/        one uv project per adapter (an adapter may serve several rows): pyproject.toml, uv.lock, system.toml, adapter module
 ```
 
 `bench` and `driver` join `[tool.uv.workspace].members`, the ruff paths and the pytest `testpaths`, so that their tests run in `just check`; `bench` depends on `openvad_train` for the dataset readers.
@@ -68,7 +68,8 @@ just bench-verify <system> [--files N] [--dataset <name>]
 
 - `just bench` with no `--system` runs every system, with no `--dataset` every accuracy dataset, with no `--chunk-ms` both chunk sizes. It predicts what is not cached, scores, writes the results and prints the table.
 - `--chunk-ms` is the harness chunk. 32 ms (512 samples at 16 kHz, Silero's call size) is the standard; 20 ms (320 samples, a typical RTP packet) is the second size; every causal system runs at both, for accuracy and for speed (owner, 2026-12-04).
-- `--speed` runs the timing of [Speed](#speed) instead of predictions; it never runs together with anything else. `--runs N` sets the number of timed runs per unit (default 10) and needs `--speed`.
+- `--speed` runs the timing of [Speed](#speed) instead of predictions; it takes `--system`, `--chunk-ms` and `--runs`, and `--dataset`, `--force` and `--jobs` are errors with it.
+  `--runs N` sets the number of timed runs per unit (default 10) and needs `--speed`.
 - `--force` ignores the cache.
 - `--jobs N` runs at most that many prediction jobs at once (default: one per physical core).
 - `just bench-prepare <dataset>` writes the dataset's manifest and labels to the share once, and fills the local audio cache ([Datasets](#datasets)).
@@ -164,7 +165,7 @@ Per system, chunk size and dataset:
 - **Threshold-free:** frame AUC, AP, EER, and minDCF as in the LibriVAD paper (the paper's cost parameters, checked against it when implemented).
 - **At the default threshold:** P_miss, P_FA and F1, with the speech prior beside F1.
 - **Boundaries** (proposal; a scoring rule on the raw probability, not post-processing): a detected onset is the first frame of a run of at least 5 frames (50 ms) at or above the threshold that ends after the reference onset (a run that ends before it is a false alarm, not a detection; owner, 2026-12-08); onset delay is its distance from the reference onset, searched from 200 ms before the reference onset to the end of the reference segment, and negative when early; a reference segment without one has a missed onset.
-  Offset delay is measured the same way with runs below the threshold, from 200 ms before the reference offset up to the next reference onset; a drop that starts earlier and is not ended by a detected run (at least 5 frames at or above the threshold) before the reference offset is premature and left out of the delays (owner, 2026-12-08); runs shorter than 5 frames end neither an onset search nor a drop.
+  Offset delay is measured the same way with runs below the threshold, from 200 ms before the reference offset up to the next reference onset; a drop that starts earlier and is not ended by a detected run (at least 5 frames at or above the threshold) before the reference offset is premature and left out of the delays (owner, 2026-12-08); runs shorter than 5 frames end neither an onset search nor an early drop; a drop itself needs 5 consecutive frames below the threshold.
   Reported: median and 90th percentile of both, the shares of missed onsets and missed offsets, and the counts of merged onsets (the detector was on before the search window and stayed on) and premature offsets.
 - **Confidence intervals:** 95% bootstrap intervals, 1,000 resamples with a fixed seed, resampling the `unit`s of the manifest.
 
@@ -185,9 +186,10 @@ Results go to `$OPENVAD_DATA_DIR/benchmarks/results/<dataset>.parquet` (one row 
 - Timing runs under the CPU governor `performance`, which the owner sets after each boot on timing evenings (owner, 2026-12-08).
 - All audio is loaded and cut into chunks before the clock starts; only `push` and `flush` are timed; nothing is written until the end. One warm-up pass precedes the 10 runs.
 - Reported per system and chunk size: mean RTF over the runs with its standard deviation (owner, 2026-12-04), per-push time p50, p99 and max, peak RSS, the bytes of the weights file, and algorithmic latency. An empty detector measures the driver's own overhead, reported beside.
-- The 10 runs must give identical outputs.
+- The runs (10 by default) must give identical outputs.
 - The unit of timing is one system at one chunk size: its warm-up and 10 runs happen in one go, and its `timing.json` is written as soon as it ends (owner, 2026-12-04). A campaign that does not fit one evening resumes the next evening at the first unit without a `timing.json`; governor and boost are recorded per unit, so one table may mix evenings but one unit never does. The first unit prints its wall time; where the campaign would take more than two evenings, the owner decides from that measured time whether the slow systems drop to 5 runs, and the report says so (owner, 2026-12-08).
 - `timing.json` per system and chunk size records the build-and-hardware fields (machine, CPU, flags, versions, commit, governor and boost, threads, pinning) and the core of every run. Headline numbers come only from the reference CPU.
+- The speed table goes to `$OPENVAD_DATA_DIR/benchmarks/results/speed.parquet` with `speed.md` beside it.
 
 ## Output
 
