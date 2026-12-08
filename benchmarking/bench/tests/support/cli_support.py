@@ -6,11 +6,9 @@
 """A whole scene for the command-line tests: adapters, prepared datasets and a fake launcher. No process is started
 and no sysfs is read; every number is the one the scene sets."""
 
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from adapters_support import write_adapter
@@ -50,11 +48,11 @@ class Scene:
     codes: dict[str, int] = field(default_factory=dict)  # row name -> exit code of its fake children
     missing: list[str] = field(default_factory=list)  # what `missing_cache` reports
     mem_mb: int = 14_000
-    run_code: int = 0  # exit code of the fake `subprocess.run` (fetch, verify)
+    run_code: int = 0  # exit code of the fake `run_group` (fetch, verify)
     launched: list[tuple[Job, int]] = field(default_factory=list)  # (job, cpu) of every fake child
     finished_at_launch: list[bool] = field(default_factory=list)  # `job.finished` at the moment of each launch
     synced: list[list[Path]] = field(default_factory=list)
-    commands: list[tuple[list[str], dict[str, str]]] = field(default_factory=list)  # (command, env) of subprocess.run
+    commands: list[tuple[list[str], dict[str, str]]] = field(default_factory=list)  # (command, env) of run_group
     scored: list[tuple[str, str]] = field(default_factory=list)  # (row name, dataset) handed to `score_run`
 
 
@@ -97,9 +95,9 @@ def make_scene(
 
         return FakeProc(1, code, finish)
 
-    def run(command: list[str], env: dict[str, str] | None = None, **_: Any) -> SimpleNamespace:
-        scene.commands.append((list(command), dict(env or {})))
-        return SimpleNamespace(returncode=scene.run_code)
+    def run(command: list[str], env: dict[str, str]) -> int:
+        scene.commands.append((list(command), dict(env)))
+        return scene.run_code
 
     real_score = score.score_run
 
@@ -114,7 +112,7 @@ def make_scene(
     monkeypatch.setattr(schedule, "read_mem_available_mb", lambda *_: scene.mem_mb)
     monkeypatch.setattr(schedule, "launch_job", launch)
     monkeypatch.setattr(score, "score_run", counting_score)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(schedule, "run_group", run)
     monkeypatch.setattr(time, "sleep", lambda _: None)
     monkeypatch.setattr(cli, "require_linux", lambda: None)
     monkeypatch.setattr(cli, "RESAMPLES", 20)

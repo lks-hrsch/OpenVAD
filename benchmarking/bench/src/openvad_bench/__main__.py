@@ -8,7 +8,6 @@
 import argparse
 import logging
 import signal
-import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -24,7 +23,7 @@ DEFAULT_WORKERS = 4  # the share is IOPS-bound (a build is slowed by more reader
 VERIFY_DATASET = "librivad-small"  # the smallest prepared dataset; verify reads 10 files of it
 RESAMPLES = 1000  # bootstrap resamples per interval (04); the tests lower it
 SCORED_MARK = "scored-labels.sha256"  # in a run directory: the labels.parquet it was last scored against
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)  # children are in own sessions: Ctrl-\\ too
 
 
 def _stop(signum: int, _frame: object) -> None:
@@ -63,9 +62,10 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if not row.needs_weights:
         print(f"{row.name} needs no weights")
         return 0
-    schedule.sync_environments([row.adapter_dir])
     command = schedule.driver_command(row, "fetch", "--weights-dir", str(systems.weights_dir(row)))
-    return subprocess.run(command, env=schedule.child_env(one_thread=False), check=False).returncode
+    with schedule.bench_lock(f"fetch {row.name}"):
+        schedule.sync_environments([row.adapter_dir])
+        return schedule.run_group(command, schedule.child_env(one_thread=False))
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
@@ -74,14 +74,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
     runnable, skipped = schedule.split_missing_weights([row])
     if not runnable:
         raise SystemExit(skipped[0])
-    schedule.check_cache([args.dataset])
-    schedule.sync_environments([row.adapter_dir])
     command = schedule.driver_command(
         row, "verify", "--system", row.name, "--manifest", str(manifest), "--cache", str(cache_dir()),
         "--weights-dir", str(systems.weights_dir(row)), "--files", str(args.files),
     )  # fmt: skip
-    with schedule.bench_lock(f"verify {row.name}"):  # the driver exits 2 without the single-thread variables
-        return subprocess.run(command, env=schedule.child_env(), check=False).returncode
+    with schedule.bench_lock(f"verify {row.name}"):  # the cache check and the sync load the machine too
+        schedule.check_cache([args.dataset])
+        schedule.sync_environments([row.adapter_dir])
+        return schedule.run_group(command, schedule.child_env())  # exit 2 without the single-thread variables
 
 
 def _cpus(jobs: int | None) -> list[int]:
@@ -100,7 +100,13 @@ def _score(jobs: list[schedule.Job], ran: set[Path], order: list[str]) -> int:
         if not finished:
             continue
         scored = score.scored_run_ids(dataset)
-        labels = file_sha256(prepared_dir(dataset) / "labels.parquet")  # the run id covers the manifest only
+        path = prepared_dir(dataset) / "labels.parquet"
+        if not path.is_file():  # `prepare` writes labels only along with a new manifest
+            raise SystemExit(
+                f"{dataset}: no labels.parquet; to rebuild, delete {prepared_dir(dataset)} and {cache_dir() / dataset} "
+                f"by hand and run: just bench-prepare {dataset}"
+            )
+        labels = file_sha256(path)  # the run id covers the manifest only
         due = [
             job
             for job in finished
@@ -222,11 +228,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _check_flags(parser, args)
-    for signum in STOP_SIGNALS:  # as SystemExit, so that `run_jobs` takes its children down
-        if signal.getsignal(signum) != signal.SIG_IGN:  # `nohup` ignores SIGHUP: keep it so
-            signal.signal(signum, _stop)
     handlers = {"prepare": cmd_prepare, "fetch": cmd_fetch, "verify": cmd_verify, "run": cmd_run, "speed": cmd_speed}
-    return handlers[args.command](args)
+    previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
+    try:
+        for signum, handler in previous.items():  # as SystemExit, so that the children are taken down
+            if handler != signal.SIG_IGN:  # `nohup` ignores SIGHUP: keep it so
+                signal.signal(signum, _stop)
+        return handlers[args.command](args)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 if __name__ == "__main__":

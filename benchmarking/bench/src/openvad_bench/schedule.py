@@ -121,6 +121,8 @@ def pending_jobs(jobs: list[Job], force: bool) -> list[Job]:
 def discard_runs(jobs: list[Job]) -> None:
     for job in jobs:
         if job.out_dir.exists():
+            # first: a removal that is stopped half way must not leave a run that counts as finished
+            (job.out_dir / "meta.json").unlink(missing_ok=True)
             shutil.rmtree(job.out_dir)
 
 
@@ -216,6 +218,32 @@ def spawn(command: Sequence[str], cpu: int, log: Path, env: Mapping[str, str]) -
         os.sched_setaffinity(0, old)
 
 
+def _stop_children(procs: Sequence[Proc]) -> None:
+    """SIGTERM (`uv` forwards it), one grace period for all of them, then kill each group."""
+    try:
+        for proc in procs:
+            proc.terminate()
+        deadline = time.monotonic() + KILL_AFTER_SECONDS
+        for proc in procs:
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+    finally:  # a second Ctrl-C ends the grace period; the children are in their own sessions and get none of it
+        for proc in procs:
+            proc.kill()  # also after a clean exit of `uv`: its group may still hold a driver
+        for proc in procs:
+            proc.wait()
+
+
+def run_group(command: Sequence[str], env: Mapping[str, str]) -> int:
+    """Run a command to its end in its own process group, which is taken down whole when the front is stopped."""
+    proc = _GroupLeader(command, env=dict(env), stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        return proc.wait()
+    except BaseException:
+        _stop_children([proc])
+        raise
+
+
 def launch_job(job: Job, cpu: int) -> Proc:
     job.out_dir.mkdir(parents=True, exist_ok=True)
     return spawn(predict_command(job), cpu, job.out_dir / "predict.log", child_env())
@@ -287,18 +315,8 @@ def run_jobs(
                 used += job.row.peak_rss_mb
             if pending or running:
                 sleep(poll_seconds)
-    except BaseException:  # Ctrl-C, a stop signal or an error: SIGTERM (`uv` forwards it), then kill each group
-        for _, _, proc in running:
-            proc.terminate()
-        try:
-            for _, _, proc in running:
-                with suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=KILL_AFTER_SECONDS)
-        finally:  # a second Ctrl-C ends the grace period; the children are in their own sessions and get none of it
-            for _, _, proc in running:
-                proc.kill()  # also after a clean exit of `uv`: its group may still hold a driver
-            for _, _, proc in running:
-                proc.wait()
+    except BaseException:  # Ctrl-C, a stop signal or an error
+        _stop_children([proc for _, _, proc in running])
         raise
     return results
 

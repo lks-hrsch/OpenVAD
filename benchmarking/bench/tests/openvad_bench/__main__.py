@@ -19,7 +19,7 @@ from adapters_support import write_adapter, write_manifest_stub
 from cli_support import ADAPTERS, make_scene
 from openvad_bench import __main__ as cli
 from openvad_bench import prepare, schedule
-from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir
+from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir
 from openvad_bench_driver import single_thread_env
 from openvad_train.dataset.labels import frame_count
 
@@ -300,11 +300,15 @@ def test_the_results_state_the_resamples_used(monkeypatch, tmp_path):
 # signals and processes (real children)
 
 _FRONT = """
-import sys
+import os, pathlib, resource, signal, sys
 from openvad_bench import __main__ as cli
 from openvad_bench import schedule, systems, topology
 
-root, pids, grandchild = sys.argv[1:4]
+root, pids, grandchild, command = sys.argv[1:5]
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # an unhandled SIGQUIT must not dump into the repo
+signal.signal(signal.SIGINT, signal.default_int_handler)  # a background pytest hands these down as ignored
+for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+    signal.signal(signum, signal.SIG_DFL)
 # `uv` and the driver below it, both deaf to SIGTERM, so only a kill of the whole group ends them
 child = (
     "import os, pathlib, signal, subprocess, sys, time\\n"
@@ -314,14 +318,15 @@ child = (
     f"pathlib.Path({pids!r}).write_text(f'{{os.getpid()}} {{below.pid}}')\\n"
     "time.sleep(120)\\n"
 )
-systems.ADAPTERS_ROOT = __import__("pathlib").Path(root)
-topology.physical_cores = lambda: [topology.Core(0, min(__import__("os").sched_getaffinity(0)), 0)]
+systems.ADAPTERS_ROOT = pathlib.Path(root)
+topology.physical_cores = lambda: [topology.Core(0, min(os.sched_getaffinity(0)), 0)]
 schedule.sync_environments = lambda dirs: None
 schedule.missing_cache = lambda dataset: []
 schedule.read_mem_available_mb = lambda: 14_000
-schedule.predict_command = lambda job: [sys.executable, "-c", child]
+schedule.driver_command = lambda row, verb, *args: [sys.executable, "-c", child]
 schedule.KILL_AFTER_SECONDS = 0.5
-raise SystemExit(cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]))
+argv = {"run": ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"], "verify": ["verify", "webrtc"]}
+raise SystemExit(cli.main(argv[command]))
 """
 _DEAF = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"
 
@@ -342,12 +347,14 @@ def _wait_until(done, seconds: float = 30.0) -> bool:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
-def test_a_stopped_run_takes_its_children_with_it(tmp_path, signum):
+@pytest.mark.parametrize("command", ["run", "verify"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT])
+def test_a_stopped_command_takes_its_children_with_it(tmp_path, command, signum):
     write_adapter(tmp_path / "adapters", "webrtc", needs_weights=False)
     write_manifest_stub("librivad-medium")
+    write_manifest_stub("librivad-small")
     pid_file = tmp_path / "pids"
-    front = subprocess.Popen([sys.executable, "-c", _FRONT, str(tmp_path / "adapters"), str(pid_file), _DEAF])
+    front = subprocess.Popen([sys.executable, "-c", _FRONT, str(tmp_path / "adapters"), str(pid_file), _DEAF, command])
     pids: list[int] = []
     try:
         assert _wait_until(lambda: pid_file.is_file() and len(pid_file.read_text().split()) == 2)
@@ -355,20 +362,54 @@ def test_a_stopped_run_takes_its_children_with_it(tmp_path, signum):
         front.send_signal(signum)
         assert front.wait(timeout=30) == 128 + signum
         assert _wait_until(lambda: not any(map(_alive, pids)), 10)
+        assert not list(runs_dir().rglob("meta.json"))
     finally:
         front.kill()
+        front.wait()
         for pid in filter(_alive, pids):
             os.kill(pid, signal.SIGKILL)
 
 
 def test_an_ignored_sighup_stays_ignored(monkeypatch):
-    monkeypatch.setattr(cli, "cmd_speed", lambda args: 0)
-    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # what `nohup` does
+    during = []
+    monkeypatch.setattr(
+        cli,
+        "cmd_speed",
+        lambda args: during.append((signal.getsignal(signal.SIGHUP), signal.getsignal(signal.SIGTERM))) or 0,
+    )
+
+    def theirs(signum, frame):
+        return None
+
+    before = {signum: signal.getsignal(signum) for signum in (signal.SIGHUP, signal.SIGTERM)}
     try:
-        assert cli.main(["speed"]) == 0
-        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+        signal.signal(signal.SIGTERM, theirs)
+        for hup in (signal.SIG_IGN, theirs):  # `nohup` ignores it; any other handler comes back
+            signal.signal(signal.SIGHUP, hup)
+            assert cli.main(["speed"]) == 0
+            assert (signal.getsignal(signal.SIGHUP), signal.getsignal(signal.SIGTERM)) == (hup, theirs)
     finally:
-        signal.signal(signal.SIGHUP, before)
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
+    assert [hup for hup, _ in during] == [signal.SIG_IGN, cli._stop]
+    assert [term for _, term in during] == [cli._stop, cli._stop]
+
+
+@pytest.mark.parametrize("command", ["fetch", "verify"])
+def test_a_held_lock_stops_fetch_and_verify_before_any_work(monkeypatch, tmp_path, command):
+    scene = make_scene(monkeypatch, tmp_path)
+    checked: list[str] = []
+    monkeypatch.setattr(schedule, "missing_cache", lambda dataset: checked.append(dataset) or [])
+    with schedule.bench_lock("speed"), pytest.raises(SystemExit, match=r"speed \(pid "):
+        cli.main([command, "silero"])
+    assert (scene.synced, checked, scene.commands) == ([], [], [])
+
+
+def test_missing_labels_name_the_rebuild(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path)
+    (prepared_dir("librivad-medium") / "labels.parquet").unlink()
+    with pytest.raises(SystemExit, match=r"no labels\.parquet; .*delete .* just bench-prepare librivad-medium"):
+        cli.main(["run", "--system", "silero", "--dataset", "librivad-medium"])
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux only")

@@ -6,8 +6,10 @@
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ from openvad_bench.schedule import (
     plan_jobs,
     predict_command,
     read_mem_available_mb,
+    run_group,
     run_id,
     run_jobs,
     spawn,
@@ -194,6 +197,20 @@ def test_a_failed_removal_is_not_swallowed(tmp_path):
         discard_runs([job])
 
 
+def test_a_half_removed_run_is_not_finished(tmp_path, monkeypatch):
+    (job,) = make_jobs(1, 100, tmp_path)
+    job.out_dir.mkdir(parents=True)
+    (job.out_dir / "meta.json").write_text("{}")
+
+    def broken_rmtree(path):
+        raise OSError("share gone")
+
+    monkeypatch.setattr(shutil, "rmtree", broken_rmtree)
+    with pytest.raises(OSError, match="share gone"):
+        discard_runs([job])
+    assert not job.finished
+
+
 def test_missing_weights_skip_with_message(tmp_path):
     adapters = tmp_path / "adapters"
     write_adapter(adapters, "silero")  # needs weights, none fetched; its directory exists but is empty
@@ -324,6 +341,40 @@ def test_a_child_that_ignores_sigterm_is_killed(tmp_path):
     assert proc.killed
 
 
+def _interrupted(_: float) -> None:
+    raise KeyboardInterrupt
+
+
+def test_the_children_share_one_grace_period(tmp_path, monkeypatch):
+    clock = [0.0]
+    given: list[float] = []
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    class Deaf(StubbornProc):
+        def wait(self, timeout: float | None = None) -> int:
+            if not self.killed and timeout is not None:  # the time this wait takes
+                given.append(timeout)
+                clock[0] += timeout
+            return super().wait(timeout)
+
+    jobs = make_jobs(2, 100, tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        run_jobs(jobs, [0, 1], 10_000, launch=lambda job, cpu: Deaf(99), sleep=_interrupted)
+    assert given == [10.0, 0.0]
+
+
+def test_an_interrupt_during_terminate_still_kills_every_child(tmp_path):
+    class Interrupting(StubbornProc):
+        def terminate(self) -> None:
+            raise KeyboardInterrupt
+
+    procs = [Interrupting(99), StubbornProc(99)]
+    started = iter(procs)
+    with pytest.raises(KeyboardInterrupt):
+        run_jobs(make_jobs(2, 100, tmp_path), [0, 1], 10_000, launch=lambda job, cpu: next(started), sleep=_interrupted)
+    assert [proc.killed for proc in procs] == [True, True]
+
+
 # launching
 
 
@@ -413,6 +464,23 @@ def test_a_spawned_child_leads_its_own_process_group(tmp_path):
     finally:
         proc.kill()
         proc.wait(timeout=30)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
+def test_run_group_returns_the_exit_code_of_a_group_leader_without_stdin():
+    code = (
+        "import os, sys; "
+        "sys.exit(3 if (os.getpgrp(), os.readlink('/proc/self/fd/0')) == (os.getpid(), '/dev/null') else 4)"
+    )
+    read, write = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read, 0)
+    try:
+        assert run_group([sys.executable, "-c", code], os.environ) == 3
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read, write):
+            os.close(fd)
 
 
 def test_launch_job_logs_into_the_run_directory(tmp_path, monkeypatch):
