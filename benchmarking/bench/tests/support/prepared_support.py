@@ -1,0 +1,159 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Prepared datasets and prediction runs on disk for the scoring tests, with hand-countable content."""
+
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from openvad_bench.paths import prepared_dir
+
+
+NOISES = ("Babble", "Noise1", "Noise2", "Noise3", "Noise4", "Noise5", "Noise6", "Noise7", "Noise8")  # sorted order
+SNRS = (-5, 0, 5, 10, 15, 20)
+
+
+@dataclass(frozen=True)
+class FakeFile:
+    file_id: str
+    unit: str
+    labels: np.ndarray
+    competing: np.ndarray
+    source: str = "librivad"
+    noise: str | None = None
+    snr_db: int | None = None
+    concat: bool | None = None
+
+
+def labels_of(n_frames: int = 40, masked: bool = True) -> np.ndarray:
+    """Frames 0 to 9 silence, 10 to 29 speech, the rest silence; the last frame is masked (label 2) when `masked`."""
+    labels = np.zeros(n_frames, np.uint8)
+    labels[10:30] = 1
+    if masked:
+        labels[-1] = 2
+    return labels
+
+
+def ideal(labels: np.ndarray) -> np.ndarray:
+    return (labels == 1).astype(np.float32)
+
+
+def librivad_files(
+    noises: Sequence[str] = NOISES, snrs: Sequence[int] = SNRS, n_frames: int = 40, masked: bool = True
+) -> list[FakeFile]:
+    """One file per noise, SNR and plain or concatenated (in that nesting order); file `i` is in unit `i % 12`."""
+    files = []
+    for noise in noises:
+        for snr in snrs:
+            for concat in (False, True):
+                i = len(files)
+                kind = "LibriSpeechConcat" if concat else "LibriSpeech"
+                file_id = f"librivad/{kind}/test-clean/{noise}_noise/{snr}/utt{i}"
+                labels = labels_of(n_frames, masked)
+                unit = f"librivad:utt{i % 12}"
+                files.append(FakeFile(file_id, unit, labels, np.zeros(n_frames, bool), "librivad", noise, snr, concat))
+    return files
+
+
+def openvad_files() -> list[FakeFile]:
+    """Six plain files, and four (swc/A to swc/D) whose competing talker covers frames 0 to 19: frames 0 to 9 are
+    labelled silence (background talker only), 10 to 19 speech with both talking, 20 to 29 speech alone."""
+    files = [
+        FakeFile(f"cv/plain{i}", f"common-voice:s{i}", labels_of(masked=False), np.zeros(40, bool), "common-voice")
+        for i in range(6)
+    ]
+    for name in "ABCD":
+        competing = np.zeros(40, bool)
+        competing[:20] = True
+        files.append(FakeFile(f"swc/{name}", f"swc:{name}", labels_of(masked=False), competing, "swc"))
+    return files
+
+
+def write_prepared(dataset: str, files: Sequence[FakeFile]) -> Path:
+    ordered = sorted(files, key=lambda f: f.file_id)
+    manifest = pl.DataFrame(
+        {
+            "file_id": [f.file_id for f in ordered],
+            "path": [f"{dataset}/{i:016x}.wav" for i in range(len(ordered))],
+            "n_samples": pl.Series([160 * len(f.labels) for f in ordered], dtype=pl.Int64),
+            "n_frames": pl.Series([len(f.labels) for f in ordered], dtype=pl.Int32),
+            "sha256": ["0" * 64] * len(ordered),
+            "unit": [f.unit for f in ordered],
+            "source": [f.source for f in ordered],
+            "condition": ["as_is"] * len(ordered),
+            "noise": pl.Series([f.noise for f in ordered], dtype=pl.String),
+            "snr_db": pl.Series([f.snr_db for f in ordered], dtype=pl.Int32),
+            "concat": pl.Series([f.concat for f in ordered], dtype=pl.Boolean),
+        }
+    )
+    labels = pl.DataFrame(
+        {
+            "file_id": [f.file_id for f in ordered for _ in f.labels],
+            "frame": pl.Series([i for f in ordered for i in range(len(f.labels))], dtype=pl.Int32),
+            "label": pl.Series([int(v) for f in ordered for v in f.labels], dtype=pl.UInt8),
+            "competing": pl.Series([bool(v) for f in ordered for v in f.competing], dtype=pl.Boolean),
+        }
+    )
+    directory = prepared_dir(dataset)
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest.write_parquet(directory / "manifest.parquet")
+    labels.write_parquet(directory / "labels.parquet")
+    return directory
+
+
+def write_run(
+    run_dir: Path,
+    files: Sequence[FakeFile],
+    prob_of: Callable[[FakeFile], np.ndarray],
+    *,
+    system: str,
+    chunk_samples: int | None,
+    causal: bool = True,
+    latency_ms: float = 32.0,
+    part_size: int = 2,
+) -> Path:
+    """A finished run as the driver leaves it: predictions in parts of `part_size` files, `meta.json` last."""
+    ordered = sorted(files, key=lambda f: f.file_id)
+    (run_dir / "predictions").mkdir(parents=True, exist_ok=True)
+    for part, start in enumerate(range(0, len(ordered), part_size)):
+        chunk = ordered[start : start + part_size]
+        pl.DataFrame(
+            {
+                "file_id": [f.file_id for f in chunk for _ in f.labels],
+                "frame": pl.Series([i for f in chunk for i in range(len(f.labels))], dtype=pl.Int32),
+                "speech_prob": pl.Series(np.concatenate([prob_of(f) for f in chunk]), dtype=pl.Float32),
+            }
+        ).write_parquet(run_dir / "predictions" / f"part-{part:04d}.parquet")
+    meta = {"system": system, "chunk_samples": chunk_samples, "causal": causal, "algorithmic_latency_ms": latency_ms}
+    (run_dir / "meta.json").write_text(json.dumps(meta | {"peak_rss_mb": 123.5}))
+    return run_dir
+
+
+def perfect(file: FakeFile) -> np.ndarray:
+    return ideal(file.labels)
+
+
+def babble_flipped(file: FakeFile) -> np.ndarray:
+    """Perfect except for the Babble files, which are inverted; a masked frame scores 0.7 whatever the file."""
+    probs = ideal(file.labels)
+    if file.noise == "Babble":
+        probs = 1.0 - probs
+    probs = probs.astype(np.float32)
+    probs[file.labels == 2] = 0.7
+    return probs
+
+
+def delayed(frames: int) -> Callable[[FakeFile], np.ndarray]:
+    """Perfect, but `frames` frames late."""
+    return lambda file: np.concatenate([np.zeros(frames, np.float32), ideal(file.labels)[:-frames]])
+
+
+def never(file: FakeFile) -> np.ndarray:
+    return np.zeros(len(file.labels), np.float32)
