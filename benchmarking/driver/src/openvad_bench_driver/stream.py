@@ -34,11 +34,20 @@ def chunk_digest(audio_sha256: str, bounds: list[tuple[int, int]]) -> str:
 
 def _event(pair: Pair, emit_sample: int, previous_end: int, causal: bool) -> Event:
     """Check one pair against the driver's rules and return it as an Event, or raise PairError."""
-    end, prob = pair
+    try:
+        end, prob = pair
+    except (TypeError, ValueError):
+        raise PairError(f"{pair!r} is not an (end_sample, prob) pair") from None
     if isinstance(end, bool) or not isinstance(end, int | np.integer):
         raise PairError(f"end_sample {end!r} is not an integer")
     end = int(end)
-    prob = float(prob)
+    try:
+        # float() accepts decisions and strings, and NumPy 1.26 also one-element arrays: refuse them here.
+        if isinstance(prob, bool | np.bool_ | str) or np.ndim(prob):
+            raise TypeError
+        prob = float(prob)
+    except (TypeError, ValueError):
+        raise PairError(f"prob {prob!r} at end_sample {end} is not a finite number in [0, 1]") from None
     if not math.isfinite(prob) or not 0.0 <= prob <= 1.0:
         raise PairError(f"prob {prob!r} at end_sample {end} is not a finite number in [0, 1]")
     if end < previous_end:

@@ -83,6 +83,8 @@ def test_empty_file_pushes_nothing_and_still_resets_and_flushes():
     assert stream_file(detector, np.zeros(0, np.float32), SR, 512, causal=True) == []
     assert detector.pushes == 0
     assert detector.resets == [SR]
+    assert stream_file(detector, np.zeros(0, np.float32), SR, None, causal=False) == []
+    assert detector.pushes == 0
 
 
 def test_non_causal_gets_one_push_stamped_with_the_file_length():
@@ -94,7 +96,7 @@ def test_non_causal_gets_one_push_stamped_with_the_file_length():
     assert detector.push_sizes == [1300]
 
 
-def test_non_causal_pair_may_end_anywhere_up_to_the_file():
+def test_non_causal_pair_end_is_not_bounded_by_the_file():
     """Without a causal claim only the order and range of the pair are checked, not end_sample <= emit_sample."""
     detector = ScriptedDetector([[(1301, 0.5)]])
     assert stream_file(detector, np.zeros(1300, np.float32), SR, None, causal=False) == [Event(1300, 1301, 0.5)]
@@ -129,6 +131,13 @@ def test_boundary_probabilities_and_equal_end_samples_are_valid():
         ((512.0, 0.5), "end_sample 512.0 is not an integer"),
         ((True, 0.5), "not an integer"),
         ((-1, 0.5), "end_sample -1 is before the previous end_sample 0"),
+        ((512, None), "prob None at end_sample 512 is not a finite number"),
+        ((512, "0.5"), "prob '0.5' at end_sample 512 is not a finite number"),
+        ((512, True), "prob True at end_sample 512 is not a finite number"),
+        ((512, np.True_), "not a finite number"),
+        ((512, np.array([0.5], np.float32)), "not a finite number"),
+        ((512, 0.5, 1), r"is not an \(end_sample, prob\) pair"),
+        (512, r"512 is not an \(end_sample, prob\) pair"),
     ],
 )
 def test_a_bad_single_pair_raises(pair, message):

@@ -22,7 +22,10 @@ class Detector(Protocol):
         ...
 
     def push(self, chunk: np.ndarray) -> list[Pair]:
-        """Take one float32 mono chunk and return the (end_sample, prob) pairs that became ready."""
+        """Take one float32 mono chunk and return the (end_sample, prob) pairs that became ready.
+
+        The chunk is read-only; an adapter must not modify it (copy first if a framework needs a writable array).
+        """
         ...
 
     def flush(self) -> list[Pair]:

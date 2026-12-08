@@ -38,7 +38,7 @@ class WindowDetector:
     `extra` samples beyond the window end feed the probability and delay the emission until they are buffered.
     `stamp` sets end_sample: "end" is the window end, "end+extra" the end of the audio really used, "pushed" the
     number of samples pushed when the pair is emitted (a dishonest adapter). `probs` scripts the probabilities
-    (default: the mean absolute sample of the audio used). `flush_tail` emits the unfinished tail at flush.
+    (default: the mean sample of the audio used, clipped to [0, 1]). `flush_tail` emits the unfinished tail at flush.
     """
 
     def __init__(self, window=512, extra=0, stamp="end", probs=None, flush_tail=False, meta=None):
@@ -109,8 +109,8 @@ class BoomError(Exception):
 class LagDetector:
     """One pair per push, 0.5 probability, end_sample trailing the pushed samples by lag = 32 * round(10 * audio[0]).
 
-    The lag comes from the audio, so a file has the same lag in every process and order. `fail_on_reset` raises Boom
-    on that (1-based) reset.
+    The lag comes from the audio, so a file has the same lag in every process and order. `fail_on_reset` raises
+    BoomError on that (1-based) reset.
     """
 
     def __init__(self, fail_on_reset=None):
