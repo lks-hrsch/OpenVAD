@@ -174,7 +174,7 @@ Per system, chunk size and dataset:
   The onset search never starts before the previous reference segment's end, and a run that starts before the search is a merged onset.
   An offset is scored only where the segment was detected, that is where such a run exists (a found or merged onset, whether or not that onset is scored).
   The offset search never starts before the segment start or the end of that detecting run, an early drop counts only from that run's end on, and after the last segment the search runs to the file end.
-  Unless the offset is premature, the first drop that starts in the search gives the delay, even where a detected run ends it before the reference offset; without one the offset is missed.
+  Unless the offset is premature, the delay is measured from the first drop in the search that no detected run starting before the reference offset ends, that is, from where the detector turns off for good; without one the offset is missed.
   Reported: median and 90th percentile of both, the shares of missed onsets and missed offsets (over the scored onsets and offsets), and the counts of merged onsets (the detector was on before the search window and stayed on) and premature offsets.
 - **Confidence intervals:** 95% bootstrap intervals, 1,000 resamples with a fixed seed, resampling the `unit`s of the manifest; the boundary statistics get none.
 
