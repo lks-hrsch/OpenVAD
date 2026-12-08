@@ -65,8 +65,8 @@ tuning for a use case; the wrapper default is `threshold=0.5`.
 Checked on 2026-12-08 with `ten-vad` 1.0.6.10. The reference is the loop of upstream's `examples/test.py` (release commit
 `131e151`): a fresh `TenVad(256, 0.5)` per file over `len // 256` hops of `int16`. The adapter ran through the driver's
 `stream_file` in chunks of 512, 320 and 97 samples, one detector reused over three `librivad-small` files (first, middle
-and last manifest row). All 9 comparisons were identical in pair count, `end_sample` and probability. The cached audio is
-float32 on the `int16` grid, so the adapter's conversion is lossless there.
+and last manifest row). All 9 comparisons were identical in pair count, `end_sample` and probability. The samples of these
+files are on the `int16` grid, so the adapter's conversion is lossless there.
 
 ## Setup and checks
 
@@ -89,8 +89,8 @@ Peak resident memory: 81.1 MB at most (2026-12-08; streaming `predict` on 11 `li
 72.9 to 81.1 MB). `peak_rss_mb` in `system.toml` is that plus 20 percent, rounded up to 10 MB.
 
 Speed figures for `ten` include the adapter's own work (float to `int16`, buffering, the return-code check): 5 to 10
-percent over a bare `process` loop per hop at chunk 512 (3 to 9 microseconds on 66 to 82). Indicative only: 2026-12-08,
-Ryzen 9 7900X, one pinned core, thread CPU time, best of 60, with the machine heavily loaded.
+percent over a bare `process` loop per hop at chunk 512 (3 to 8 microseconds on 66 to 82). Indicative only: 2026-12-08,
+Ryzen 9 7900X, `powersave` governor, boost on, one pinned core, thread CPU time, best of 60, load average about 70.
 
 ## Notes
 
