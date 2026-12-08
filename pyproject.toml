@@ -34,7 +34,8 @@ src = [
     "benchmarking/bench/src",
     "benchmarking/bench/tests/support",
 ]
-extend-exclude = ["docs", "tools"]
+# Adapters are isolated uv projects (ADR 0003) whose imports are absent here; each one lints and tests itself.
+extend-exclude = ["docs", "tools", "benchmarking/adapters"]
 
 [tool.ruff.lint]
 select = [
@@ -58,7 +59,7 @@ lines-after-imports = 2
 
 [tool.basedpyright]
 typeCheckingMode = "standard"
-exclude = ["tools", "**/node_modules", "**/__pycache__", "**/.*"]
+exclude = ["tools", "benchmarking/adapters", "**/node_modules", "**/__pycache__", "**/.*"]
 extraPaths = [
     "training/tests/support",
     "benchmarking/driver/tests/support",
