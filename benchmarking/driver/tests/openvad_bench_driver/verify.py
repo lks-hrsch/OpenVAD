@@ -213,8 +213,8 @@ def test_verify_command_rejects_files_below_1(one_thread, monkeypatch, tmp_path,
     assert captured.out == ""
 
 
-def test_verify_command_takes_the_first_files_by_file_id(one_thread, monkeypatch, tmp_path):
-    data = make_dataset(tmp_path, list(reversed(SPECS)))  # written in the order c, b, a
+def test_verify_command_spreads_its_files_over_the_sorted_manifest(one_thread, monkeypatch, tmp_path):
+    data = make_dataset(tmp_path, [("d", 1600, 10, 0.3), *reversed(SPECS)])  # written in the order d, c, b, a
     seen: list[int] = []
     real = verify.verify_detector
     monkeypatch.setattr(
@@ -222,7 +222,23 @@ def test_verify_command_takes_the_first_files_by_file_id(one_thread, monkeypatch
     )
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512))
     cli.main(verify_argv(data, tmp_path, files=2))
-    assert seen == [4000, 3200]
+    assert seen == [4000, 2400]  # a and c, not the head a and b
+
+
+def test_the_picked_rows_cover_more_than_one_condition():
+    ids = sorted(  # LibriVAD small ids: the head of the manifest is one kind, noise and SNR only
+        f"{kind}/test-clean/{noise}_noise/{snr}/utt{utt:02d}"
+        for kind in ("LibriSpeech", "LibriSpeechConcat")
+        for noise in ("Babble", "Nature", "Office")
+        for snr in (-5, 0, 5, 10)
+        for utt in range(20)
+    )
+    picked = [row["file_id"].split("/") for row in verify.spread([{"file_id": i} for i in ids], 10)]
+    assert len(picked) == 10
+    for part in (0, 2, 3):  # kind, noise, SNR
+        assert len({parts[part] for parts in picked}) > 1
+    assert verify.spread([{"file_id": "a"}], 10) == [{"file_id": "a"}]
+    assert verify.spread([], 10) == []
 
 
 def test_verify_command_refuses_a_process_that_is_not_single_thread(monkeypatch, tmp_path):

@@ -107,8 +107,14 @@ def verify_detector(
     return Report(checks, failures)
 
 
+def spread(rows: list[dict], count: int) -> list[dict]:
+    """Return `count` rows evenly spaced over the sorted manifest, whose head is a single condition."""
+    count = min(count, len(rows))
+    return [rows[i * len(rows) // count] for i in range(count)]
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
-    """Verify the first `--files` manifest rows; exit 1 on any failure or when no poison check ran."""
+    """Verify `--files` rows spread over the manifest; exit 1 on any failure or when no poison check ran."""
     if args.files < 1:
         print(f"error: --files must be at least 1, got {args.files}", file=sys.stderr)
         return 1
@@ -116,7 +122,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not detector.meta()["causal"]:
         print(f"{args.system} is non-causal: nothing to verify")
         return 0
-    files = [load_audio_checked(args.cache, row) for row in load_manifest(args.manifest)[: args.files]]
+    files = [load_audio_checked(args.cache, row) for row in spread(load_manifest(args.manifest), args.files)]
     report = verify_detector(detector, files, SAMPLE_RATE)
     for failure in report.failures:
         print(f"FAIL file {failure.file_index} chunk {failure.chunk_samples} {failure.check}: {failure.detail}")
