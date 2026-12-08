@@ -39,7 +39,7 @@ It is week 3 of the work plan (evaluation framework with a common streaming inte
 
 ## Approaches
 
-1. **One CLI that drives isolated adapters (chosen, owner, 2026-12-04).** A small front package runs each system in its own environment (`uv run --project benchmarking/adapters/<adapter>`); inside, a shared driver library pushes the chunks, applies causal hold and writes predictions; the front then scores. One command for the user, conflicts stay contained, one chunk loop for every system. Cost: adapters import the shared driver ([ADR 0003](../adr/0003-isolated-benchmark-adapters.md) records the dependency).
+1. **One CLI that drives isolated adapters (chosen, owner, 2026-12-04).** A small front package runs each system in its adapter's own environment (`uv run --project benchmarking/adapters/<adapter>`); inside, a shared driver library pushes the chunks, applies causal hold and writes predictions; the front then scores. One command for the user, conflicts stay contained, one chunk loop for every system. Cost: adapters import the shared driver ([ADR 0003](../adr/0003-isolated-benchmark-adapters.md) records the dependency).
 2. **One script, one environment for all systems.** Literally one file, but it overturns accepted ADR 0003: conflicting dependencies and the TEN non-compete share one lock, and one version bump breaks every system. Rejected.
 3. **One CLI that streams audio to adapter subprocesses over a pipe.** One chunk loop by construction and an easy later plug-in for the Rust engine, but the pipe overhead sits inside the timed path and it breaks "files only". Rejected.
 
@@ -97,6 +97,7 @@ It writes, under `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` on the share
 For `librivad-small`, `n_frames` is `round(n_samples / 160)`.
 
 The audio goes to a local cache, never to the share: `$OPENVAD_BENCH_CACHE`, default `/tmp/openvad-bench` (owner, 2026-12-04), as one float32 WAV per file, the samples `load_audio` returns. All three datasets take about 30 GB (float32 at 16 kHz is 230 MB per hour, 128.5 h). The cache is a temporary local copy in the sense of [ADR 0024](../adr/0024-training-data-licence-policy.md); `OPENVAD_BENCH_CACHE` moves it to another local temporary directory. `/tmp` is wiped at every boot, so `bench-prepare` refills only the files that are missing or whose samples have a SHA-256 that differs from the manifest.
+After any rebuild of `openvad-v1`, `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` and `$OPENVAD_BENCH_CACHE/<dataset>/` of both accuracy datasets are deleted before the next `bench-prepare`, which never rewrites an existing manifest or `labels.parquet` and so ignores a change of labels alone.
 
 `bench-prepare` groups rows by their source file, so that each multi-hour VoxPopuli recording (1,273 rows from 480 files) is decoded once per worker.
 
@@ -165,7 +166,7 @@ Per system, chunk size and dataset:
 - **Threshold-free:** frame AUC, AP, EER, and minDCF as in the LibriVAD paper (the paper's cost parameters, checked against it when implemented).
 - **At the default threshold:** P_miss, P_FA and F1, with the speech prior beside F1.
 - **Boundaries** (proposal; a scoring rule on the raw probability, not post-processing): a detected onset is the first frame of a run of at least 5 frames (50 ms) at or above the threshold that ends after the reference onset (a run that ends before it is a false alarm, not a detection; owner, 2026-12-08); onset delay is its distance from the reference onset, searched from 200 ms before the reference onset to the end of the reference segment, and negative when early; a reference segment without one has a missed onset.
-  Offset delay is measured the same way with runs below the threshold, from 200 ms before the reference offset up to the next reference onset; a drop that starts earlier and is not ended by a detected run (at least 5 frames at or above the threshold) before the reference offset is premature and left out of the delays (owner, 2026-12-08); runs shorter than 5 frames end neither an onset search nor an early drop; a drop itself needs 5 consecutive frames below the threshold.
+  Offset delay is measured the same way with runs below the threshold, from 200 ms before the reference offset up to the next reference onset; a drop that starts earlier and is not ended by a detected run (at least 5 frames at or above the threshold) before the reference offset is premature and left out of the delays (owner, 2026-12-08); runs at or above the threshold shorter than 5 frames end neither an onset search nor an early drop, and start no new drop; a drop itself needs 5 consecutive frames below the threshold.
   Reported: median and 90th percentile of both, the shares of missed onsets and missed offsets, and the counts of merged onsets (the detector was on before the search window and stayed on) and premature offsets.
 - **Confidence intervals:** 95% bootstrap intervals, 1,000 resamples with a fixed seed, resampling the `unit`s of the manifest.
 
@@ -181,13 +182,13 @@ Results go to `$OPENVAD_DATA_DIR/benchmarks/results/<dataset>.parquet` (one row 
 `--speed` times every causal system at both chunk sizes on the whole of `librivad-small` (owner, 2026-12-04).
 
 - Two timing processes run at once, one on each CCD of the reference CPU, so they never share an L3 cache (owner, 2026-12-04). Nothing else runs meanwhile.
-- Each process does 10 timed runs in a row and moves to another physical core of its own CCD before each run (owner, 2026-12-04). On the workstation the cores are 1 to 5 and 7 to 11, one hardware thread each, with the SMT siblings idle; cores 0 and 6 take most interrupts and are left out (proposal). The CCD grouping comes from the L3 ids in sysfs.
+- Each process does its timed runs (10 by default) in a row and moves to another physical core of its own CCD before each run (owner, 2026-12-04). On the workstation the cores are 1 to 5 and 7 to 11, one hardware thread each, with the SMT siblings idle; cores 0 and 6 take most interrupts and are left out (proposal). The CCD grouping comes from the L3 ids in sysfs.
 - Each run pins itself with `sched_setaffinity`, checks it, and sets one thread as in [Driver](#driver).
 - Timing runs under the CPU governor `performance`, which the owner sets after each boot on timing evenings (owner, 2026-12-08).
-- All audio is loaded and cut into chunks before the clock starts; only `push` and `flush` are timed; nothing is written until the end. One warm-up pass precedes the 10 runs.
+- All audio is loaded and cut into chunks before the clock starts; only `push` and `flush` are timed; nothing is written until the end. One warm-up pass precedes the runs (10 by default).
 - Reported per system and chunk size: mean RTF over the runs with its standard deviation (owner, 2026-12-04), per-push time p50, p99 and max, peak RSS, the bytes of the weights file, and algorithmic latency. An empty detector measures the driver's own overhead, reported beside.
 - The runs (10 by default) must give identical outputs.
-- The unit of timing is one system at one chunk size: its warm-up and 10 runs happen in one go, and its `timing.json` is written as soon as it ends (owner, 2026-12-04). A campaign that does not fit one evening resumes the next evening at the first unit without a `timing.json`; governor and boost are recorded per unit, so one table may mix evenings but one unit never does. The first unit prints its wall time; where the campaign would take more than two evenings, the owner decides from that measured time whether the slow systems drop to 5 runs, and the report says so (owner, 2026-12-08).
+- The unit of timing is one system at one chunk size: its warm-up and runs (10 by default) happen in one go, and its `timing.json` is written as soon as it ends (owner, 2026-12-04). A campaign that does not fit one evening resumes the next evening at the first unit without a `timing.json`; governor and boost are recorded per unit, so one table may mix evenings but one unit never does. The first unit prints its wall time; where the campaign would take more than two evenings, the owner decides from that measured time whether the slow systems drop to 5 runs, and the report says so (owner, 2026-12-08).
 - `timing.json` per system and chunk size records the build-and-hardware fields (machine, CPU, flags, versions, commit, governor and boost, threads, pinning) and the core of every run. Headline numbers come only from the reference CPU.
 - The speed table goes to `$OPENVAD_DATA_DIR/benchmarks/results/speed.parquet` with `speed.md` beside it.
 
