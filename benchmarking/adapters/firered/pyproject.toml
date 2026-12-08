@@ -14,6 +14,8 @@ requires = ["uv_build>=0.11.21,<0.12.0"]
 build-backend = "uv_build"
 
 [tool.uv]
+# kaldiio's licence (NTT) permits evaluation only; src/openvad_adapter_firered/_kaldiio_shim.py replaces it
+override-dependencies = ["kaldiio; sys_platform == 'never'"]
 environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",

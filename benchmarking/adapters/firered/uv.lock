@@ -10,6 +10,9 @@ supported-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
 ]
 
+[manifest]
+overrides = [{ name = "kaldiio", marker = "sys_platform == 'never'" }]
+
 [[package]]
 name = "cffi"
 version = "2.1.1"
@@ -39,7 +42,6 @@ version = "0.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "kaldi-native-fbank", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
-    { name = "kaldiio", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "numpy", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "soundfile", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "textgrid", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -88,18 +90,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ab/59/e84c2cea553b3e36a1d04b0d47f49bf06f79e963d4c5ac350e696e9b26cc/kaldi_native_fbank-1.23.3-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:5c3aeb82ec77bdab65ad328c30b5f67db592df7c951ccd4143c3d9b653c5069b", size = 847823, upload-time = "2026-11-19T15:35:21.384Z" },
     { url = "https://files.pythonhosted.org/packages/27/44/b2c945c7520bd021b48beff70fe8b12b1061f21741c51b4174e5170fd7ab/kaldi_native_fbank-1.23.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c3270c8b93636717964e15dc6144fe620cab345ba0348b6b8086a3967478ec14", size = 450655, upload-time = "2026-11-19T16:17:59.448Z" },
     { url = "https://files.pythonhosted.org/packages/aa/12/5ec7531f90e14a60317a7de5ea8918318db8dfbbf1bb2477c0d129dda0e1/kaldi_native_fbank-1.23.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d9df921b59621faeeeea91bf9241d1efca6256bc8774a2801b0ff5d78147a78d", size = 549754, upload-time = "2026-11-19T12:06:12.92Z" },
-]
-
-[[package]]
-name = "kaldiio"
-version = "2.18.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/8d/85/92435e8e62eb3d43eded9f24643fc2a6dbce031cebceed11528147c7873f/kaldiio-2.18.1.tar.gz", hash = "sha256:0283d197fac6ac683f7a9e6af8d18aad9dbd2c4a997f22e45294f2ac1ee3c432", size = 35570, upload-time = "2025-03-06T15:57:52.375Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ae/e3/6c3b42233225f398f7a72988b524f654ae818cca0d441db847a2761203e9/kaldiio-2.18.1-py3-none-any.whl", hash = "sha256:397a4cd18977acaae7acabfba6807ee0a6978c620064381a266eac15b3c1a0a0", size = 29330, upload-time = "2025-03-06T15:57:50.82Z" },
 ]
 
 [[package]]

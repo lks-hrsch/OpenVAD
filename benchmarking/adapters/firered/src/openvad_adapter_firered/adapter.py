@@ -10,10 +10,17 @@ Kaldi fbank front end and the model are called directly and the float sigmoid ou
 feature frame (T = 1) makes the output bitwise independent of how the stream is chunked.
 """
 
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
 import torch
+
+from . import _kaldiio_shim  # noqa: F401
+
+
+# the shim registers sys.modules["kaldiio"], so it must be imported before fireredvad
+# isort: split
 from fireredvad import FireRedStreamVad, FireRedStreamVadConfig
 
 from ._download import fetch_file, require_file
@@ -75,7 +82,7 @@ class FireRedDetector:
             "system": "firered",
             "version": VERSION,
             "weights_sha256": WEIGHTS_SHA256,
-            "runtime": f"fireredvad {VERSION}, torch {torch.__version__}",
+            "runtime": f"fireredvad {metadata.version('fireredvad')}, torch {torch.__version__}",
             "causal": True,
             "lookahead_ms": 0.0,
             "default_threshold": 0.5,
