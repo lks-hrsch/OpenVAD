@@ -68,6 +68,12 @@ def test_bin_index_is_monotone_and_separates_saturated_scores():
     assert len(set(bin_index(f32([1 - 2.0**-24, 1 - 2.0**-23, 1 - 2.0**-22, 1.0])).tolist())) == 4
 
 
+def test_bin_index_rejects_scores_outside_the_unit_interval():
+    for bad in (-0.1, 1.5, math.nan):
+        with pytest.raises(ValueError, match=r"\[0, 1\]"):
+            bin_index(f32([0.5, bad]))
+
+
 def test_unit_hists_split_classes_and_drop_masked_frames():
     # Unit 0: a non-speech frame at 0.1 and a speech frame at 0.9. Unit 1: a masked frame, a speech frame at 0.5.
     hists = unit_hists(np.array([0, 0, 1, 1]), f32([0.1, 0.9, 0.9, 0.5]), u8([0, 1, 2, 1]), n_units=2)
@@ -145,6 +151,32 @@ def test_unit_confusions_where_selects_background_frames():
     assert Confusion.from_vector(counts[0]) == Confusion(tp=0, fp=1, tn=1, fn=0)
 
 
+def test_unit_counts_reject_a_where_that_is_not_bool():
+    unit, scores, labels = np.zeros(2, dtype=np.int64), f32([0.9, 0.1]), u8([0, 1])
+    with pytest.raises(TypeError, match="where must be bool, got uint8"):
+        unit_hists(unit, scores, labels, n_units=1, where=u8([1, 0]))
+    with pytest.raises(TypeError, match="where must be bool, got uint8"):
+        unit_confusions(unit, scores, labels, 0.5, n_units=1, where=u8([1, 0]))
+
+
+def test_unit_confusions_reject_nan_scores():
+    with pytest.raises(ValueError, match="NaN"):
+        unit_confusions(np.zeros(2, dtype=np.int64), f32([0.5, math.nan]), u8([0, 1]), 0.5, n_units=1)
+
+
+def test_unit_confusions_reject_integer_scores():
+    with pytest.raises(TypeError, match="floating point"):
+        unit_confusions(np.zeros(2, dtype=np.int64), u8([0, 1]), u8([0, 1]), 0.5, n_units=1)
+
+
+def test_unit_counts_reject_a_unit_index_beyond_n_units():
+    unit, scores, labels = np.array([0, 2]), f32([0.9, 0.1]), u8([0, 1])
+    with pytest.raises(ValueError, match=r"unit index 2 .* n_units=2"):
+        unit_hists(unit, scores, labels, n_units=2)
+    with pytest.raises(ValueError, match=r"unit index 2 .* n_units=2"):
+        unit_confusions(unit, scores, labels, 0.5, n_units=2)
+
+
 def share_of_first_column(v: np.ndarray) -> float:
     return float(v[0] / v.sum())
 
@@ -157,10 +189,10 @@ def test_bootstrap_matches_a_manual_percentile_bootstrap():
         return p_miss(Confusion.from_vector(v))
 
     draws = np.random.default_rng(11)
-    manual = [statistic(counts[draws.integers(0, 7, size=7)].sum(axis=0)) for _ in range(50)]
+    manual = [statistic(counts[draws.integers(0, 7, size=7)].sum(axis=0)) for _ in range(150)]
     expected = tuple(float(x) for x in np.percentile(manual, [2.5, 97.5]))
     point = statistic(counts.sum(axis=0))
-    assert bootstrap(counts, statistic, point, resamples=50, seed=11) == expected
+    assert bootstrap(counts, statistic, point, resamples=150, seed=11) == expected
 
 
 def test_bootstrap_is_seeded():
@@ -232,6 +264,7 @@ def test_bootstrap_of_nothing_is_nan():
 def test_memory_budget_for_13_500_units():
     # 13,500 units x (2 x 1,024 bins) x 8 bytes = 221,184,000 bytes (211 MiB) for the histogram matrix. Building it
     # may need one more int64 plane (105 MiB) and a bootstrap block 64 x 13,500 x 16 bytes (14 MiB).
+    # The bound covers the unit matrix only: the bin_index peak while building scales with the number of frames.
     n_units, frames = 13_500, 40
     rng = np.random.default_rng(9)
     unit = np.repeat(np.arange(n_units), frames)

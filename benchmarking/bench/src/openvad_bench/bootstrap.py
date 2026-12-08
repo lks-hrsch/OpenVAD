@@ -9,6 +9,8 @@ from collections.abc import Callable
 
 import numpy as np
 
+from openvad_bench.metrics import _scored
+
 
 BINS = 1024
 
@@ -28,6 +30,8 @@ BLOCK = 64
 def bin_index(scores: np.ndarray) -> np.ndarray:
     """Bin of each score: `BINS` equal-width bins of logit(score) clipped to [-LOGIT_LIMIT, LOGIT_LIMIT]."""
     p = scores.astype(np.float64)
+    if not np.all((p >= 0.0) & (p <= 1.0)):  # also false for NaN
+        raise ValueError("scores must lie in [0, 1]")
     with np.errstate(divide="ignore"):
         logit = np.log(p) - np.log1p(-p)
     clipped = np.clip(logit, -LOGIT_LIMIT, LOGIT_LIMIT)
@@ -37,7 +41,17 @@ def bin_index(scores: np.ndarray) -> np.ndarray:
 
 def _kept(labels: np.ndarray, where: np.ndarray | None) -> np.ndarray:
     keep = labels != 2
-    return keep if where is None else keep & where
+    if where is None:
+        return keep
+    # an integer 0/1 array would make the mask integer, which indexes frames 0 and 1 instead of selecting frames
+    if where.dtype != np.bool_:
+        raise TypeError(f"where must be bool, got {where.dtype}")
+    return keep & where
+
+
+def _require_units(unit: np.ndarray, n_units: int) -> None:
+    if unit.size and unit.max() >= n_units:
+        raise ValueError(f"unit index {unit.max()} out of range for n_units={n_units}")
 
 
 def unit_hists(
@@ -45,8 +59,7 @@ def unit_hists(
 ) -> np.ndarray:
     """(n_units, 2 * BINS) counts: columns 0..BINS-1 speech frames per score bin, BINS..2*BINS-1 non-speech frames."""
     keep = _kept(labels, where)
-    if not np.all((scores[keep] >= 0.0) & (scores[keep] <= 1.0)):  # also false for NaN
-        raise ValueError("scores must lie in [0, 1]")
+    _require_units(unit_idx[keep], n_units)
     key = unit_idx[keep].astype(np.int64) * BINS + bin_index(scores[keep])
     speech = labels[keep] == 1
     # shortcut: a dense matrix, 0.8 GB at 50,000 units; use a sparse form beyond that
@@ -73,9 +86,10 @@ def unit_confusions(
 ) -> np.ndarray:
     """(n_units, 4) counts in `Confusion` field order (tp, fp, tn, fn); speech is score >= threshold, as `confusion`."""
     keep = _kept(labels, where)
+    s, speech = _scored(scores[keep], labels[keep])
     unit = unit_idx[keep]
-    speech = labels[keep] == 1
-    called = scores[keep] >= scores.dtype.type(threshold)
+    _require_units(unit, n_units)
+    called = s >= s.dtype.type(threshold)
     counts = np.zeros((n_units, 4))
     for column, cell in enumerate((speech & called, ~speech & called, ~speech & ~called, speech & ~called)):
         counts[:, column] = np.bincount(unit[cell], minlength=n_units)
