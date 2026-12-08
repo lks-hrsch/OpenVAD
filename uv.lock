@@ -13,6 +13,7 @@ supported-markers = [
 [manifest]
 members = [
     "openvad",
+    "openvad-bench",
     "openvad-bench-driver",
     "openvad-rs",
     "openvad-train",
@@ -688,6 +689,27 @@ requires-dist = [
     { name = "safetensors" },
     { name = "torch", marker = "sys_platform != 'linux'", specifier = "==2.14.1" },
     { name = "torch", marker = "sys_platform == 'linux'", specifier = "==2.14.1", index = "https://download.pytorch.org/whl/cu130" },
+]
+
+[[package]]
+name = "openvad-bench"
+version = "0.1.0"
+source = { editable = "benchmarking/bench" }
+dependencies = [
+    { name = "numpy", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+    { name = "openvad-bench-driver", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+    { name = "openvad-train", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+    { name = "polars", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+    { name = "soundfile", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy" },
+    { name = "openvad-bench-driver", editable = "benchmarking/driver" },
+    { name = "openvad-train", editable = "training" },
+    { name = "polars" },
+    { name = "soundfile" },
 ]
 
 [[package]]

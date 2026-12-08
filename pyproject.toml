@@ -1,5 +1,5 @@
 [tool.uv.workspace]
-members = ["training", "inferencing/openvad", "inferencing/openvad-rs", "benchmarking/driver"]
+members = ["training", "inferencing/openvad", "inferencing/openvad-rs", "benchmarking/driver", "benchmarking/bench"]
 
 [tool.uv]
 environments = [
@@ -31,6 +31,8 @@ src = [
     "inferencing/openvad-rs/python",
     "benchmarking/driver/src",
     "benchmarking/driver/tests/support",
+    "benchmarking/bench/src",
+    "benchmarking/bench/tests/support",
 ]
 extend-exclude = ["docs", "tools"]
 
@@ -57,16 +59,25 @@ lines-after-imports = 2
 [tool.basedpyright]
 typeCheckingMode = "standard"
 exclude = ["tools", "**/node_modules", "**/__pycache__", "**/.*"]
-extraPaths = ["training/tests/support", "benchmarking/driver/tests/support"]
+extraPaths = [
+    "training/tests/support",
+    "benchmarking/driver/tests/support",
+    "benchmarking/bench/tests/support",
+]
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
 # Test files mirror the implementation tree and keep its file names.
 python_files = ["*.py"]
-pythonpath = ["training/tests/support", "benchmarking/driver/tests/support"]
+pythonpath = [
+    "training/tests/support",
+    "benchmarking/driver/tests/support",
+    "benchmarking/bench/tests/support",
+]
 testpaths = [
     "training/tests",
     "inferencing/openvad/tests",
     "inferencing/openvad-rs/tests",
     "benchmarking/driver/tests",
+    "benchmarking/bench/tests",
 ]
