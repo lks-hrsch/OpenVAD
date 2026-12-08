@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import sys
+import threading
 import time
 
 import numpy as np
@@ -192,7 +193,7 @@ def test_gc_is_back_on_after_a_failed_run(calm_cpu, pins):
 def test_more_cpu_time_than_wall_time_fails_the_run(pins, monkeypatch):
     ticks = itertools.count(0, 10)  # every read of the CPU clock jumps 10 s while the pass takes microseconds
     monkeypatch.setattr(timing, "_cpu_seconds", lambda: float(next(ticks)))
-    with pytest.raises(TimingError, match="not one thread"):
+    with pytest.raises(TimingError, match="wall time: not one thread"):
         time_system(factory(), FILE, SR, 512, [0], runs=2)
 
 
@@ -208,6 +209,26 @@ def test_a_single_thread_pass_stays_within_the_cpu_limit(pins):
     for run in result["runs"]:
         assert run["cpu_seconds"] <= timing.CPU_WALL_LIMIT * run["wall_seconds"]
         assert run["seconds"] >= 0.04  # four pushes of 10 ms
+
+
+@linux_only
+def test_a_busy_helper_thread_fails_the_run_even_on_one_core(restore_affinity):
+    """On one core the process cannot use more CPU time than wall time, so only the own-thread check sees this."""
+
+    def burn():
+        end = time.thread_time_ns() + 10_000_000  # 10 ms of CPU, whatever the machine's speed or load
+        while time.thread_time_ns() < end:
+            pass
+
+    class Helper(WindowDetector):
+        def push(self, chunk):
+            worker = threading.Thread(target=burn)
+            worker.start()
+            worker.join()
+            return super().push(chunk)
+
+    with pytest.raises(TimingError, match="on the calling thread: not one thread"):
+        time_system(factory(Helper(512)), FILE, SR, 512, [min(restore_affinity)], runs=1)
 
 
 @pytest.mark.parametrize(
@@ -275,6 +296,7 @@ def test_time_command_writes_timing_json(calm_cpu, pins, one_thread, monkeypatch
     assert result["weights_bytes"] == 3
     assert result["audio_seconds"] == pytest.approx(0.3)  # 4800 samples
     assert [run["core"] for run in result["runs"]] == [0, 1]
+    assert result["pinning"] == [0, 1]  # every core of the rotation, not the affinity at write time
     assert {"system", "machine", "cpu_model", "governor", "boost", "pinning", "commit"} <= set(result)
     assert "co_running" not in result  # the front adds it once the child has exited
     assert not list(out.parent.glob("*.tmp"))

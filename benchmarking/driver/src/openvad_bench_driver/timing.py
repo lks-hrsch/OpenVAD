@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .hold import buffering_delay
 from .machine import machine_record, pin
 from .protocol import Detector, Pair
 from .run import SAMPLE_RATE, load_audio_checked, load_detector, load_manifest
@@ -27,10 +28,11 @@ CPU_WALL_LIMIT = 1.05
 _clock_ns = time.perf_counter_ns
 _wall_seconds = time.perf_counter
 _cpu_seconds = time.process_time
+_thread_seconds = time.thread_time
 
 
 class TimingError(RuntimeError):
-    """A timed run broke the rules: other outputs than the warm-up, or more CPU time than wall time."""
+    """A timed run broke the rules: other outputs than the warm-up, or more CPU time than one thread can use."""
 
 
 class _EmptyDetector:
@@ -53,7 +55,7 @@ class _EmptyDetector:
 
 
 def _timed_pass(detector: Detector, chunks: list[list[np.ndarray]], sample_rate: int, core: int):
-    """Pin to `core`, push every file once with gc off; return (outputs, push_ns, flush_ns, cpu_s, wall_s)."""
+    """Pin to `core`, push every file once with gc off; return (outputs, push_ns, flush_ns, cpu_s, wall_s, thread_s)."""
     pin(core)
     clock = _clock_ns
     push_ns = np.empty(sum(len(c) for c in chunks), np.int64)
@@ -63,6 +65,7 @@ def _timed_pass(detector: Detector, chunks: list[list[np.ndarray]], sample_rate:
     gc.collect()
     gc.disable()
     try:
+        thread0 = _thread_seconds()  # encloses the process CPU interval, so one thread never reads below it
         cpu0, wall0 = _cpu_seconds(), _wall_seconds()
         i = 0
         for file_index, file_chunks in enumerate(chunks):
@@ -82,10 +85,11 @@ def _timed_pass(detector: Detector, chunks: list[list[np.ndarray]], sample_rate:
             flush_ns += t1 - t0
             outputs.extend((file_index, pushed, end, prob) for end, prob in pairs)
         cpu, wall = _cpu_seconds() - cpu0, _wall_seconds() - wall0
+        thread = _thread_seconds() - thread0
     finally:
         if gc_was_on:
             gc.enable()
-    return outputs, push_ns, flush_ns, cpu, wall
+    return outputs, push_ns, flush_ns, cpu, wall, thread
 
 
 def _percentiles(push_ns: np.ndarray) -> dict[str, int]:
@@ -116,17 +120,23 @@ def time_system(
     if not reference:  # a latency of lookahead_ms alone would look like a result
         raise TimingError("the warm-up emitted no pair: there is nothing to time")
     previous_end: dict[int, int] = {}  # the timed passes bypass stream_file, so its pair rules are applied here
+    events = []
     for file_index, emit, end, prob in reference:
-        previous_end[file_index] = _event((end, prob), emit, previous_end.get(file_index, 0), causal=True).end_sample
+        events.append(_event((end, prob), emit, previous_end.get(file_index, 0), causal=True))
+        previous_end[file_index] = events[-1].end_sample
     entries, pushes = [], []
     for i in range(runs):
         core = cores[i % len(cores)]
-        outputs, push_ns, flush_ns, cpu, wall = _timed_pass(detector, chunks, sample_rate, core)
+        outputs, push_ns, flush_ns, cpu, wall, thread = _timed_pass(detector, chunks, sample_rate, core)
         if outputs != reference:
             raise TimingError(f"run {i} on core {core} gave other outputs than the warm-up")
         if cpu > CPU_WALL_LIMIT * wall:
             raise TimingError(
                 f"run {i} on core {core} used {cpu:.3f} s of CPU in {wall:.3f} s of wall time: not one thread"
+            )
+        if cpu > CPU_WALL_LIMIT * thread:  # threads sharing the one pinned core never exceed wall time
+            raise TimingError(
+                f"run {i} on core {core} used {cpu:.3f} s of CPU, {thread:.3f} s on the calling thread: not one thread"
             )
         seconds = (int(push_ns.sum()) + flush_ns) / 1e9
         entries.append(
@@ -137,11 +147,10 @@ def time_system(
 
     empty_rtf = []
     for i in range(runs):
-        _, push_ns, flush_ns, _, _ = _timed_pass(_EmptyDetector(), chunks, sample_rate, cores[i % len(cores)])
+        _, push_ns, flush_ns, *_ = _timed_pass(_EmptyDetector(), chunks, sample_rate, cores[i % len(cores)])
         empty_rtf.append((int(push_ns.sum()) + flush_ns) / 1e9 / audio_seconds)
 
     rtf = np.array([e["rtf"] for e in entries])
-    delay = max(emit - end for _, emit, end, _ in reference)
     return {
         **meta,
         "runs": entries,
@@ -152,7 +161,7 @@ def time_system(
         "warmup_core": cores[0],
         "outputs_identical": True,
         "empty_detector_rtf_mean": float(np.mean(empty_rtf)),
-        "algorithmic_latency_ms": delay * 1000 / sample_rate + meta["lookahead_ms"],
+        "algorithmic_latency_ms": buffering_delay(events) * 1000 / sample_rate + meta["lookahead_ms"],
     }
 
 
@@ -171,6 +180,7 @@ def cmd_time(args: argparse.Namespace) -> int:
     result["system"] = args.system
     result["weights_bytes"] = sum(p.stat().st_size for p in Path(args.weights_dir).rglob("*") if p.is_file())
     result |= machine_record()
+    result["pinning"] = sorted({run["core"] for run in result["runs"]})  # machine_record() sees the last pass only
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
