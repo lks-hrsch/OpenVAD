@@ -23,14 +23,13 @@ Kaldi file input, will not work in this environment.
 ## What a pair means
 
 The preprocessor is a 25 ms window, 10 ms stride, 80-bin mel front end without normalisation; the first convolution has
-stride 2, so there is one output frame per 20 ms (T = n // 320 + 1 for n samples). The probability is
-`softmax(logits)[..., 1]`. Output frame i describes samples `[320 i, 320 (i + 1))`, which is where upstream's
-`vad_utils.binarization` places it, and `end_sample` is that hop end, clipped to the file length.
+stride 2, so there is one output frame per 20 ms. The probability is `softmax(logits)[..., 1]`. Output frame i describes
+samples `[320 i, 320 (i + 1))`, which is where upstream's `vad_utils.binarization` places it, and `end_sample` is that hop
+end, clipped to the file length. On the 10 ms grid each probability therefore covers the two frames of its own hop, as in
+upstream's placement.
 
-The driver's hold gives a 10 ms frame the last pair whose `end_sample` is not past the frame end. On the 10 ms grid every
-probability therefore arrives one frame (10 ms) later than in upstream's placement, and the first frame is 0.0. When n is
-a multiple of 320 the last two pairs share `end_sample` = n, so the final 10 ms frame takes the extra output frame T - 1
-and the one before it never reaches the grid.
+The model returns n // 320 + 1 frames for n samples. The adapter emits the ceil(n / 320) frames whose hop starts inside
+the file, so it drops upstream's last frame when n is a multiple of 320, and it raises if the model returns fewer.
 
 NeMo 2.3.0 offers no streaming mode for this model, and the receptive field reaches about 1.45 s into the future and 1.44 s
 into the past (measured on a 12 s signal by changing audio far from one frame and watching the output). So the system is
@@ -41,27 +40,31 @@ padding rejects them.
 
 ## Default threshold
 
-0.5: the model card classifies "frames above 0.5 as speech" and `PostProcessingParams` in
-`nemo/collections/asr/parts/utils/vad_utils.py` defaults `onset` and `offset` to 0.5.
+0.3: `onset` and `offset` under `vad.parameters.postprocessing` in upstream's
+`examples/asr/conf/vad/frame_vad_infer_postprocess.yaml` at NeMo v2.3.0 (commit
+`2b03b748bb7d28e4e382df3d085078c6146d174e`), the config the model card's RTTM command names (owner, 2026-12-08). The
+model card itself gives 0.5 only as an example: "(e.g., classifying frames above 0.5 as speech and others as silence or
+noise)".
 
-The harness scores the raw probability at 0.5. Upstream's `examples/asr/conf/vad/frame_vad_infer_postprocess.yaml` (v2.3.0,
-the config named in the model card's RTTM command) builds segments with `onset` and `offset` 0.3, `pad_onset` and
-`pad_offset` 0.2 s, `min_duration_on` and `min_duration_off` 0.2 s, and no smoothing; its comment says these parameters
-are not tuned on large datasets. None of this is applied here. On the four parity files below the speech share on the 10 ms
-grid is 0.843 for the raw probability above 0.5, 0.899 above 0.3 and 0.930 for upstream's segments.
+The harness scores the raw probability at 0.3. The same yaml also pads every segment by 0.2 s (`pad_onset`,
+`pad_offset`) and applies minimum durations of 0.2 s to speech and silence (`min_duration_on`, `min_duration_off`); its
+comment says these parameters are not tuned on large datasets. The padding and the minimum durations are not applied
+here. On the four parity files below the speech share on the 10 ms grid is 0.899 for the harness and 0.930 for upstream's
+segments.
 
 ## Parity with upstream
 
 Checked on 2026-12-08 with `nemo_toolkit` 2.3.0 and `torch` 2.11.0+cpu against upstream's own
 `examples/asr/speech_classification/frame_vad_infer.py` from the v2.3.0 tag, run with the yaml above, `num_workers=1`,
 `vad.model_path` set to the pinned `.nemo` file and no GPU, on four real `librivad-small` files (34,560 to 647,300
-samples, 3,102 output frames). The adapter got each file read-only and whole through the driver's `stream_file`.
+samples). The adapter got each file read-only and whole through the driver's `stream_file`. It emits 3,101 frames where
+the script writes 3,102: the 34,560-sample file is a multiple of 320.
 
 The script wraps the model call in `torch.amp.autocast`, which is bfloat16 on CPU. With that switched off (a wrapper
-replaces `torch.amp.autocast` with a no-op before running the script), every frame equals the adapter's at the four
-decimals the script writes, with the same frame count on every file. As shipped, 48 of the 3,102 frames are equal at four
-decimals, the largest difference is 0.018 and two decisions at 0.5 differ. The adapter runs float32, as the model card's
-PyTorch snippet does.
+replaces `torch.amp.autocast` with a no-op before running the script), all 3,101 frames equal the adapter's at the four
+decimals the script writes. As shipped, 48 of them are equal at four decimals, the largest difference is 0.018 and two
+decisions at 0.3 differ. The adapter runs float32, as the model card's PyTorch snippet does. On the 10 ms grid the
+driver's placement equals upstream's on all 6,201 frames of these files.
 
 ## Setup and checks
 
@@ -79,6 +82,8 @@ uv run --project benchmarking/adapters/marblenet ruff check benchmarking/adapter
 uv run --project benchmarking/adapters/marblenet ruff format --check benchmarking/adapters/marblenet
 ```
 
+pytest reports `DeprecationWarning`s from NeMo's tar extraction (`save_restore_connector.py`).
+
 `just bench-verify marblenet` loads the real weights and prints `marblenet is non-causal: nothing to verify`: the driver has no check for
 whole-file systems.
 
@@ -91,6 +96,10 @@ rounded up to 10 MB.
 ## Notes
 
 A non-causal system gets no speed figure, so there is no timing for this row.
+
+Upstream's script splits files longer than `prepare_manifest.split_duration` (400 s in the yaml); the adapter never
+splits. Memory grows with file length and `peak_rss_mb` was measured on files of about 40 s at most, so check both before
+running a dataset with longer files.
 
 The model card lists LibriSpeech among both its training and its testing data without naming the splits;
 `librivad-small` is built from LibriSpeech test-clean.

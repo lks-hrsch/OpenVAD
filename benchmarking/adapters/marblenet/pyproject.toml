@@ -20,8 +20,8 @@ environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
-# Not open source, directly or through their own dependencies (Levenshtein, Distance: GPL; kaldiio: evaluation-only
-# licence), and not imported at inference. The marker never matches, which drops them (owner, 2026-12-08).
+# Excluded for their licences (GPL through Levenshtein and Distance; kaldiio is evaluation-only) and not imported at
+# inference. The marker never matches, which drops them (owner, 2026-12-08).
 override-dependencies = [
     "texterrors; sys_platform == 'never'",
     "g2p-en; sys_platform == 'never'",

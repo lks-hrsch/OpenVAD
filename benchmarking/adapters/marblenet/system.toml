@@ -9,8 +9,8 @@ causal = false
 binary = false
 lookahead_ms = 0.0
 lookahead_source = "measured, not documented: NeMo 2.3.0 has no streaming mode for this model (ConvASREncoder has no cache; examples/asr/speech_classification/frame_vad_infer.py is whole-file). One output frame changed with audio up to about 1.45 s later and 1.44 s earlier; the system runs whole-file and is non-causal, so the figure is not used"
-default_threshold = 0.5
-default_threshold_source = "model card: frames above 0.5 are speech; nemo/collections/asr/parts/utils/vad_utils.py PostProcessingParams onset = 0.5, offset = 0.5. Upstream's examples/asr/conf/vad/frame_vad_infer_postprocess.yaml (v2.3.0) uses onset = offset = 0.3 with padding and minimum durations, which are not applied"
+default_threshold = 0.3
+default_threshold_source = "examples/asr/conf/vad/frame_vad_infer_postprocess.yaml at NeMo v2.3.0 (commit 2b03b748bb7d28e4e382df3d085078c6146d174e): vad.parameters.postprocessing onset = offset = 0.3, the config the model card's RTTM command names; its padding and minimum durations are not applied. The model card gives 0.5 only as an example (e.g., classifying frames above 0.5 as speech)"
 peak_rss_mb = 720
 module = "openvad_adapter_marblenet"
 

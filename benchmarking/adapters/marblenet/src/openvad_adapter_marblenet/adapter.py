@@ -65,8 +65,10 @@ class MarbleNetDetector:
         with torch.inference_mode():
             logits = self._model(input_signal=signal, input_signal_length=torch.tensor([signal.shape[1]]))
             probs = torch.softmax(logits, dim=-1)[0, :, 1].numpy()  # class 1 is speech, as in upstream's vad_utils
-        frames = n // FRAME + 1
-        return [(min(n, FRAME * (i + 1)), float(probs[i])) for i in range(min(frames, len(probs)))]
+        frames = -(-n // FRAME)  # the hops that start inside the file; the model returns n // FRAME + 1
+        if len(probs) < frames:
+            raise RuntimeError(f"MarbleNet returned {len(probs)} frames for {n} samples, expected at least {frames}")
+        return [(min(n, FRAME * (i + 1)), float(probs[i])) for i in range(frames)]
 
     def meta(self) -> dict:
         return {
@@ -76,7 +78,7 @@ class MarbleNetDetector:
             "runtime": f"nemo {nemo.__version__}, torch {torch.__version__}",
             "causal": False,
             "lookahead_ms": 0.0,
-            "default_threshold": 0.5,
+            "default_threshold": 0.3,
             "native_window_samples": FRAME,
         }
 
