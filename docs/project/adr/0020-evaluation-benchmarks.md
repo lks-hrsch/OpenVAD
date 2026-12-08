@@ -6,9 +6,9 @@ Status: Proposed
 
 RQ3 compares OpenVAD with the reference VADs ([0003](0003-isolated-benchmark-adapters.md)) on our own test set and an independent real-world benchmark ([0004](0004-project-scope.md)).
 The [benchmark prediction spec](../spec/benchmark-predictions.md) and the [benchmark harness spec](../spec/benchmark-harness.md) feed every system the same fixed chunks; each adapter buffers to its model's native call size, and outputs map onto the 10 ms grid by causal hold.
-pyannote, LibriVAD ViT and NeMo MarbleNet are the exceptions: non-causal because they run on the whole file, labelled as such, upper bounds only.
-Look-ahead is allowed and counts as algorithmic latency (owner, 2026-12-04).
+pyannote, LibriVAD ViT and NeMo MarbleNet are the exceptions: non-causal because they run on the whole file, labelled as such, upper bounds only (owner, 2026-12-04 and 2026-12-08).
 MarbleNet is among them because it has no streaming mode (owner, 2026-12-08).
+Look-ahead is allowed and counts as algorithmic latency (owner, 2026-12-04).
 
 ## Proposal
 
@@ -31,7 +31,8 @@ Published Picovoice curves are cited only; Cobra is commercial and is not run.
 - Test-broad: the test split of every [0018](0018-datasets.md#splits) source, with conditions drawn like train (owner, 2026-11-03), reported as one pooled number over all its rows, competing talkers left in, not per dataset (owner, 2026-12-04). Its size follows from the 0018 splits. It gives the headline numbers. The DEMAND noise that its augmented sources draw comes from the six test scenes (DLIVING, NRIVER, OMEETING, PSTATION, SCAFE, TMETRO; [spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources)), and its LibriVAD part is `medium` test as generated (owner, 2026-11-06), which brings its own noise (see [Noise in the test audio](#noise-in-the-test-audio)). The drawn DEMAND noise is seen noise for Big, because LibriVAD `medium` train, which Big trains on whole, holds channels 1 to 12 of every DEMAND scene; Small and Medium train on a part of it whose scene coverage is not measured, so for them the noise is not claimed unseen ([spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources)); the thesis states this beside the Test-broad results (owner, 2026-11-18, 2026-12-01). MUSAN's 9.7 minutes are shared by all splits and are seen noise, with the share of the draws given in the [spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources). Its City noise is WHAM! `tt` (proposed, as in LibriVAD).
 - Test-grid: a paired factorial grid on LibriSpeech `test-clean` and SWC German test, with 19 acoustic × 7 channel cells plus 32 packet-loss cells (165 cells), about 60 utterances per language in every cell, about 130 h. It shows where each system breaks.
 - Test-unseen-noise: the same draws as Test-broad with WHAM! `tt` in place of the ambient pool. `tt` is this pool's noise (owner, 2026-11-03). Since `tt` is also City noise in Test-broad, its definition is revisited when it is built (deferred).
-- Metrics: frame AUC and AP, F1 at the dev threshold, miss and false-alarm rates, BG-FAR and the P_miss on the dominant speaker while a competing talker also speaks ([0022](0022-frame-labels.md#background-false-alarm-rate)) and DCF (0.75 P_miss + 0.25 P_FA, as for Fearless Steps). The two are available only on samples where we mixed a competing talker (owner, 2026-12-04).
+- Metrics: frame AUC and AP, F1 at the dev threshold, miss and false-alarm rates, BG-FAR and the P_miss on the dominant speaker while a competing talker also speaks ([0022](0022-frame-labels.md#background-false-alarm-rate)) and DCF (0.75 P_miss + 0.25 P_FA, as for Fearless Steps).
+  BG-FAR and this P_miss are available only on samples where we mixed a competing talker (owner, 2026-12-04).
 - LibriSpeech `test-clean` is benchmark audio and is never read directly; it reaches the test split through LibriVAD only ([0018](0018-datasets.md#splits)). Its labels are the Zenodo alignments (owner, 2026-11-04).
 
 ### Conditions
@@ -40,7 +41,8 @@ Three conditions over validation and test (owner, 2026-11-06):
 
 - 16 kHz: the stored audio.
 - 8 kHz: derived from the same test set with the OpenVAD resampler (decimate, interpolate; no G.711), so bandwidth is the only variable.
-- Telephone: decimate, G.711, interpolate, a labelled third condition for the target domain. Nothing is stored at 8 kHz, so the condition is rendered to files before prediction, since prediction and scoring are separate steps ([0021](0021-telephone-channel-simulation.md)).
+- Telephone: decimate, G.711, interpolate, a labelled third condition for the target domain.
+  Nothing is stored at 8 kHz, so the condition is rendered to files before prediction, since prediction and scoring are separate steps ([0021](0021-telephone-channel-simulation.md)).
 
 Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition and are reported through `band`.
 
@@ -48,13 +50,14 @@ Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition 
 
 - Every system, reference VADs included, is scored on its raw `speech_prob` against the threshold from dev. Post-processing is not part of the benchmark (owner, 2026-11-04). Where post-processing runs is open in [0005](0005-pipeline-stages.md).
 - Thresholds (owner, 2026-11-01): one threshold for all benchmarks, chosen on our own dev split ([0018](0018-datasets.md#splits), never trained on); headline F1, miss and false-alarm rates use it. Fearless Steps additionally reports a labelled second operating point tuned on its official Dev split and applied to Eval. AUC, ROC and the official DCF need no threshold.
-- The first baseline scores every system at its default threshold, never tuned (owner, 2026-12-04); the dev threshold above stays the rule for the thesis results.
+- [The first baseline](0004-project-scope.md) scores every system at its default threshold, never tuned (owner, 2026-12-04); the dev threshold above stays the rule for the thesis results.
 - OpenVAD labels only the dominant speaker as speech, while the reference VADs and AVA-Speech count any speech ([0022](0022-frame-labels.md)). The task difference is stated wherever results are compared.
-- Bootstrap confidence intervals over bootstrap units (speakers, calls, clips or clean utterances, not files) and the speech prior are reported for every benchmark ([0004](0004-project-scope.md), [harness spec](../spec/benchmark-harness.md#datasets)).
+- Bootstrap confidence intervals over bootstrap units (speakers, calls, clips or clean utterances, not files) and the speech prior are reported for every benchmark ([0004](0004-project-scope.md), [harness spec](../spec/benchmark-harness.md#datasets)) (owner, 2026-12-04).
 
 ### Reporting
 
-- Results are per dataset only, except that the OpenVAD test set is one pooled number (owner, 2026-12-04): no per-language results and no per-family headline (owner, 2026-11-04).
+- Results are per dataset only: no per-language results and no per-family headline (owner, 2026-11-04).
+  Test-broad is the exception: one pooled number (owner, 2026-12-04).
 - There is no macro average over English, German and French (owner, 2026-11-03).
 - There is no unseen-language test; the thesis claims nothing about unseen languages (owner, 2026-11-04).
 
@@ -84,7 +87,7 @@ Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition 
 
 - The AVA-Speech 16 kHz step: the fetcher only cuts with ffmpeg and keeps the source rate, so the resampling step does not exist yet and must record its own ffmpeg version.
 - Running the 8 kHz and telephone conditions (need the OpenVAD resampler and the G.711 transform).
-- Scoring of the other benchmarks (AVA-Speech, Fearless Steps, Picovoice, Simsamu), thresholds tuned on our dev split and the OpenVAD adapters; the [benchmark harness spec](../spec/benchmark-harness.md#deferred) lists them.
+- Scoring of the other benchmarks (AVA-Speech, Fearless Steps, Picovoice, Simsamu, LibriVAD `small` test for accuracy), thresholds tuned on our dev split and the OpenVAD adapters; the [benchmark harness spec](../spec/benchmark-harness.md#deferred) lists them.
 - Onset-latency evaluation under noisy labels (S4VAD 2026).
 
 ## References

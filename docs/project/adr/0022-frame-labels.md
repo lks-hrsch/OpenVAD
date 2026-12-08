@@ -45,7 +45,8 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 
 - BG-FAR is the share of the `competing` frames labelled 0 (the competing talker speaks, the dominant speaker is silent) that a system calls speech (owner, 2026-12-04).
 - P_miss on the dominant speaker is reported beside it: the share of the `competing` frames labelled 1, where both talkers speak, that a system misses (owner, 2026-12-04).
-- A frame is `competing` when more than half of its 160 samples lie inside a competing-talker segment of its row. The whole segment counts as the competing talker speaking, pauses inside it included.
+- A frame is `competing` when more than half of its 160 samples lie inside the competing-talker segments of its row.
+  The whole segment counts as the competing talker speaking, pauses inside it included.
 - The variant with a 6 dB margin, which needs each mix rendered again without the competing talker, is deferred (owner, 2026-12-04).
 
 ### Channel effects
@@ -69,7 +70,7 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 
 ## Deferred
 
-- BG-FAR with the 6 dB margin, against a rendering of each mix without the competing talker.
+- How the 6 dB margin enters is not defined.
 
 ## References
 
