@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from openvad_bench_driver.digest import samples_sha256, source_digest
+from openvad_bench_driver.digest import file_sha256, samples_sha256, source_digest
 
 
 def test_samples_sha256_is_over_little_endian_float32_samples():
@@ -89,3 +89,9 @@ def test_source_digest_is_the_same_in_another_directory(tmp_path):
 def test_source_digest_of_a_directory_without_src_is_an_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="src"):
         source_digest(tmp_path)
+
+
+def test_file_sha256_is_the_hash_of_the_file_bytes(tmp_path):
+    data = np.random.default_rng(0).bytes((1 << 20) + 5)  # more than one read block
+    (tmp_path / "f.bin").write_bytes(data)
+    assert file_sha256(tmp_path / "f.bin") == hashlib.sha256(data).hexdigest()

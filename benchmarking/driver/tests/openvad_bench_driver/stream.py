@@ -121,6 +121,13 @@ def test_boundary_probabilities_and_equal_end_samples_are_valid():
     assert [e.prob for e in events] == [0.0, 1.0, 0.5]
 
 
+class Unconvertible:
+    """Like a torch scalar that requires grad: turning it into an array raises RuntimeError."""
+
+    def __array__(self, dtype=None, copy=None):
+        raise RuntimeError("cannot convert")
+
+
 @pytest.mark.parametrize(
     ("pair", "message"),
     [
@@ -139,6 +146,7 @@ def test_boundary_probabilities_and_equal_end_samples_are_valid():
         ((512, 10**400), "not a finite number"),
         ((512, b"0.5"), "prob b'0.5' at end_sample 512 is not a finite number"),
         ((512, np.array(True)), "not a finite number"),
+        ((512, Unconvertible()), "not a finite number"),
         ((512, 0.5, 1), r"is not an \(end_sample, prob\) pair"),
         (512, r"512 is not an \(end_sample, prob\) pair"),
     ],

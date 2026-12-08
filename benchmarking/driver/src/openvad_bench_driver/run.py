@@ -58,8 +58,8 @@ def load_audio_checked(cache: Path, row: dict) -> np.ndarray:
 
 def run_chunk_sha256(rows: list[dict], chunk_samples: int | None) -> str:
     """Return the SHA-256 hex of the sorted per-file chunk digests, one per line; a non-causal file is one chunk."""
-    digests = sorted(
-        chunk_digest(r["sha256"], chunk_bounds(r["n_samples"], chunk_samples or r["n_samples"])) for r in rows
+    digests = sorted(  # the `or 1` gives an empty file no chunk, as stream_file does
+        chunk_digest(r["sha256"], chunk_bounds(r["n_samples"], chunk_samples or r["n_samples"] or 1)) for r in rows
     )
     return hashlib.sha256("".join(d + "\n" for d in digests).encode()).hexdigest()
 
@@ -74,6 +74,9 @@ def load_detector(adapter: str, system: str, weights_dir: Path) -> Detector:
     missing = [key for key in REQUIRED_META if key not in meta]
     if missing:
         raise ValueError(f"{adapter} meta() lacks {', '.join(missing)}")
+    lookahead = meta["lookahead_ms"]
+    if isinstance(lookahead, bool) or not isinstance(lookahead, int | float | None):
+        raise ValueError(f"{adapter} meta() lookahead_ms must be a number or None, got {lookahead!r}")
     json.dumps(meta)  # fail now, not after hours of prediction
     return detector
 
@@ -89,6 +92,27 @@ def _part_paths(out_dir: Path, k: int) -> tuple[Path, Path]:
     """Return the predictions and the events path of part k."""
     name = f"part-{k:04d}.parquet"
     return out_dir / "predictions" / name, out_dir / "events" / name
+
+
+def _readable(path: Path) -> bool:
+    """Whether `path` has a parquet footer: a missing, empty or truncated file does not."""
+    try:
+        pq.read_metadata(path)
+    except (OSError, pa.ArrowInvalid):
+        return False
+    return True
+
+
+def _check_parts(out_dir: Path, n_parts: int, part_size: int) -> None:
+    """Refuse a run directory with parts of another part_size or past the last part, before any file is run."""
+    for path in sorted((out_dir / "events").glob("part-*.parquet")):
+        if _readable(path):
+            written = pq.read_schema(path).metadata[b"part_size"].decode()
+            if written != str(part_size):
+                raise RuntimeError(f"{path} was written with part_size {written}; delete the run directory {out_dir}")
+    for path in sorted(out_dir.glob("*/part-*.parquet")):
+        if int(path.stem.removeprefix("part-")) >= n_parts:
+            raise RuntimeError(f"{path} is past the last of {n_parts} parts; delete the run directory {out_dir}")
 
 
 def _write_part(
@@ -138,22 +162,21 @@ def _write_part(
     _atomic_write(prediction_path, predictions)
 
 
-def _summarise_events(out_dir: Path, n_parts: int, part_size: int, n_files: int, causal: bool) -> tuple[int, float]:
-    """Return (largest emit_sample - end_sample, highest recorded peak RSS in MB) from the parts on disk."""
-    delay, peak, seen = 0, 0.0, 0
+def _summarise_events(out_dir: Path, n_parts: int, n_files: int, causal: bool) -> tuple[int | None, float]:
+    """Return (largest emit_sample - end_sample, highest recorded peak RSS in MB) from the parts on disk.
+
+    The delay is None for a non-causal run and when no part holds a pair.
+    """
+    delay, peak, seen = None, 0.0, 0
     for k in range(n_parts):
         path = _part_paths(out_dir, k)[1]
         meta = pq.read_schema(path).metadata
-        if meta[b"part_size"] != str(part_size).encode():
-            raise RuntimeError(
-                f"{path} was written with part_size {meta[b'part_size'].decode()}; delete the run directory"
-            )
         seen += int(meta[b"n_files"])
         peak = max(peak, float(meta[b"peak_rss_mb"]))
         if causal:
             table = pq.read_table(path, columns=["emit_sample", "end_sample"])
             if table.num_rows:
-                delay = max(delay, int(np.max(table["emit_sample"].to_numpy() - table["end_sample"].to_numpy())))
+                delay = max(delay or 0, int(np.max(table["emit_sample"].to_numpy() - table["end_sample"].to_numpy())))
     if seen != n_files:
         raise RuntimeError(
             f"the parts in {out_dir} cover {seen} files, the manifest has {n_files}; delete the run directory"
@@ -172,6 +195,8 @@ def predict(
     part_size: int = 256,
 ) -> None:
     """Run one system over a manifest, resuming at the first missing part, and write meta.json last."""
+    if part_size < 1:
+        raise ValueError(f"part_size must be at least 1, got {part_size}")
     out_dir = Path(out_dir)
     if (out_dir / "meta.json").exists():
         return
@@ -191,8 +216,9 @@ def predict(
     (out_dir / "meta.json.tmp").unlink(missing_ok=True)
 
     n_parts = math.ceil(len(rows) / part_size)
+    _check_parts(out_dir, n_parts, part_size)
     for k in range(n_parts):
-        if all(p.exists() for p in _part_paths(out_dir, k)):
+        if all(_readable(p) for p in _part_paths(out_dir, k)):
             continue
         _write_part(
             detector,
@@ -205,15 +231,20 @@ def predict(
             part_size,
         )
 
-    delay, peak = _summarise_events(out_dir, n_parts, part_size, len(rows), causal)
-    buffering_ms = delay * 1000 / SAMPLE_RATE if causal else None
+    delay, peak = _summarise_events(out_dir, n_parts, len(rows), causal)
+    buffering_ms = None
+    if causal:
+        if delay is None:  # all-zero predictions and a delay of 0.0 would look like a result
+            raise RuntimeError(f"{system} is causal but emitted no pair in the whole run; delete {out_dir}")
+        buffering_ms = delay * 1000 / SAMPLE_RATE
+    lookahead_ms = detector_meta["lookahead_ms"]
     meta = {
         **detector_meta,
         "system": system,  # the row name the front passed, not the adapter's own name
         "chunk_samples": chunk_samples,
         "causal": causal,
         "buffering_delay_ms": buffering_ms,
-        "algorithmic_latency_ms": buffering_ms + detector_meta["lookahead_ms"] if causal else None,
+        "algorithmic_latency_ms": None if buffering_ms is None or lookahead_ms is None else buffering_ms + lookahead_ms,
         "chunk_sha256": run_chunk_sha256(rows, chunk_samples),
         "manifest_sha256": file_sha256(manifest),
         "n_files": len(rows),

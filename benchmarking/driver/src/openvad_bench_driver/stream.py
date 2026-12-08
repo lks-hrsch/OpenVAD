@@ -46,7 +46,7 @@ def _event(pair: Pair, emit_sample: int, previous_end: int, causal: bool) -> Eve
         if np.ndim(prob) or np.asarray(prob).dtype.kind in "bSU":  # bool, bytes or str, 0-d arrays included
             raise TypeError
         prob = float(prob)
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError, RuntimeError):  # RuntimeError: `__array__` refused
         raise PairError(f"prob {prob!r} at end_sample {end} is not a finite number in [0, 1]") from None
     if not math.isfinite(prob) or not 0.0 <= prob <= 1.0:
         raise PairError(f"prob {prob!r} at end_sample {end} is not a finite number in [0, 1]")

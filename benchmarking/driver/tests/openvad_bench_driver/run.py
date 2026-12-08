@@ -8,7 +8,6 @@ import json
 import os
 
 import numpy as np
-import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import soundfile as sf
@@ -227,11 +226,78 @@ def test_peak_rss_is_the_highest_over_all_parts(monkeypatch, tmp_path):
     assert meta_of(out)["peak_rss_mb"] == 99999.0
 
 
-def test_a_run_with_another_part_size_is_refused(monkeypatch, tmp_path):
+def test_a_run_with_another_part_size_is_refused_before_any_file_is_run(monkeypatch, tmp_path):
     _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512), part_size=2)
     (out / "meta.json").unlink()
-    with pytest.raises(RuntimeError, match="written with part_size 2"):
-        run_predict(monkeypatch, tmp_path, WindowDetector(512), part_size=3)
+    (out / "predictions" / "part-0000.parquet").unlink()  # a part that would be written again with the new size
+    again = WindowDetector(512)
+    with pytest.raises(RuntimeError, match="written with part_size 2; delete the run directory"):
+        run_predict(monkeypatch, tmp_path, again, part_size=3)
+    assert again.resets == []
+
+
+def test_a_part_past_the_last_one_is_refused_before_any_file_is_run(monkeypatch, tmp_path):
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512))
+    (out / "meta.json").unlink()
+    (out / "predictions" / "part-0000.parquet").unlink()
+    again = WindowDetector(512)
+    with pytest.raises(RuntimeError, match=r"part-0002\.parquet is past the last of 2 parts; delete the run directory"):
+        run_predict(monkeypatch, tmp_path, again, dataset=make_dataset(tmp_path, SPECS[:4]))
+    assert again.resets == []
+
+
+def test_parts_that_cover_fewer_files_than_the_manifest_are_refused(monkeypatch, tmp_path):
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512))
+    (out / "meta.json").unlink()
+    longer = make_dataset(tmp_path, [*SPECS, ("f5", 1600, 10, 0.1)])  # still three parts of two
+    with pytest.raises(RuntimeError, match="cover 5 files, the manifest has 6"):
+        run_predict(monkeypatch, tmp_path, WindowDetector(512), dataset=longer)
+    assert not (out / "meta.json").exists()
+
+
+@pytest.mark.parametrize("sub", ["predictions", "events"])
+def test_an_empty_part_file_is_written_again(monkeypatch, tmp_path, sub):
+    """A crash can leave a renamed file without content: it never counts as done."""
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512))
+    before = tables(out)
+    (out / sub / "part-0001.parquet").write_bytes(b"")
+    (out / "meta.json").unlink()
+    again = WindowDetector(512)
+    run_predict(monkeypatch, tmp_path, again)
+    assert len(again.resets) == 2
+    assert [t.equals(u) for t, u in zip(before, tables(out), strict=True)] == [True, True]
+
+
+@pytest.mark.parametrize("part_size", [0, -1])
+def test_a_part_size_below_one_is_refused(monkeypatch, tmp_path, part_size):
+    with pytest.raises(ValueError, match=f"part_size must be at least 1, got {part_size}"):
+        run_predict(monkeypatch, tmp_path, WindowDetector(512), part_size=part_size)
+    assert not (tmp_path / "run").exists()
+
+
+@pytest.mark.parametrize("lookahead", ["30", True])
+def test_a_lookahead_that_is_not_a_number_is_refused_before_any_file_is_read(monkeypatch, tmp_path, lookahead):
+    detector = WindowDetector(512, meta=default_meta(lookahead_ms=lookahead))
+    with pytest.raises(ValueError, match="lookahead_ms must be a number or None"):
+        run_predict(monkeypatch, tmp_path, detector)
+    assert detector.resets == []
+
+
+def test_an_unknown_lookahead_gives_no_algorithmic_latency(monkeypatch, tmp_path):
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512, meta=default_meta(lookahead_ms=None)))
+    meta = meta_of(out)
+    assert (meta["lookahead_ms"], meta["buffering_delay_ms"], meta["algorithmic_latency_ms"]) == (None, 8.0, None)
+
+
+def test_chunk_sha256_of_a_non_causal_empty_file_has_no_chunk():
+    expected = hashlib.sha256((chunk_digest("ab", []) + "\n").encode()).hexdigest()
+    assert run_chunk_sha256([{"sha256": "ab", "n_samples": 0}], None) == expected
+
+
+def test_a_causal_system_that_never_emits_is_refused(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match=r"^fake is causal but emitted no pair"):
+        run_predict(monkeypatch, tmp_path, ScriptedDetector([]))
+    assert not (tmp_path / "run" / "meta.json").exists()
 
 
 def test_meta_has_latency_and_chunk_digest(monkeypatch, tmp_path):
@@ -406,9 +472,3 @@ def test_a_detector_that_writes_into_its_chunk_raises(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match="read-only"):
         run_predict(monkeypatch, tmp_path, Writer())
-
-
-def test_manifest_schema_helper_is_pyarrow_readable(tmp_path):
-    data = make_dataset(tmp_path, SPECS)
-    schema = pq.read_schema(data.manifest)
-    assert schema.field("n_frames").type == pa.int32()
