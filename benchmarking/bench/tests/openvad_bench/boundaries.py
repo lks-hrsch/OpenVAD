@@ -223,7 +223,7 @@ def test_a_drop_more_than_200_ms_before_the_offset_is_a_premature_offset():
     assert delays("." * 33 + "#" * 16 + "." * 51, reference)["premature_offsets"] == 1
 
 
-def test_the_literal_spec_reading_has_no_early_offset_window(monkeypatch):
+def test_without_an_early_window_any_earlier_drop_is_premature(monkeypatch):
     monkeypatch.setattr(boundaries, "OFFSET_EARLY_FRAMES", 0)
     r = delays("." * 33 + "#" * 12 + "." * 35, REF)  # the drop on frame 45 now lies before the window start
     assert r["offset_ms"] == []

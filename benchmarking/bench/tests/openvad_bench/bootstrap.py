@@ -192,6 +192,20 @@ def test_unit_counts_reject_a_label_beyond_the_mask():
         unit_confusions(unit, scores, labels, 0.5, n_units=1)
 
 
+def test_unit_counts_check_the_excluded_frames_too():
+    unit, where = np.zeros(2, dtype=np.int64), np.array([True, False])
+    nan_on_masked = f32([0.9, math.nan]), u8([0, 2]), None
+    label_3_outside_where = f32([0.9, 0.1]), u8([0, 3]), where
+    for (scores, labels, kept), message in (
+        (nan_on_masked, "NaN"),
+        (label_3_outside_where, "labels must be 0, 1 or 2"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            unit_hists(unit, scores, labels, n_units=1, where=kept)
+        with pytest.raises(ValueError, match=message):
+            unit_confusions(unit, scores, labels, 0.5, n_units=1, where=kept)
+
+
 def test_unit_counts_reject_a_unit_index_beyond_n_units():
     unit, scores, labels = np.array([0, 2]), f32([0.9, 0.1]), u8([0, 1])
     with pytest.raises(ValueError, match=r"unit index 2 .* n_units=2"):

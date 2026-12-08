@@ -182,10 +182,12 @@ def overlap_mask(labels: np.ndarray, competing: np.ndarray) -> np.ndarray:
 
 
 def bg_far(scores: np.ndarray, labels: np.ndarray, competing: np.ndarray, threshold: float) -> Confusion:
+    _scored(scores, labels)  # the excluded frames are checked too
     mask = bg_mask(labels, competing)
     return confusion(scores[mask], labels[mask], threshold)
 
 
 def competing_miss(scores: np.ndarray, labels: np.ndarray, competing: np.ndarray, threshold: float) -> Confusion:
+    _scored(scores, labels)  # the excluded frames are checked too
     mask = overlap_mask(labels, competing)
     return confusion(scores[mask], labels[mask], threshold)

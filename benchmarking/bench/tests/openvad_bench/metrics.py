@@ -225,7 +225,16 @@ def test_a_competing_array_that_is_not_bool_is_an_error(restricted, dtype):
         restricted(BG_SCORES, BG_LABELS, BG_COMPETING.astype(dtype), 0.5)
 
 
-@pytest.mark.parametrize(("threshold", "error"), [(math.nan, ValueError), (None, TypeError), ("0.5", TypeError)])
+@pytest.mark.parametrize(
+    ("threshold", "error"),
+    [
+        (math.nan, ValueError),
+        (math.inf, ValueError),
+        (-math.inf, ValueError),
+        (None, TypeError),
+        ("0.5", TypeError),
+    ],
+)
 def test_confusion_needs_a_finite_threshold(threshold, error):
     with pytest.raises(error):
         confusion(BG_SCORES, BG_LABELS, threshold)
@@ -236,6 +245,18 @@ def test_confusion_needs_a_finite_threshold(threshold, error):
 def test_restricted_counts_need_a_finite_threshold(restricted, threshold, error):
     with pytest.raises(error):
         restricted(BG_SCORES, BG_LABELS, BG_COMPETING, threshold)
+
+
+@pytest.mark.parametrize("restricted", [bg_far, competing_miss])
+def test_restricted_counts_check_the_excluded_frames_too(restricted):
+    # Frame 4 is silence outside a competing segment, so neither restriction counts it.
+    scores, labels = BG_SCORES.copy(), BG_LABELS.copy()
+    scores[4] = math.nan
+    with pytest.raises(ValueError, match="NaN"):
+        restricted(scores, BG_LABELS, BG_COMPETING, 0.5)
+    labels[4] = 3
+    with pytest.raises(ValueError, match="labels must be 0, 1 or 2"):
+        restricted(BG_SCORES, labels, BG_COMPETING, 0.5)
 
 
 @pytest.mark.parametrize("bad", [math.inf, -math.inf])

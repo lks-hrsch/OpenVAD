@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from openvad_bench.metrics import _called, _scored
+from openvad_bench.metrics import MASKED, _called, _scored
 
 
 BINS = 1024
@@ -40,7 +40,7 @@ def bin_index(scores: np.ndarray) -> np.ndarray:
 
 
 def _kept(labels: np.ndarray, where: np.ndarray | None) -> np.ndarray:
-    keep = labels != 2
+    keep = labels != MASKED
     if where is None:
         return keep
     # an integer 0/1 array would make the mask integer, which indexes frames 0 and 1 instead of selecting frames
@@ -58,6 +58,7 @@ def unit_hists(
     unit_idx: np.ndarray, scores: np.ndarray, labels: np.ndarray, n_units: int, where: np.ndarray | None = None
 ) -> np.ndarray:
     """(n_units, 2 * BINS) counts: columns 0..BINS-1 speech frames per score bin, BINS..2*BINS-1 non-speech frames."""
+    _scored(scores, labels)  # the excluded frames are checked too
     keep = _kept(labels, where)
     s, speech = _scored(scores[keep], labels[keep])
     _require_units(unit_idx[keep], n_units)
@@ -85,6 +86,7 @@ def unit_confusions(
     where: np.ndarray | None = None,
 ) -> np.ndarray:
     """(n_units, 4) counts in `Confusion` field order (tp, fp, tn, fn); speech is score >= threshold, as `confusion`."""
+    _scored(scores, labels)  # the excluded frames are checked too
     keep = _kept(labels, where)
     s, speech = _scored(scores[keep], labels[keep])
     unit = unit_idx[keep]
