@@ -6,6 +6,7 @@
 import hashlib
 import os
 import zlib
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -894,3 +895,99 @@ def test_two_workers_write_the_manifest_one_worker_writes(share):
     prepare("librivad-medium", 2)
     assert manifest_of("librivad-medium").equals(single)
     assert missing_cache("librivad-medium") == []
+
+
+REAL = os.environ.get("OPENVAD_DATA_DIR") if os.environ.get("OPENVAD_BENCH_REAL") == "1" else None
+needs_share = pytest.mark.skipif(REAL is None, reason="set OPENVAD_BENCH_REAL=1 and OPENVAD_DATA_DIR to the share")
+
+
+@pytest.fixture
+def real_share(monkeypatch):
+    monkeypatch.setenv("OPENVAD_DATA_DIR", str(REAL))
+
+
+def units_by_source(rows) -> dict[str, int]:
+    units = defaultdict(set)
+    for row in rows.iter_rows(named=True):
+        units[row["source"]].add(prep.unit_of(row))
+    return {source: len(found) for source, found in sorted(units.items())}
+
+
+@needs_share
+def test_published_openvad_medium(real_share):
+    rows = prep.published_rows("openvad-medium")
+    assert rows.height == 17953
+    assert rows["file_id"].n_unique() == 17953
+    assert round(rows["duration"].sum() / 3600, 2) == 57.33
+    assert dict(Counter(rows["source"])) == {
+        "callhome": 304,
+        "common-voice": 13418,
+        "fleurs": 2092,
+        "librivad": 372,
+        "mls": 338,
+        "swc": 156,
+        "voxpopuli": 1273,
+    }
+    assert units_by_source(rows) == {
+        "callhome": 50,
+        "common-voice": 10922,
+        "fleurs": 2092,
+        "librivad": 332,
+        "mls": 81,
+        "swc": 83,
+        "voxpopuli": 223,
+    }
+    n_frames = rows["labels"].list.len().to_list()
+    assert n_frames == [frame_count(round(d * 16000)) for d in rows["duration"]]
+    assert rows["snr_db"].drop_nulls().unique().sort().to_list() == [-5.0, 0.0, 5.0, 10.0, 15.0, 20.0]
+
+
+@needs_share
+def test_published_competing_frames(real_share):
+    rows = prep.published_rows("openvad-medium").filter(pl.col("segments").list.len() > 0)
+    assert rows.height == 2360
+    frames = Counter()
+    for row in rows.iter_rows(named=True):
+        competing = prep.competing_frames(row["segments"], len(row["labels"]))
+        frames.update(np.asarray(row["labels"])[competing].tolist())
+    assert dict(frames) == {0: 481868, 1: 321185, 2: 1167}
+    assert sum(frames.values()) == 804220
+
+
+@needs_share
+def test_published_work_items(real_share):
+    rows = prep.published_rows("openvad-medium").select("file_id", *prep.POINTER).to_dicts()
+    items = prep.work_items(rows)
+    assert sum(len(item) for item in items) == 17953
+    assert max(len(item) for item in items) == 256
+    assert len(items) == 939
+    vox = [item for item in items if "voxpopuli" in item[0]["audio_filepath"]]
+    assert len(vox) == 480
+    assert max(len(item) for item in vox) == 42
+
+
+@needs_share
+def test_published_librivad_medium(real_share):
+    rows = prep.published_rows("librivad-medium")
+    assert rows.height == 20844
+    assert round(rows["duration"].sum() / 3600, 2) == 64.47
+    strata = [prep.librivad_strata(f) for f in rows["file_id"]]
+    assert Counter(s["noise"] for s in strata) == dict.fromkeys(
+        ["Babble", "City", "Domestic", "Nature", "Office", "Public", "SSN", "Street", "Transport"], 2316
+    )
+    assert Counter(s["snr_db"] for s in strata) == dict.fromkeys([-5, 0, 5, 10, 15, 20], 3474)
+    assert Counter(s["concat"] for s in strata) == {False: 14148, True: 6696}
+    assert units_by_source(rows) == {"librivad": 386}
+    assert rows["labels"].list.len().to_list() == [frame_count(round(d * 16000)) for d in rows["duration"]]
+
+
+@needs_share
+def test_published_librivad_small(real_share):
+    rows = prep.published_rows("librivad-small")
+    assert rows.height == 2160
+    assert round(rows["duration"].sum() / 3600, 3) == 6.727
+    strata = [prep.librivad_strata(f) for f in rows["file_id"]]
+    assert Counter(s["concat"] for s in strata) == {False: 1458, True: 702}
+    assert units_by_source(rows) == {"librivad-small": 40}
+    for row in rows.iter_rows(named=True):
+        assert row["audio_filepath"] == f"datasets/raw/librivad-small/generated/{row['file_id']}.wav"
