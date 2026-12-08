@@ -8,6 +8,8 @@
 # Usage: benchmarking/adapters/_template/new.sh <dir>        e.g. new.sh librivad-vit
 set -euo pipefail
 dir=${1:?usage: new.sh <adapter directory name>}
+# the name goes into a path, a sed expression, a project name and a module name
+[[ $dir =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "'$dir': use lower-case letters, digits and single hyphens" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 target="$here/../$dir"
 [ ! -e "$target" ] || { echo "$target exists" >&2; exit 1; }

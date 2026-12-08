@@ -12,12 +12,16 @@ needs weights skips every test that builds a detector until `just bench-fetch` h
 import bisect
 import json
 import os
+import re
+import time
 import tomllib
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 
 import numpy as np
 import pytest
+from openvad_bench_driver import stream_file
 
 
 ROOT = Path(__file__).resolve().parents[2]  # the adapter directory
@@ -28,6 +32,7 @@ ROWS = [row["name"] for row in SPEC["row"]]
 CAUSAL = SPEC["causal"]
 SAMPLE_RATE = 16_000
 CHUNKS = (512, 320, 97)  # the driver's verify sizes; a non-causal system gets the whole file in one push
+CPU_SLACK_SECONDS = 0.01  # clock noise on streams this short, on top of the driver's factor 1.05
 REQUIRED_META = ("system", "version", "weights_sha256", "runtime", "causal", "lookahead_ms", "default_threshold")
 KEYS = [
     *("upstream", "pin", "version", "code_licence", "weights_licence", "weights_sha256", "needs_weights"),
@@ -58,29 +63,38 @@ def audio(n: int = 52_345, seed: int = 0) -> np.ndarray:
     return x.astype(np.float32)
 
 
-def stream(det, x: np.ndarray, chunk: int | None) -> list[tuple[int, int, float]]:
-    """The driver's loop: (emit_sample, end_sample, prob) of every pair; chunk None pushes the whole file at once."""
-    det.reset(SAMPLE_RATE)
-    step = len(x) if chunk is None else chunk
-    events, pushed = [], 0
-    for start in range(0, len(x), step):
-        part = x[start : start + step]
-        part.flags.writeable = False  # the driver's chunks are read-only
-        pushed += len(part)
-        events += [(pushed, end, prob) for end, prob in det.push(part)]
-    return events + [(len(x), end, prob) for end, prob in det.flush()]
+def stream(det, x: np.ndarray, chunk: int | None) -> list[tuple[int, float]]:
+    """The driver's own loop over a read-only copy of x (chunk None: the whole file at once), as (end_sample, prob)."""
+    source = x.copy()
+    source.flags.writeable = False
+    events = stream_file(det, source, SAMPLE_RATE, chunk, CAUSAL)
+    # torch.from_numpy only warns on a read-only array and writes through it
+    assert np.array_equal(source, x), "the adapter wrote into a chunk"
+    return [(event.end_sample, event.prob) for event in events]
 
 
-def pairs(events) -> list[tuple[int, float]]:
-    return [(end, prob) for _, end, prob in events]
+@contextmanager
+def calling_thread_only():
+    """The driver's timing rule over the streams of one test: the CPU time is spent on the calling thread."""
+    thread, process = time.thread_time(), time.process_time()  # the thread clock first and last, as in the driver
+    yield
+    process, thread = time.process_time() - process, time.thread_time() - thread
+    assert process <= 1.05 * thread + CPU_SLACK_SECONDS, (
+        f"{process:.3f} s of CPU, {thread:.3f} s of it on the calling thread. Run inference on the calling thread "
+        "(ONNX Runtime intra_op_num_threads = 1, torch.set_num_threads(1)) and export the single-thread variables of "
+        "README.md before pytest starts (a NumPy BLAS pool cannot be capped after import)."
+    )
 
 
 def test_system_toml_is_complete_and_matches_the_module():
+    template = ROOT.parent / "_template" / "test_adapter.py.tmpl"
+    assert Path(__file__).read_bytes() == template.read_bytes(), f"this file differs from {template}: copy it again"
     assert "TODO" not in TEXT
     assert "TODO" not in (ROOT / "README.md").read_text()
     assert [key for key in KEYS if key not in SPEC] == []
-    assert SPEC["peak_rss_mb"] > 0
-    assert SPEC["weights_sha256"] == "none" or len(SPEC["weights_sha256"]) == 64
+    assert type(SPEC["peak_rss_mb"]) is int, "peak_rss_mb is an integer, as measure_rss.sh prints it"
+    assert SPEC["peak_rss_mb"] > 0, "red until measured: run benchmarking/adapters/_template/measure_rss.sh"
+    assert SPEC["weights_sha256"] == "none" or re.fullmatch("[0-9a-f]{64}", SPEC["weights_sha256"])
     assert (SPEC["weights_sha256"] == "none") == (not SPEC["needs_weights"])
     assert MODULE.__name__ == SPEC["module"]
     assert {row["name"]: row["variant"] for row in SPEC["row"]} == MODULE.SYSTEMS
@@ -100,33 +114,35 @@ def test_meta_matches_system_toml(row):
 @pytest.mark.parametrize("row", ROWS)
 def test_pairs_are_valid_and_do_not_depend_on_the_chunking(row):
     det, x = detector(row), audio()
-    runs = {chunk: stream(det, x, chunk) for chunk in (CHUNKS if CAUSAL else (None,))}
-    first = runs[next(iter(runs))]
+    chunks = CHUNKS if CAUSAL else (None,)
+    with calling_thread_only():
+        runs = [stream(det, x, chunk) for chunk in chunks]
+        stream(det, 2 * audio(seed=1), chunks[0])  # other audio, so that what reset() misses is not a fresh state
+        again = stream(det, x, chunks[0])
+    first = runs[0]
     assert first, "no pairs"
-    for chunk, events in runs.items():
-        assert pairs(events) == pairs(first), f"chunk {chunk} differs"
-        ends = [end for _, end, _ in events]
-        assert ends == sorted(ends)
-        assert ends[0] > 0
-        assert ends[-1] <= len(x)
-        # the driver refuses a shape (1,) array as a probability
-        assert all(np.ndim(prob) == 0 and np.isfinite(prob) and 0.0 <= prob <= 1.0 for _, _, prob in events)
-        assert all(not CAUSAL or end <= emit for emit, end, _ in events)
-        assert all(CAUSAL or emit == len(x) for emit, _, _ in events)
-    assert pairs(stream(det, x, next(iter(runs)))) == pairs(first), "reset does not restore the initial state"
+    assert first[0][0] > 0
+    assert first[-1][0] <= len(x)
+    assert len({prob for _, prob in first}) > 1, "every probability is the same"
+    for chunk, got in zip(chunks, runs, strict=True):
+        assert got == first, f"chunk {chunk} differs"
+    assert again == first, "reset does not restore the initial state"
 
 
 @pytest.mark.skipif(not CAUSAL, reason="the end-sample test is for causal systems")
 @pytest.mark.parametrize("row", ROWS)
 def test_nothing_after_end_sample_changes_a_pair(row):
     det, x = detector(row), audio()
-    base = stream(det, x, 512)
-    ends = [end for _, end, _ in base]
-    rng = np.random.default_rng(1)
-    for index in sorted(int(i) for i in rng.choice([i for i, e in enumerate(ends) if e < len(x)], 6, replace=False)):
-        end = ends[index]
-        poisoned = x.copy()
-        poisoned[end:] = rng.uniform(-0.9, 0.9, len(x) - end).astype(np.float32)
-        count = bisect.bisect_right(ends, end)
-        got = pairs(stream(det, poisoned, 512))[:count]
-        assert got == pairs(base)[:count], f"the pair ending at {end} used later audio"
+    with calling_thread_only():
+        base = stream(det, x, 512)
+        ends = [end for end, _ in base]
+        early = [i for i, end in enumerate(ends) if end < len(x)]
+        assert len(early) >= 6, f"only {len(early)} pairs end before the file does; the end-sample test needs 6"
+        rng = np.random.default_rng(1)
+        for index in sorted(int(i) for i in rng.choice(early, 6, replace=False)):
+            end = ends[index]
+            poisoned = x.copy()
+            poisoned[end:] = rng.uniform(-0.9, 0.9, len(x) - end).astype(np.float32)
+            count = bisect.bisect_right(ends, end)
+            got = stream(det, poisoned, 512)[:count]
+            assert got == base[:count], f"the pair ending at {end} used later audio"

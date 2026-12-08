@@ -20,7 +20,7 @@ module=openvad_adapter_${dir//-/_}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=""
-run() { uv run --project "benchmarking/adapters/$dir" "$@"; }
+run() { uv run --locked --project "benchmarking/adapters/$dir" "$@"; }
 run python - "$data/benchmarks/prepared/librivad-small/manifest.parquet" "$work/subset.parquet" <<'PY'
 import sys
 
@@ -39,6 +39,6 @@ for chunk in "$@"; do
     --cache "$cache" --out "$work/run-$chunk" --chunk-samples "$chunk" --weights-dir "$data/models/$dir" >/dev/null
   mb=$(run python -c 'import json, sys; print(json.load(open(sys.argv[1]))["peak_rss_mb"])' "$work/run-$chunk/meta.json")
   echo "$row chunk=$chunk peak_rss_mb=$mb"
-  peak=$(python3 -c "import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))" "$peak" "$mb")
+  peak=$(run python -c "import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))" "$peak" "$mb")
 done
-python3 -c "import math, sys; print('system.toml: peak_rss_mb =', math.ceil(float(sys.argv[1]) * 1.2 / 10) * 10)" "$peak"
+run python -c "import math, sys; print('system.toml: peak_rss_mb =', math.ceil(float(sys.argv[1]) * 1.2 / 10) * 10)" "$peak"
