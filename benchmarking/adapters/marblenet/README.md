@@ -30,7 +30,7 @@ and the one before it never reaches the grid.
 
 NeMo 2.3.0 offers no streaming mode for this model, and the receptive field reaches about 1.45 s into the future and 1.44 s
 into the past (measured on a 12 s signal by changing audio far from one frame and watching the output). So the system is
-whole-file and labelled non-causal; the spec allows this ("otherwise it runs whole-file and is labelled non-causal"). A
+whole-file and labelled non-causal, as the [harness spec](../../../docs/project/spec/benchmark-harness.md) records. A
 block-wise emulation with a fixed 1.5 s margin would be causal with about 1.5 s of latency; it is not built (owner, 2026-12-08).
 `push` only collects; `flush` runs the model once. Inputs shorter than 512 samples are zero-padded, because the STFT reflect
 padding rejects them.
