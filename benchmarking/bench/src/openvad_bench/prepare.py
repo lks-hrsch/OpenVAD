@@ -35,7 +35,7 @@ ITEM_ROWS = 256
 PROCESSED = "datasets/processed/openvad-v1"
 POINTER = ("audio_format", "audio_filepath", "offset", "duration", "row_in_file", "byte_offset", "byte_length")
 PUBLISHED = ("sample_id", "source", "speaker", "condition", "snr_db", *POINTER, "labels", "segments")
-SMALL_SCHEMA = {
+ROWS_SCHEMA = {
     "file_id": pl.String,
     "source": pl.String,
     "speaker": pl.String,
@@ -171,15 +171,18 @@ def published_rows(dataset: str, known: pl.DataFrame | None = None) -> pl.DataFr
                 )
                 for r in known.iter_rows(named=True)
             ]
-        return pl.DataFrame(records, schema=SMALL_SCHEMA).sort("file_id")
+        return pl.DataFrame(records, schema=ROWS_SCHEMA).sort("file_id")
     processed = data_dir() / PROCESSED
     if dataset == "librivad-medium":
-        scan = pl.scan_parquet(processed / "librivad-test.parquet")
+        scans = [pl.scan_parquet(processed / "librivad-test.parquet")]
     else:
-        scan = pl.concat(
-            [pl.scan_parquet(p).filter(pl.col("in_medium")) for p in sorted(processed.glob("*-test.parquet"))]
-        )
-    return scan.select(PUBLISHED).rename({"sample_id": "file_id"}).sort("file_id").collect()
+        paths = sorted(processed.glob("*-test.parquet"))
+        if not paths:
+            raise FileNotFoundError(f"no *-test.parquet under {processed}")
+        scans = [pl.scan_parquet(p).filter(pl.col("in_medium")) for p in paths]
+    # projected before the concat: other columns and other fields of `segments` need not match across sources
+    projected = [s.select(PUBLISHED).rename({"sample_id": "file_id"}).cast(pl.Schema(ROWS_SCHEMA)) for s in scans]
+    return pl.concat(projected).sort("file_id").collect()
 
 
 def _read_cached(path: Path) -> np.ndarray | None:
@@ -195,7 +198,7 @@ def _read_cached(path: Path) -> np.ndarray | None:
 def _decode(row: dict) -> np.ndarray:
     audio = load_audio(row)
     if audio.dtype != np.float32 or audio.ndim != 1 or not audio.size:
-        raise ValueError(f"{row['file_id']}: load_audio returned {audio.dtype} {audio.shape}, not mono float32")
+        raise ValueError(f"load_audio returned {audio.dtype} {audio.shape}, not mono float32")
     return audio
 
 
@@ -322,6 +325,9 @@ def prepare(dataset: str, workers: int) -> None:
     manifest_path = out / "manifest.parquet"
     known = pl.read_parquet(manifest_path) if manifest_path.exists() else None
     rows = published_rows(dataset, known)
+    if not rows.height:
+        read = raw_dir(dataset) if dataset == "librivad-small" else data_dir() / PROCESSED
+        raise ValueError(f"{dataset}: no published rows under {read}")
     if rows["file_id"].n_unique() != rows.height:
         raise ValueError(f"{dataset}: duplicate file_id in the published rows")
     paths = {cache_relpath(dataset, f) for f in rows["file_id"]}

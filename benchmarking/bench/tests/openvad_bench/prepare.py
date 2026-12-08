@@ -741,7 +741,8 @@ def test_labels_must_be_values_of_0_1_or_2(share, decoded, labels):
 )
 def test_load_audio_must_return_non_empty_mono_float32(published, monkeypatch, audio):
     monkeypatch.setattr(prep, "load_audio", lambda row, data_root=None: audio)
-    with pytest.raises(RuntimeError, match="not mono float32"):
+    # the file id is named once
+    with pytest.raises(RuntimeError, match=r"^librivad/[^:]+: load_audio returned .+ not mono float32$"):
         prepare("librivad-medium", 1)
 
 
@@ -750,6 +751,39 @@ def test_unknown_dataset_and_workers_are_refused(share):
         prepare("librivad-large", 1)
     with pytest.raises(ValueError, match="at least 1"):
         prepare("librivad-medium", 0)
+
+
+def test_a_dataset_without_rows_is_refused_and_nothing_is_written(share, monkeypatch):
+    monkeypatch.setattr(prep, "small_clips", lambda raw: [])
+    with pytest.raises(ValueError, match="no published rows under") as error:
+        prepare("librivad-small", 1)
+    assert str(share / "datasets/raw/librivad-small") in str(error.value)
+    assert not prepared_dir("librivad-small").exists()
+
+
+def test_openvad_medium_without_published_files_names_the_directory(share):
+    with pytest.raises(FileNotFoundError, match=r"no \*-test\.parquet under") as error:
+        prepare("openvad-medium", 1)
+    assert str(share / PROCESSED) in str(error.value)
+
+
+def test_missing_cache_without_a_manifest_fails(share):
+    with pytest.raises(FileNotFoundError, match="no manifest"):
+        missing_cache("openvad-medium")
+
+
+def test_sources_may_differ_in_other_columns_and_segment_fields(published, decoded):
+    segment = pl.Struct({"clip_id": pl.String, "start_n": pl.Int64, "end_n": pl.Int64})
+    schema = SCHEMA | {"band": pl.String, "segments": pl.List(segment)}
+    file_id = "swc/german/Goldfisch@282340"
+    row = published_row(file_id, "swc", speaker="viscountsj") | {
+        "band": "wide",
+        "segments": [{"clip_id": "x", "start_n": 1600, "end_n": 3200}],
+    }
+    pl.DataFrame([row], schema=schema).write_parquet(published / PROCESSED / "swc-test.parquet")
+    prepare("openvad-medium", 1)
+    labels = pl.read_parquet(prepared_dir("openvad-medium") / "labels.parquet")
+    assert labels.filter(pl.col("file_id") == file_id)["competing"].arg_true().to_list() == list(range(10, 20))
 
 
 def test_duplicate_file_ids_are_refused(share, decoded):
