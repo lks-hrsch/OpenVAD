@@ -37,11 +37,11 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
     Onset: the first detection that ends after s and starts before e settles it. If it starts in the window
     [max(s - ONSET_EARLY_FRAMES, end of the previous segment), e) it gives the delay; if it starts before the window
     it is a merged onset; with no such detection the onset is missed (a detection that ends before s is a false alarm).
-    Offset (only when the segment was detected): the first drop starting in [max(e - OFFSET_EARLY_FRAMES, s, end of
-    the detection), next onset or file end) gives the delay, and without one the offset is missed. The offset is
-    premature instead when the last drop starting earlier (after the detection) is not followed by a detection that
-    starts before e. A boundary is scored only when the frame outside the segment is label 0 and at least
-    SUSTAIN_FRAMES frames remain after it.
+    Offset (only when the segment was detected): the delay comes from where the detector turns off for good, the first
+    drop starting in [max(e - OFFSET_EARLY_FRAMES, s, end of the detection), next onset or file end) that no detection
+    starting before e ends; without one the offset is missed. The offset is premature instead when the last drop
+    starting earlier (after the detection) is not followed by a detection that starts before e. A boundary is scored
+    only when the frame outside the segment is label 0 and at least SUSTAIN_FRAMES frames remain after it.
     """
     _scored(scores, labels)  # checks only: the runs below need every frame, masked ones included
     n = labels.size
@@ -86,7 +86,8 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
             out["offsets_scored"] += 1
             offset_window = max(e - OFFSET_EARLY_FRAMES, s)
             early = down_start[(down_start >= detection_end) & (down_start < offset_window)]
-            drops = down_start[(down_start >= max(offset_window, detection_end)) & (down_start < next_start)]
+            last_up = up_start[up_start < e][-1]  # a drop before it was ended by a detection: not off for good
+            drops = down_start[(down_start >= max(offset_window, detection_end, last_up)) & (down_start < next_start)]
             if early.size and not np.any((up_start > early[-1]) & (up_start < e)):
                 out["premature_offsets"] += 1
             elif drops.size:

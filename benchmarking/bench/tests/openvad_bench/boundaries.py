@@ -196,6 +196,28 @@ def test_only_a_detection_that_returns_before_the_offset_undoes_an_early_drop():
     assert delays("." * 33 + "#" * 12 + "." * 10 + "#" * 5 + "." * 70, LONG)["premature_offsets"] == 1
 
 
+# Called on frames 33 to 81: the drop on frame 82 is 180 ms before the offset (frame 100), inside the early window.
+EARLY_DROP = "." * 33 + "#" * 49
+
+
+def test_the_offset_is_the_drop_where_the_detector_turns_off_for_good():
+    # Back on frames 90 to 100, so the drop on frame 82 is not the offset; the drop on frame 101 is.
+    r = delays(EARLY_DROP + "." * 8 + "#" * 11 + "." * 29, LONG)
+    assert (r["offset_ms"], r["premature_offsets"]) == ([10.0], 0)
+    # Back on frame 90 and still on at the file end: it never turns off for good.
+    r = delays(EARLY_DROP + "." * 8 + "#" * 40, LONG)
+    assert (r["offset_ms"], r["missed_offsets"]) == ([], 1)
+
+
+def test_only_a_detection_that_starts_before_the_offset_ends_a_drop_for_the_delay():
+    assert delays(EARLY_DROP + "." * 17 + "#" * 10 + "." * 21, LONG)["offset_ms"] == [90.0]  # back on frame 99
+    assert delays(EARLY_DROP + "." * 18 + "#" * 10 + "." * 20, LONG)["offset_ms"] == [-180.0]  # back on frame 100
+
+
+def test_an_early_drop_inside_the_window_without_a_new_detection_gives_the_delay():
+    assert delays(EARLY_DROP + "." * 5 + "#" * 4 + "." * 39, LONG)["offset_ms"] == [-180.0]  # 4 frames are no detection
+
+
 @pytest.mark.parametrize("blip", [pytest.param("##", id="2-frame blip"), pytest.param("..", id="no blip")])
 def test_a_blip_inside_a_drop_does_not_start_a_new_drop(blip):
     # Silent from frame 45, a real return on frames 90 to 109. With a blip on frames 80 and 81 the silence from frame 82
