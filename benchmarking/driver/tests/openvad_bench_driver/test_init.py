@@ -22,3 +22,25 @@ def test_imports_from_the_source_tree():
 @pytest.mark.parametrize("name", ["numpy", "soundfile", "pyarrow"])
 def test_dependency_imports(name):
     importlib.import_module(name)
+
+
+def test_the_package_exports_the_contract_names():
+    assert set(openvad_bench_driver.__all__) == {
+        "Detector",
+        "Event",
+        "Pair",
+        "PairError",
+        "buffering_delay",
+        "chunk_bounds",
+        "chunk_digest",
+        "hold",
+        "machine_record",
+        "pin",
+        "predict",
+        "samples_sha256",
+        "single_thread_env",
+        "source_digest",
+        "stream_file",
+    }
+    for name in openvad_bench_driver.__all__:
+        assert hasattr(openvad_bench_driver, name)

@@ -43,10 +43,10 @@ def _event(pair: Pair, emit_sample: int, previous_end: int, causal: bool) -> Eve
     end = int(end)
     try:
         # float() accepts decisions and strings, and NumPy 1.26 also one-element arrays: refuse them here.
-        if isinstance(prob, bool | np.bool_ | str) or np.ndim(prob):
+        if np.ndim(prob) or np.asarray(prob).dtype.kind in "bSU":  # bool, bytes or str, 0-d arrays included
             raise TypeError
         prob = float(prob)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise PairError(f"prob {prob!r} at end_sample {end} is not a finite number in [0, 1]") from None
     if not math.isfinite(prob) or not 0.0 <= prob <= 1.0:
         raise PairError(f"prob {prob!r} at end_sample {end} is not a finite number in [0, 1]")
