@@ -350,7 +350,7 @@ def test_chunk_sha256_changes_with_chunk_samples(monkeypatch, tmp_path):
 
 
 def test_non_causal_run_has_one_chunk_per_file_and_no_latency(monkeypatch, tmp_path):
-    detector = ScriptedDetector([[(100, 0.25), (1000, 0.75)]], meta=default_meta(causal=False))
+    detector = ScriptedDetector([[(480, 0.25), (1000, 0.75)]], meta=default_meta(causal=False))
     data, out = run_predict(monkeypatch, tmp_path, detector, chunk=None)
     meta = meta_of(out)
     assert meta["chunk_samples"] is None
@@ -370,7 +370,7 @@ def test_non_causal_run_has_one_chunk_per_file_and_no_latency(monkeypatch, tmp_p
         for i, p in zip(predictions["file_id"].to_pylist(), predictions["speech_prob"].to_pylist(), strict=True)
         if i == "f0"
     ]
-    assert f0 == [0.25] * 6 + [0.75] * 4  # frame ends 160 to 960 hold end_sample 100; 1120 and later hold 1000
+    assert f0 == [0.25] * 3 + [0.75] * 7  # frame ends up to 480 take that pair, the later ones the pair ending at 1000
 
 
 @pytest.mark.parametrize(("causal", "chunk"), [(True, None), (False, 160)])

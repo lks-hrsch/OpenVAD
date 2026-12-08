@@ -126,7 +126,7 @@ The driver owns everything else:
 - **Causal hold.** Frame `f` (0 to `n_frames - 1`) ends at `e_f = min((f + 1) * 160, n_samples)` and takes the probability of the most recent pair with `emit_sample <= e_f`; before the first pair it takes 0.0 (proposal: what a real-time caller sees). A pair is never used for a frame that ends before it was emitted.
 - **Latency.** The driver records, per file, the largest `emit_sample - end_sample` (buffering delay). Algorithmic latency per system and chunk size is that buffering delay plus `lookahead_ms`, in ms.
 - **Threads.** Every adapter process uses one thread (OMP, MKL, PyTorch and ONNX Runtime set to one), for predictions as for timing.
-- **Non-causal systems.** A system with `causal = false` (pyannote, LibriVAD ViT, NeMo MarbleNet) gets the whole file in one `push`, and the hold keys on `end_sample` instead of `emit_sample`. It runs once per dataset whatever the chunk size, is labelled non-causal in every table, and gets no speed figure.
+- **Non-causal systems.** A system with `causal = false` (pyannote, LibriVAD ViT, NeMo MarbleNet) gets the whole file in one `push`. Frame `f` takes the probability of the first pair with `end_sample >= e_f`, and frames past the last `end_sample` take the last pair's, so each output covers the frames of its own hop (owner, 2026-12-08). It runs once per dataset whatever the chunk size, is labelled non-causal in every table, and gets no speed figure.
 
 ## Systems
 
