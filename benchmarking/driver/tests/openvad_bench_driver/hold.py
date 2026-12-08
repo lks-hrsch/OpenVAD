@@ -20,10 +20,13 @@ def _brute_force(events, n_samples, n_frames, causal):
     out = []
     for f in range(n_frames):
         end = min((f + 1) * 160, n_samples)
-        value = 0.0
-        for e in events:  # emission order: the last qualifying pair wins
-            if (e.emit_sample if causal else e.end_sample) <= end:
-                value = e.prob
+        if causal:
+            value = 0.0
+            for e in events:  # emission order: the last qualifying pair wins
+                if e.emit_sample <= end:
+                    value = e.prob
+        else:  # the first pair that reaches the frame end, else the last pair
+            value = next((e.prob for e in events if e.end_sample >= end), events[-1].prob if events else 0.0)
         out.append(value)
     return np.array(out, F32)
 
@@ -86,16 +89,33 @@ def test_hold_of_a_short_file_and_of_no_events():
 def test_hold_non_causal_keys_on_end_sample():
     events = [Event(1600, 480, 0.2), Event(1600, 960, 0.7)]
     non_causal = hold(events, 1600, 10, causal=False)
-    np.testing.assert_array_equal(non_causal, np.array([0, 0, 0.2, 0.2, 0.2, 0.7, 0.7, 0.7, 0.7, 0.7], F32))
+    np.testing.assert_array_equal(non_causal, np.array([0.2, 0.2, 0.2, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7], F32))
     causal = hold(events, 1600, 10, causal=True)  # emitted at the end of the file: only the last frame sees them
     np.testing.assert_array_equal(causal, np.array([0] * 9 + [0.7], F32))
 
 
-def test_hold_last_pair_wins_on_equal_key():
+@pytest.mark.parametrize(
+    ("ends", "n_samples", "expected"),
+    [
+        ((320, 640, 960), 960, [0.1, 0.1, 0.2, 0.2, 0.3, 0.3]),
+        ((320, 640, 800), 800, [0.1, 0.1, 0.2, 0.2, 0.3]),  # the last hop is clipped to the file
+    ],
+)
+def test_hold_non_causal_places_a_pair_on_the_frames_of_its_hop(ends, n_samples, expected):
+    events = [Event(n_samples, end, prob) for end, prob in zip(ends, (0.1, 0.2, 0.3), strict=True)]
+    np.testing.assert_array_equal(hold(events, n_samples, len(expected), causal=False), np.array(expected, F32))
+
+
+def test_hold_non_causal_without_events_is_zero():
+    np.testing.assert_array_equal(hold([], 320, 2, causal=False), np.zeros(2, F32))
+
+
+def test_hold_of_equal_keys():
     events = [Event(640, 512, 0.2), Event(640, 640, 0.7)]
     np.testing.assert_array_equal(hold(events, 800, 5, causal=True), np.array([0, 0, 0, 0.7, 0.7], F32))
     same_end = [Event(800, 480, 0.2), Event(800, 480, 0.7)]
-    np.testing.assert_array_equal(hold(same_end, 800, 5, causal=False), np.array([0, 0, 0.7, 0.7, 0.7], F32))
+    # non-causal: the first of the equal pairs covers the frames up to the shared end, the last one those past it
+    np.testing.assert_array_equal(hold(same_end, 800, 5, causal=False), np.array([0.2, 0.2, 0.2, 0.7, 0.7], F32))
 
 
 def test_hold_rejects_keys_that_decrease():
