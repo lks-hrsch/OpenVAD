@@ -3,11 +3,404 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
 import pytest
+import soundfile as sf
 
+from adapters_support import write_adapter, write_manifest_stub
+from cli_support import ADAPTERS, make_scene
 from openvad_bench import __main__ as cli
+from openvad_bench import prepare, schedule
+from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir
+from openvad_bench_driver import single_thread_env
+from openvad_train.dataset.labels import frame_count
 
 
-def test_the_stub_exits_with_a_message():
-    with pytest.raises(SystemExit, match="not implemented"):
-        cli.main()
+# run
+
+
+def test_run_scores_every_runnable_row_and_writes_the_results(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--chunk-ms", "32"]) == 0
+    # silero x 2 datasets, webrtc-m0 and webrtc-m3 x 2, pyannote (not causal, once per dataset) x 2
+    assert len(scene.launched) == 8
+    assert {cpu for _, cpu in scene.launched} <= {1, 2, 3, 4}
+    assert scene.synced == [[scene.adapters / "pyannote", scene.adapters / "silero", scene.adapters / "webrtc"]]
+    librivad = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    expected = {("pyannote", None), ("silero", 512), ("webrtc-m0", 512), ("webrtc-m3", 512)}
+    assert set(librivad.select("system", "chunk_samples").rows()) == expected
+    openvad = pl.read_parquet(results_dir() / "openvad-medium.parquet")
+    assert set(openvad["stratum_kind"]) == {"all", "competing"}
+    lines = (results_dir() / "librivad-medium.md").read_text().splitlines()
+    first_cells = [line.split(" | ")[0].removeprefix("| ") for line in lines if line.startswith("| ")]
+    systems_in_order = [
+        cell for cell in dict.fromkeys(first_cells) if cell.startswith(("pyannote", "silero", "webrtc"))
+    ]
+    assert systems_in_order == ["pyannote (non-causal)", "silero", "webrtc-m0", "webrtc-m3"]  # adapter order
+    out = capsys.readouterr().out
+    assert "librivad-medium: scored 4 runs" in out
+    assert "openvad-medium: scored 4 runs" in out
+
+
+def test_finished_runs_need_no_cache_and_are_not_rescored(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--chunk-ms", "32"]) == 0
+    launched, scored = len(scene.launched), len(scene.scored)
+    scene.missing = ["wiped.wav"]  # a reboot emptied /tmp; nothing is pending, so nothing needs the audio
+    assert cli.main(["run", "--chunk-ms", "32"]) == 0
+    assert len(scene.launched) == launched
+    assert len(scene.scored) == scored
+
+
+def test_missing_cache_refuses_before_any_job(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    scene.missing = ["a.wav", "b.wav"]
+    with pytest.raises(SystemExit, match="just bench-prepare librivad-medium"):
+        cli.main(["run", "--dataset", "librivad-medium"])
+    assert scene.launched == []
+    assert scene.synced == []
+
+
+def test_missing_weights_skip_and_the_other_rows_run(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path, adapters={**ADAPTERS, "silero": {"weights": False}})
+    assert cli.main(["run", "--chunk-ms", "32"]) == 0
+    skipped = f"skipping silero: no weights in {data_dir() / 'models' / 'silero'}; run: just bench-fetch silero"
+    assert skipped in capsys.readouterr().err
+    assert {job.row.name for job, _ in scene.launched} == {"pyannote", "webrtc-m0", "webrtc-m3"}
+
+
+def test_a_failed_job_is_not_scored_and_fails_the_command(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    scene.codes["silero"] = 3
+    assert cli.main(["run", "--chunk-ms", "32"]) == 1
+    err = capsys.readouterr().err
+    assert "failed: silero:librivad-medium:512 (exit 3)" in err
+    assert "failed: silero:openvad-medium:512 (exit 3)" in err
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert "silero" not in set(frame["system"])
+    assert {"pyannote", "webrtc-m0", "webrtc-m3"} <= set(frame["system"])
+
+
+def test_force_discards_the_old_run_before_launching(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 1)
+    assert cli.main(args) == 0  # finished and scored: nothing to do
+    assert (len(scene.launched), len(scene.scored)) == (1, 1)
+    assert cli.main([*args, "--force"]) == 0  # rerun and rescored, from an empty run directory
+    assert (len(scene.launched), len(scene.scored)) == (2, 2)
+    assert scene.finished_at_launch == [False, False]
+
+
+def test_selection_flags_narrow_the_jobs(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero", "--dataset", "openvad-medium", "--chunk-ms", "20"]) == 0
+    assert [(job.row.name, job.dataset, job.chunk_samples) for job, _ in scene.launched] == [
+        ("silero", "openvad-medium", 320)
+    ]
+
+
+def test_an_unknown_system_lists_the_known_ones(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit, match="unknown system 'nope'; known: pyannote, silero, webrtc-m0, webrtc-m3"):
+        cli.main(["run", "--system", "nope"])
+
+
+def test_jobs_limits_the_cpus_and_must_be_positive(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path, cpus=(1, 2, 3, 4))
+    assert cli.main(["run", "--jobs", "2", "--chunk-ms", "32"]) == 0
+    assert {cpu for _, cpu in scene.launched} <= {1, 2}
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["run", "--jobs", "0"])
+    assert refused.value.code == 2
+    assert "--jobs must be at least 1" in capsys.readouterr().err
+
+
+def test_run_and_speed_need_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(SystemExit, match="needs Linux"):
+        cli.require_linux()
+
+
+# speed entry
+
+
+def test_run_speed_hands_off_to_the_speed_command(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "cmd_speed", lambda args: seen.append(args) or 7)
+    flags = ["--speed", "--system", "silero", "--system", "webrtc-m0", "--chunk-ms", "32", "--runs", "3"]
+    assert cli.main(["run", *flags]) == 7
+    assert (seen[0].system, seen[0].chunk_ms, seen[0].runs) == (["silero", "webrtc-m0"], [32], 3)
+    assert cli.main(["speed", "--chunk-ms", "20"]) == 7
+    assert (seen[1].system, seen[1].chunk_ms, seen[1].runs) == (None, [20], None)
+
+
+@pytest.mark.parametrize(
+    ("flags", "named"),
+    [(["--dataset", "librivad-medium"], "--dataset"), (["--force"], "--force"), (["--jobs", "2"], "--jobs")],
+)
+def test_run_speed_never_runs_with_other_flags(monkeypatch, capsys, flags, named):
+    monkeypatch.setattr(cli, "cmd_speed", lambda args: pytest.fail("speed must not start"))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["run", "--speed", *flags])
+    assert refused.value.code == 2
+    assert f"--speed never runs together with {named}" in capsys.readouterr().err
+
+
+def test_runs_needs_speed(capsys):
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["run", "--runs", "3"])
+    assert refused.value.code == 2
+    assert "--runs needs --speed" in capsys.readouterr().err
+
+
+# prepare, fetch, verify
+
+
+def test_prepare_holds_the_bench_lock(monkeypatch):
+    seen, second = [], []
+
+    def fake_prepare(dataset, workers):
+        seen.append((dataset, workers))
+        try:
+            with schedule.bench_lock("second"):
+                second.append("got the lock")
+        except SystemExit as refused:
+            second.append(str(refused))
+
+    monkeypatch.setattr(prepare, "prepare", fake_prepare)
+    assert cli.main(["prepare", "librivad-small", "--workers", "3"]) == 0
+    assert cli.main(["prepare", "openvad-medium"]) == 0
+    assert seen == [("librivad-small", 3), ("openvad-medium", cli.DEFAULT_WORKERS)]
+    assert "prepare librivad-small (pid " in second[0]
+    assert second[1].startswith("prepare openvad-medium (pid ")
+
+
+def test_fetch_runs_the_driver_fetch_into_the_weights_dir(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    scene.run_code = 5
+    assert cli.main(["fetch", "silero"]) == 5
+    [(command, env)] = scene.commands
+    assert command == [
+        "uv", "run", "--project", str(scene.adapters / "silero"), "--locked", "python", "-m", "openvad_bench_driver",
+        "fetch", "--adapter", "openvad_adapter_silero", "--weights-dir", str(data_dir() / "models" / "silero"),
+    ]  # fmt: skip
+    assert "VIRTUAL_ENV" not in env
+    assert scene.synced == [[scene.adapters / "silero"]]
+
+
+def test_fetch_of_a_row_without_weights_does_nothing(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["fetch", "webrtc-m0"]) == 0
+    assert "webrtc-m0 needs no weights" in capsys.readouterr().out
+    assert scene.commands == []
+
+
+def test_verify_forwards_files_and_never_a_chunk_flag(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["verify", "silero", "--files", "3"]) == 0
+    [(command, env)] = scene.commands
+    manifest = prepared_dir("librivad-small") / "manifest.parquet"
+    assert command[:8] == [
+        "uv", "run", "--project", str(scene.adapters / "silero"), "--locked", "python", "-m", "openvad_bench_driver",
+    ]  # fmt: skip
+    assert command[8:] == [
+        "verify", "--adapter", "openvad_adapter_silero", "--system", "silero", "--manifest", str(manifest),
+        "--cache", str(cache_dir()), "--weights-dir", str(data_dir() / "models" / "silero"), "--files", "3",
+    ]  # fmt: skip
+    for name, value in single_thread_env().items():  # the driver exits 2 without them (02, question 8)
+        assert env[name] == value
+
+
+def test_verify_takes_no_chunk_flag(capsys):
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["verify", "silero", "--chunk-ms", "32"])
+    assert refused.value.code == 2
+    assert "unrecognized arguments: --chunk-ms 32" in capsys.readouterr().err
+
+
+def test_verify_refuses_without_weights(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path, adapters={**ADAPTERS, "silero": {"weights": False}})
+    with pytest.raises(SystemExit, match="run: just bench-fetch silero"):
+        cli.main(["verify", "silero"])
+    assert scene.commands == []
+
+
+def test_verify_refuses_without_the_audio_cache(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    scene.missing = ["a.wav"]
+    with pytest.raises(SystemExit, match="just bench-prepare librivad-small"):
+        cli.main(["verify", "silero"])
+    assert scene.commands == []
+
+
+def test_verify_refuses_without_a_manifest(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path, datasets={})
+    with pytest.raises(SystemExit, match="librivad-small: no manifest; run: just bench-prepare librivad-small"):
+        cli.main(["verify", "silero"])
+    assert scene.commands == []
+
+
+# --force never deletes a run before the sync and the memory check have passed
+
+
+@pytest.mark.parametrize("failure", ["sync", "memory"])
+def test_force_keeps_the_old_run_when_nothing_can_start(monkeypatch, tmp_path, failure):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    old_run = scene.launched[0][0]
+    if failure == "sync":
+
+        def broken_sync(_dirs):
+            raise SystemExit("uv sync failed")
+
+        monkeypatch.setattr(schedule, "sync_environments", broken_sync)
+    else:
+        scene.mem_mb = 100
+    with pytest.raises(SystemExit, match="uv sync failed" if failure == "sync" else "needs 400 MB"):
+        cli.main([*args, "--force"])
+    assert old_run.finished
+
+
+def test_run_on_an_unprepared_dataset_names_bench_prepare(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path, datasets={})
+    with pytest.raises(SystemExit, match="librivad-medium: no manifest; run: just bench-prepare librivad-medium"):
+        cli.main(["run"])
+    assert scene.launched == []
+
+
+def test_changed_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    path = prepared_dir("librivad-medium") / "labels.parquet"
+    pl.read_parquet(path).with_columns(competing=pl.lit(True)).write_parquet(path)  # the manifest is unchanged
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    assert cli.main(args) == 0
+    assert len(scene.scored) == 2
+
+
+def test_the_results_state_the_resamples_used(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero", "--dataset", "librivad-medium"]) == 0
+    assert "(20 resamples" in (results_dir() / "librivad-medium.md").read_text()
+
+
+# signals and processes (real children)
+
+_FRONT = """
+import sys
+from openvad_bench import __main__ as cli
+from openvad_bench import schedule, systems, topology
+
+root, pids, grandchild = sys.argv[1:4]
+# `uv` and the driver below it, both deaf to SIGTERM, so only a kill of the whole group ends them
+child = (
+    "import os, pathlib, signal, subprocess, sys, time\\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
+    f"below = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\\n"
+    "time.sleep(1)\\n"
+    f"pathlib.Path({pids!r}).write_text(f'{{os.getpid()}} {{below.pid}}')\\n"
+    "time.sleep(120)\\n"
+)
+systems.ADAPTERS_ROOT = __import__("pathlib").Path(root)
+topology.physical_cores = lambda: [topology.Core(0, min(__import__("os").sched_getaffinity(0)), 0)]
+schedule.sync_environments = lambda dirs: None
+schedule.missing_cache = lambda dataset: []
+schedule.read_mem_available_mb = lambda: 14_000
+schedule.predict_command = lambda job: [sys.executable, "-c", child]
+schedule.KILL_AFTER_SECONDS = 0.5
+raise SystemExit(cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]))
+"""
+_DEAF = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def _wait_until(done, seconds: float = 30.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return done()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_a_stopped_run_takes_its_children_with_it(tmp_path, signum):
+    write_adapter(tmp_path / "adapters", "webrtc", needs_weights=False)
+    write_manifest_stub("librivad-medium")
+    pid_file = tmp_path / "pids"
+    front = subprocess.Popen([sys.executable, "-c", _FRONT, str(tmp_path / "adapters"), str(pid_file), _DEAF])
+    pids: list[int] = []
+    try:
+        assert _wait_until(lambda: pid_file.is_file() and len(pid_file.read_text().split()) == 2)
+        pids = [int(pid) for pid in pid_file.read_text().split()]
+        front.send_signal(signum)
+        assert front.wait(timeout=30) == 128 + signum
+        assert _wait_until(lambda: not any(map(_alive, pids)), 10)
+    finally:
+        front.kill()
+        for pid in filter(_alive, pids):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_an_ignored_sighup_stays_ignored(monkeypatch):
+    monkeypatch.setattr(cli, "cmd_speed", lambda args: 0)
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # what `nohup` does
+    try:
+        assert cli.main(["speed"]) == 0
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
+def test_python_m_prepare_runs_a_spawn_pool(tmp_path):
+    n_samples = 16_000
+    rows = []
+    for i in range(4):
+        wav = data_dir() / "datasets" / "raw" / "fleurs" / f"{i}.wav"
+        wav.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(wav, np.full(n_samples, 0.1 * i, np.float32), 16_000, subtype="FLOAT")
+        rows.append(
+            {
+                "sample_id": f"fleurs/{i}", "source": "fleurs", "speaker": None, "condition": "as_is", "snr_db": None,
+                "in_medium": True, "audio_format": "file", "audio_filepath": str(wav.relative_to(data_dir())),
+                "offset": 0.0, "duration": 1.0, "row_in_file": None, "byte_offset": None, "byte_length": None,
+                "labels": [0] * frame_count(n_samples), "segments": [],
+            }
+        )  # fmt: skip
+    processed = data_dir() / prepare.PROCESSED
+    processed.mkdir(parents=True)
+    pl.DataFrame(rows, infer_schema_length=None).write_parquet(processed / "fleurs-test.parquet")
+    done = subprocess.run(
+        [sys.executable, "-m", "openvad_bench", "prepare", "openvad-medium", "--workers", "4"],
+        env={**os.environ, "PYTHONPROFILEIMPORTTIME": "1"},
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert pl.read_parquet(prepared_dir("openvad-medium") / "manifest.parquet").height == 4
+    # a spawned worker is a fresh interpreter that imports the module again; a serial run imports it once
+    imports = [line for line in done.stderr.splitlines() if line.endswith(" openvad_bench.prepare")]
+    assert len(imports) >= 2
+    assert "openvad-medium: 4 of 4 work items done" in done.stderr
