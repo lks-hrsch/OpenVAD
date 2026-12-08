@@ -1,8 +1,10 @@
 # Benchmark prediction spec
 
-Every system except the non-causal upper bounds runs causally through one common streaming interface: the harness pushes the same fixed chunk into every adapter, each adapter buffers internally to its model's native call size, and outputs are mapped onto the 10 ms frame grid by causal hold. Systems exchange data through files only.
+Every system except the non-causal upper bounds runs causally through one common streaming interface: the harness pushes the same fixed chunk into every adapter, each adapter buffers internally to its model's native call size, and outputs are mapped onto the 10 ms frame grid by causal hold.
+Systems exchange data through files only.
 
-pyannote, LibriVAD ViT and NeMo MarbleNet are non-causal: they get the whole file. They are labelled as such everywhere they appear, serve as upper bounds only and have no speed figure.
+pyannote, LibriVAD ViT and NeMo MarbleNet are non-causal: they get the whole file.
+They are labelled as such everywhere they appear, serve as upper bounds only and have no speed figure.
 NeMo MarbleNet is among them because it has no streaming mode (owner, 2026-12-08).
 Look-ahead does not make a system non-causal: it is allowed and counts as algorithmic latency (owner, 2026-12-04).
 
@@ -10,25 +12,30 @@ The [benchmark harness spec](benchmark-harness.md) says how the harness writes a
 
 ## Input
 
-- `manifest.parquet`, one row per audio file, sorted by `file_id`: `file_id`, `path` (relative to the audio cache), `n_samples`, `n_frames`, `sha256`, `unit`, `source`, `condition`, `noise`, `snr_db` and `concat`. `sha256` is the SHA-256 of the file's float32 little-endian samples, never of the file bytes, because libsndfile writes a timestamped PEAK chunk into float WAV files.
+- `manifest.parquet`, one row per audio file, sorted by `file_id`: `file_id` (string), `path` (string, relative to the audio cache), `n_samples` (int64), `n_frames` (int32), `sha256` (string), `unit` (string), `source` (string), `condition` (string), `noise` (string or null), `snr_db` (int32 or null) and `concat` (bool or null).
+  `sha256` is the SHA-256 of the file's float32 little-endian samples, never of the file bytes, because libsndfile writes a timestamped PEAK chunk into float WAV files.
 - The cached audio: one float32 mono 16 kHz WAV per file at `<cache>/<path>`, where the cache is `$OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`).
-- A run config with the sample rate and the chunk size in samples (none for a non-causal system, which gets the whole file in one push).
+- The chunk size, a driver argument (`--chunk-samples N|none`) in samples of the 16 kHz audio: `none` is for a non-causal system, which gets the whole file in one push.
 
 ## Output
 
 One directory per run, `benchmarks/runs/<system>/<run_id>/` under `$OPENVAD_DATA_DIR`; `run_id` is defined in the harness spec.
 
 - `predictions/part-NNNN.parquet`: the rows of a few hundred files per part, with the columns `file_id` (string), `frame` (int32, the 10 ms frame index) and `speech_prob` (float32).
-- `events/part-NNNN.parquet`: the pairs the system emitted, with the columns `file_id` (string), `emit_sample` (int64, the number of samples pushed when the pair was returned), `end_sample` (int64, one past the last input sample the probability depends on) and `prob` (float32).
+- `events/part-NNNN.parquet`: the pairs the system emitted, with the columns `file_id` (string), `emit_sample` (int64, the number of samples pushed when the pair was returned), `end_sample` (int64, one past the last input sample the probability depends on; for a non-causal system, the end of the output frame's hop as upstream timestamps it) and `prob` (float32).
 - `meta.json`, written last; it marks a finished run.
 
 A part is written under a temporary name and renamed, so a stopped run resumes at the first missing part.
 
-`meta.json` has the keys `system` (the row name, such as `webrtc-m2`), `version`, `weights_sha256`, `runtime`, `threads`, `cpu_model`, `chunk_samples` (null for a non-causal system), `causal`, `lookahead_ms`, `buffering_delay_ms` and `algorithmic_latency_ms` (both null for a non-causal system), `default_threshold`, `chunk_sha256`, `manifest_sha256`, `n_files` and `peak_rss_mb`, plus the machine record: `machine`, `kernel` (the operating system kernel release), `python`, `flags`, `governor`, `boost`, `commit`, `pinning` and `load_average`. `cpu_model` and `threads` belong to the machine record too, with the same values.
+`meta.json` has the keys `system` (the row name, such as `webrtc-m2`), `version`, `weights_sha256`, `runtime`, `threads`, `cpu_model`, `chunk_samples` (null for a non-causal system), `causal`, `lookahead_ms`, `buffering_delay_ms` and `algorithmic_latency_ms` (both null for a non-causal system), `default_threshold`, `chunk_sha256`, `manifest_sha256`, `n_files` and `peak_rss_mb`, plus the machine record: `machine`, `kernel` (the operating system kernel release), `python`, `flags`, `governor`, `boost`, `commit`, `pinning` and `load_average`.
+`cpu_model` and `threads` belong to the machine record too, with the same values.
+For a non-causal run, `chunk_sha256` takes one chunk per file.
 `buffering_delay_ms` and `chunk_sha256` are computed from the events and the manifest on disk once the last part is done, so a resumed run gives the same values as an uninterrupted one.
 
 ## Timing
 
 The speed campaign writes `benchmarks/timing/<system>/<chunk_samples>/<run_id>/timing.json` under `$OPENVAD_DATA_DIR`, one per system and chunk size, when the unit ends.
 Keys: `runs` (one `{core, seconds, wall_seconds, cpu_seconds, rtf, push_ns_p50, push_ns_p99, push_ns_max}` per timed run), `rtf_mean`, `rtf_std`, `push_ns_p50`, `push_ns_p99`, `push_ns_max`, `audio_seconds`, `warmup_core`, `outputs_identical`, `empty_detector_rtf_mean` (the driver's own overhead), `weights_bytes`, `algorithmic_latency_ms`, `co_running` (the unit the other timing process was running at the start, or null), `lane`, `load_average_at_start`, the detector's `meta()` and the machine record.
+`wall_seconds` is the wall time of the whole pass.
+`seconds` is the time of the timed `push` and `flush` calls, and RTF uses it.
 A run whose `cpu_seconds` exceeds 1.05 times its `wall_seconds` fails.
