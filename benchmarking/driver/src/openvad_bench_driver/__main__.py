@@ -85,7 +85,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.part_size,
         )
         return 0
-    # Looked up by name so that this file does not change when D3 (timing.py) and D4 (verify.py) land.
+    # Imported on demand: predict and fetch need neither the timing nor the verify module.
     module, function = {"time": ("timing", "cmd_time"), "verify": ("verify", "cmd_verify")}[args.command]
     return getattr(importlib.import_module(f".{module}", __package__), function)(args)
 
