@@ -39,22 +39,34 @@ The licence is Apache-2.0 plus the following conditions, quoted from the `LICENS
 The wheel's `NOTICES` names code derived from LPCNet: `lpcnet_enc.c` (BSD-2-Clause) and LPCNet (BSD-3-Clause).
 
 This benchmark runs the wheel on the owner's own machines to measure it and does not redistribute it.
+TEN VAD is benchmarked and its adapter is part of the harness. Whether TEN numbers are published is not decided
+yet; the owner decides it later.
 Re-read the `LICENSE` of the pinned release before any change here.
 
 ## What a pair means
 
-`TenVad(hop_size=256, threshold=0.5).process(hop)` takes exactly 256 `int16` samples (16 ms at 16 kHz; 160 is the only
-other hop it supports) and returns `(probability, flag)`; the flag is `probability > threshold` and is ignored. The
-adapter buffers the pushed chunks to hops and emits `(hop end, probability)`.
+`TenVad(hop_size=256, threshold=0.5).process(hop)` takes exactly one hop of `int16` samples, here 256 (16 ms at 16 kHz),
+and returns `(probability, flag)`; the flag is `probability > threshold` and is ignored. The adapter buffers the pushed
+chunks to hops and emits `(hop end, probability)`.
+The hop size is configurable: upstream's README names 160 and 256 samples as the optimised ones, and 256 is the wrapper
+default.
 
 - `end_sample` is the hop end: poisoning every sample after a hop end does not change that hop's probability (checked).
 - `lookahead_ms` is 0: upstream documents no look-ahead.
-- A tail shorter than one hop is dropped, as in upstream's examples.
+- A tail shorter than one hop is dropped, as in upstream's `examples/test.py` (release commit `131e151`).
 
 ## Default threshold
 
-0.5: the README says "the default threshold of 0.5 is used to generate binary speech indicators" and that it needs
+0.5: upstream's README says "the default threshold of 0.5 is used to generate binary speech indicators" and that it needs
 tuning for a use case; the wrapper default is `threshold=0.5`.
+
+## Parity with upstream
+
+Checked on 2026-12-08 with `ten-vad` 1.0.6.10. The reference is the loop of upstream's `examples/test.py` (release commit
+`131e151`): a fresh `TenVad(256, 0.5)` per file over `len // 256` hops of `int16`. The adapter ran through the driver's
+`stream_file` in chunks of 512, 320 and 97 samples, one detector reused over three `librivad-small` files (first, middle
+and last manifest row). All 9 comparisons were identical in pair count, `end_sample` and probability. The cached audio is
+float32 on the `int16` grid, so the adapter's conversion is lossless there.
 
 ## Setup and checks
 
@@ -76,8 +88,16 @@ uv run --project benchmarking/adapters/ten ruff format --check benchmarking/adap
 Peak resident memory: 81.1 MB at most (2026-12-08; streaming `predict` on 11 `librivad-small` files, chunks 512 and 320,
 72.9 to 81.1 MB). `peak_rss_mb` in `system.toml` is that plus 20 percent, rounded up to 10 MB.
 
+Speed figures for `ten` include the adapter's own work (float to `int16`, buffering, the return-code check): 5 to 10
+percent over a bare `process` loop per hop at chunk 512 (3 to 9 microseconds on 66 to 82). Indicative only: 2026-12-08,
+Ryzen 9 7900X, one pinned core, thread CPU time, best of 60, with the machine heavily loaded.
+
 ## Notes
 
+- 16 kHz only: `reset` refuses other rates, and upstream's README says other rates must be resampled to 16 kHz. The 8 kHz
+  conditions are deferred in the [harness spec](../../../docs/project/spec/benchmark-harness.md).
+- The upstream wrapper drops the return code of `ten_vad_process`. The adapter sets a ctypes `errcheck` on it, so a
+  failed native call raises `RuntimeError`.
 - Linux x86_64 needs `libc++.so.1` and `libc++abi.so.1`. `nix develop` provides them through the flake devShell.
   Without Nix, install them (Debian: `apt install libc++1`).
 - On NixOS outside the devShell, numpy also needs `libstdc++`, so `libc++` alone is not enough. With a shell that

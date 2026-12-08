@@ -15,10 +15,17 @@ from ten_vad import TenVad
 
 
 SAMPLE_RATE = 16_000
-HOP = 256  # 160 and 256 are the two hops the library supports at 16 kHz; 256 is its default
-THRESHOLD = 0.5  # only used by the library for its own binary flag, which this adapter ignores
+HOP = 256  # the wrapper default; upstream documents 160 and 256 as the optimised hop sizes at 16 kHz
+THRESHOLD = 0.5  # upstream's default: sets the library's binary flag (ignored here), reported as default_threshold
 VERSION = "1.0.6.10"
 SYSTEMS: dict[str, dict] = {"ten": {}}
+
+
+def _check_status(status: int, _func, _args) -> int:
+    """ctypes errcheck: the upstream wrapper drops the return code, so a failed call would pass unnoticed."""
+    if status != 0:
+        raise RuntimeError(f"ten_vad_process returned {status}")
+    return status
 
 
 class TenDetector:
@@ -36,6 +43,7 @@ class TenDetector:
         if sample_rate != SAMPLE_RATE:
             raise ValueError(f"TEN VAD needs 16 kHz audio here, got {sample_rate}")
         self._vad = TenVad(HOP, THRESHOLD)  # about 0.08 ms; the only way to clear the model state
+        self._vad.vad_library.ten_vad_process.errcheck = _check_status
         self._buffer = np.empty(0, np.int16)
         self._consumed = 0
 
@@ -61,7 +69,7 @@ class TenDetector:
             "runtime": f"ten-vad {VERSION} (libten_vad, C++)",
             "causal": True,
             "lookahead_ms": 0.0,
-            "default_threshold": 0.5,
+            "default_threshold": THRESHOLD,
             "native_window_samples": HOP,
         }
 
