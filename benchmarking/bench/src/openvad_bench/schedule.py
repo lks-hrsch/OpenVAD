@@ -1,0 +1,296 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Run ids, job planning and the pinned, memory-bounded scheduler of the prediction jobs."""
+
+import fcntl
+import hashlib
+import os
+import shutil
+import subprocess
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+import openvad_bench_driver
+from openvad_bench.paths import cache_dir, prepared_dir, runs_dir
+from openvad_bench.prepare import missing_cache
+from openvad_bench.systems import Row, weights_dir
+from openvad_bench_driver import single_thread_env, source_digest
+from openvad_bench_driver.digest import file_sha256
+
+
+SAMPLE_RATE = 16_000
+CHUNK_SAMPLES = {32: 512, 20: 320}  # chunk length in ms -> samples
+DRIVER_ROOT = Path(openvad_bench_driver.__file__).resolve().parents[2]
+
+
+def lock_sha256(adapter_dir: Path) -> str:
+    path = adapter_dir / "uv.lock"
+    if not path.is_file():
+        raise SystemExit(f"{adapter_dir.name}: no uv.lock; run: uv lock --project {adapter_dir}")
+    return file_sha256(path)
+
+
+def manifest_digest(dataset: str) -> str:
+    path = prepared_dir(dataset) / "manifest.parquet"
+    if not path.is_file():
+        raise SystemExit(f"{dataset}: no manifest; run: just bench-prepare {dataset}")
+    return file_sha256(path)
+
+
+def run_id(
+    manifest_sha256: str,
+    chunk_samples: int | None,
+    sample_rate: int,
+    row: Row,
+    lock_sha256: str,
+    adapter_digest: str,
+    driver_digest: str,
+) -> str:
+    """Hash of everything that can change a prediction; a non-causal row sees whole files, so no chunk."""
+    chunk = "" if chunk_samples is None or not row.causal else str(chunk_samples)
+    parts = [
+        manifest_sha256,
+        chunk,
+        str(sample_rate),
+        row.name,
+        row.version,
+        row.weights_sha256,
+        lock_sha256,
+        adapter_digest,
+        driver_digest,
+    ]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def current_run_id(row: Row, dataset: str, chunk_samples: int | None) -> str:
+    return run_id(
+        manifest_digest(dataset),
+        chunk_samples,
+        SAMPLE_RATE,
+        row,
+        lock_sha256(row.adapter_dir),
+        source_digest(row.adapter_dir),
+        source_digest(DRIVER_ROOT),
+    )
+
+
+@dataclass(frozen=True)
+class Job:
+    row: Row
+    dataset: str
+    chunk_samples: int | None
+    run_id: str
+    manifest: Path
+    out_dir: Path
+    weights_dir: Path
+
+    @property
+    def label(self) -> str:
+        return f"{self.row.name}:{self.dataset}:{'file' if self.chunk_samples is None else self.chunk_samples}"
+
+    @property
+    def finished(self) -> bool:
+        return (self.out_dir / "meta.json").is_file()
+
+
+def plan_jobs(rows: list[Row], datasets: list[str], chunks: list[int]) -> list[Job]:
+    jobs = []
+    for row in rows:
+        for dataset in datasets:
+            for chunk in chunks if row.causal else [None]:
+                run = current_run_id(row, dataset, chunk)
+                manifest = prepared_dir(dataset) / "manifest.parquet"
+                jobs.append(Job(row, dataset, chunk, run, manifest, runs_dir() / row.name / run, weights_dir(row)))
+    return jobs
+
+
+def pending_jobs(jobs: list[Job], force: bool) -> list[Job]:
+    return [job for job in jobs if force or not job.finished]
+
+
+def discard_runs(jobs: list[Job]) -> None:
+    for job in jobs:
+        shutil.rmtree(job.out_dir, ignore_errors=True)
+
+
+def split_missing_weights(rows: list[Row]) -> tuple[list[Row], list[str]]:
+    """The rows that can run, and one message for each row whose weights are not fetched."""
+    runnable, messages = [], []
+    for row in rows:
+        directory = weights_dir(row)
+        if row.needs_weights and not (directory.is_dir() and any(directory.iterdir())):
+            messages.append(f"skipping {row.name}: no weights in {directory}; run: just bench-fetch {row.name}")
+        else:
+            runnable.append(row)
+    return runnable, messages
+
+
+def check_cache(datasets: list[str]) -> None:
+    for dataset in datasets:
+        if missing := missing_cache(dataset):
+            raise SystemExit(
+                f"{dataset}: {len(missing)} cached audio files are missing or changed "
+                f"(the cache {cache_dir()} is temporary); run: just bench-prepare {dataset}"
+            )
+
+
+def read_mem_available_mb(meminfo: Path = Path("/proc/meminfo")) -> int:
+    for line in meminfo.read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) // 1024
+    raise ValueError(f"{meminfo}: no MemAvailable line")
+
+
+def child_env(base: Mapping[str, str] | None = None, *, one_thread: bool = True) -> dict[str, str]:
+    env = dict(base if base is not None else os.environ)
+    # either one would point `uv --project` away from the adapter's own environment
+    env.pop("VIRTUAL_ENV", None)
+    env.pop("UV_PROJECT_ENVIRONMENT", None)
+    if one_thread:
+        env.update(single_thread_env())
+    return env
+
+
+def driver_command(row: Row, verb: str, *args: str) -> list[str]:
+    return [
+        *("uv", "run", "--project", str(row.adapter_dir), "--locked"),
+        *("python", "-m", "openvad_bench_driver", verb, "--adapter", row.module),
+        *args,
+    ]
+
+
+def predict_command(job: Job) -> list[str]:
+    return driver_command(
+        job.row,
+        "predict",
+        *("--system", job.row.name),
+        *("--manifest", str(job.manifest)),
+        *("--cache", str(cache_dir())),
+        *("--out", str(job.out_dir)),
+        *("--chunk-samples", "none" if job.chunk_samples is None else str(job.chunk_samples)),
+        *("--weights-dir", str(job.weights_dir)),
+    )
+
+
+class Proc(Protocol):
+    def poll(self) -> int | None: ...
+
+    def terminate(self) -> None: ...
+
+    def wait(self, timeout: float | None = None) -> int: ...
+
+
+def spawn(command: Sequence[str], cpu: int, log: Path, env: Mapping[str, str]) -> Proc:
+    """Start a child that is pinned to `cpu` before it runs, appending its output to `log`."""
+    with log.open("ab") as handle:
+        return subprocess.Popen(
+            command,
+            env=dict(env),
+            stdout=handle,
+            stderr=subprocess.STDOUT,
+            preexec_fn=lambda: os.sched_setaffinity(0, {cpu}),
+        )
+
+
+def launch_job(job: Job, cpu: int) -> Proc:
+    job.out_dir.mkdir(parents=True, exist_ok=True)
+    return spawn(predict_command(job), cpu, job.out_dir / "predict.log", child_env())
+
+
+def sync_environments(adapter_dirs: Iterable[Path]) -> None:
+    """`uv sync` every adapter, one after the other, so that first-time syncs of parallel jobs never race."""
+    for directory in sorted(set(adapter_dirs)):
+        code = subprocess.run(
+            ["uv", "sync", "--project", str(directory), "--locked", "--quiet"],
+            env=child_env(one_thread=False),
+            check=False,
+        ).returncode
+        if code:
+            raise SystemExit(
+                f"{directory.name}: uv sync failed (exit {code}); "
+                f"is uv.lock current? run: uv lock --project {directory}"
+            )
+
+
+@dataclass(frozen=True)
+class JobResult:
+    job: Job
+    returncode: int
+
+
+def run_jobs(
+    jobs: list[Job],
+    cpus: list[int],
+    mem_available_mb: int,
+    margin_mb: int = 2048,
+    *,
+    launch: Callable[[Job, int], Proc] = launch_job,
+    sleep: Callable[[float], None] = time.sleep,
+    poll_seconds: float = 0.5,
+) -> list[JobResult]:
+    """Run the jobs first in, first out, one cpu each, while their peak memory fits."""
+    budget = mem_available_mb - margin_mb
+    for job in jobs:  # strict FIFO would wait forever for a job that never fits
+        if job.row.peak_rss_mb > budget:
+            raise SystemExit(
+                f"{job.label} needs {job.row.peak_rss_mb} MB but only {budget} MB are free "
+                f"after the {margin_mb} MB margin"
+            )
+    if not cpus:
+        raise ValueError("no cpus to run on")
+    pending = deque(jobs)
+    free = sorted(cpus)
+    running: list[tuple[Job, int, Proc]] = []
+    results: list[JobResult] = []
+    try:
+        while pending or running:
+            for entry in list(running):  # reap first, so a finished job frees its cpu and memory this round
+                job, cpu, proc = entry
+                code = proc.poll()
+                if code is None:
+                    continue
+                running.remove(entry)
+                free = sorted([*free, cpu])
+                results.append(JobResult(job, code))
+            used = sum(job.row.peak_rss_mb for job, _, _ in running)
+            while pending and free and used + pending[0].row.peak_rss_mb <= budget:
+                job = pending.popleft()
+                cpu = free.pop(0)
+                running.append((job, cpu, launch(job, cpu)))
+                used += job.row.peak_rss_mb
+            if pending or running:
+                sleep(poll_seconds)
+    except BaseException:  # Ctrl-C or an error: no orphans (SIGTERM, then reap)
+        for _, _, proc in running:
+            proc.terminate()
+        for _, _, proc in running:
+            proc.wait()
+        raise
+    return results
+
+
+@contextmanager
+def bench_lock(what: str, path: Path | None = None) -> Iterator[None]:
+    """Hold an exclusive lock, so that two bench commands never share the machine."""
+    path = path or runs_dir() / ".bench.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            holder = path.read_text().strip() or "another bench command"
+            raise SystemExit(f"{holder} is running (lock {path}); wait for it or stop it") from None
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{what} (pid {os.getpid()})".encode())
+        yield
+    finally:
+        os.close(fd)  # closing drops the flock; a killed process drops it too, so nothing is ever stale
