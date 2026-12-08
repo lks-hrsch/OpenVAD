@@ -7,6 +7,7 @@
 
 import argparse
 import bisect
+import sys
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -62,7 +63,9 @@ def verify_detector(
 ) -> Report:
     """Run both checks on every file at every chunk size and return what failed."""
     checks, failures = 0, []
-    for file_index, audio in enumerate(files):
+    for file_index, samples in enumerate(files):
+        audio = samples.view()
+        audio.flags.writeable = False  # read-only chunks as in predict, without flipping the caller's flag
         rng = np.random.default_rng([seed, file_index])
         runs = {c: stream_file(detector, audio, sample_rate, c, causal=True) for c in chunk_sizes}
         first = chunk_sizes[0]
@@ -105,7 +108,10 @@ def verify_detector(
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    """Verify the first `--files` manifest rows; exit 1 on any failure or when nothing could be checked."""
+    """Verify the first `--files` manifest rows; exit 1 on any failure or when no poison check ran."""
+    if args.files < 1:
+        print(f"error: --files must be at least 1, got {args.files}", file=sys.stderr)
+        return 1
     detector = load_detector(args.adapter, args.system, args.weights_dir)
     if not detector.meta()["causal"]:
         print(f"{args.system} is non-causal: nothing to verify")
@@ -115,4 +121,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     for failure in report.failures:
         print(f"FAIL file {failure.file_index} chunk {failure.chunk_samples} {failure.check}: {failure.detail}")
     print(f"{args.system}: {report.checks} checks, {len(report.failures)} failures")
-    return 1 if report.failures or report.checks == 0 else 0
+    if report.checks <= len(files) * (len(CHUNK_SIZES) - 1):  # only the chunk-invariance checks ran
+        print(f"FAIL no poison check ran: no pair of {args.system} ends before the end of its file")
+        return 1
+    return 1 if report.failures else 0

@@ -6,7 +6,14 @@
 import numpy as np
 import pytest
 
-from driver_support import WindowDetector, cli_argv, default_meta, install_adapter, make_dataset
+from driver_support import (
+    ScriptedDetector,
+    WindowDetector,
+    cli_argv,
+    default_meta,
+    install_adapter,
+    make_dataset,
+)
 from openvad_bench_driver import __main__ as cli
 from openvad_bench_driver import verify
 from openvad_bench_driver.protocol import PairError
@@ -126,6 +133,22 @@ def test_a_pair_error_from_the_detector_propagates():
         verify_detector(Peeking(512), noise_files(1), SR)
 
 
+def test_a_writeable_input_reaches_the_detector_read_only_and_is_not_changed():
+    seen: set[bool] = set()
+
+    class Recording(WindowDetector):
+        def push(self, chunk):
+            seen.add(chunk.flags.writeable)
+            return super().push(chunk)
+
+    audio = noise_files(1)[0]
+    original = audio.copy()
+    verify_detector(Recording(512), [audio], SR)
+    assert seen == {False}
+    assert audio.flags.writeable  # the caller's flag is not flipped
+    np.testing.assert_array_equal(audio, original)
+
+
 SPECS = [("a", 4000, 25, 0.4), ("b", 3200, 20, 0.2), ("c", 2400, 15, 0.1)]
 
 
@@ -164,10 +187,30 @@ def test_verify_command_skips_a_non_causal_adapter(one_thread, monkeypatch, tmp_
     assert "non-causal: nothing to verify" in capsys.readouterr().out
 
 
-def test_verify_command_fails_when_nothing_was_checked(one_thread, monkeypatch, tmp_path):
+def test_verify_command_prints_the_chunk_invariance_failure(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", WindowDetector(512, stamp="pushed"))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    assert "FAIL file 0 chunk 320 chunk-invariance: pair 0 differs" in capsys.readouterr().out
+
+
+def test_verify_command_fails_when_no_poison_check_ran(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ScriptedDetector([]))  # never emits a pair
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    out = capsys.readouterr().out
+    assert "fake: 2 checks, 0 failures" in out
+    assert "FAIL no poison check ran" in out
+
+
+@pytest.mark.parametrize("files", [0, -1])
+def test_verify_command_rejects_files_below_1(one_thread, monkeypatch, tmp_path, capsys, files):
     data = make_dataset(tmp_path, SPECS)
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512))
-    assert cli.main(verify_argv(data, tmp_path, files=0)) == 1
+    assert cli.main(verify_argv(data, tmp_path, files=files)) == 1
+    captured = capsys.readouterr()
+    assert f"--files must be at least 1, got {files}" in captured.err
+    assert captured.out == ""
 
 
 def test_verify_command_takes_the_first_files_by_file_id(one_thread, monkeypatch, tmp_path):
