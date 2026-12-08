@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import re
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,39 @@ def test_the_bounds_of_the_numbers_are_allowed(tmp_path):
     assert [(row.lookahead_ms, row.default_threshold) for row in load_rows(tmp_path)] == [(15.5, 0.0), (0.0, 1.0)]
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        *[(key, value) for key in ("needs_weights", "causal", "binary") for value in ('"false"', "0")],
+        *[("peak_rss_mb", value) for value in ('"400"', "400.0", "0", "-1", "true")],
+        *[(key, value) for key in ("name", "version", "module", "weights_sha256") for value in ('""', "1")],
+        *[("variant", value) for value in ('"mode"', "[1]")],
+    ],
+)
+def test_a_value_of_the_wrong_type_names_the_file_and_field(tmp_path, key, value):
+    path = write_adapter(tmp_path, "silero") / "system.toml"
+    text, found = re.subn(rf"(?m)^{key} = .*$", f"{key} = {value}", path.read_text())
+    assert found == 1
+    path.write_text(text)
+    with pytest.raises(ValueError, match=rf"silero/system\.toml.*{key}"):
+        load_rows(tmp_path)
+
+
+def test_a_toml_error_names_the_file(tmp_path):
+    path = write_adapter(tmp_path, "silero") / "system.toml"
+    path.write_text("version = \n")
+    with pytest.raises(ValueError, match=r"silero/system\.toml"):
+        load_rows(tmp_path)
+
+
+@pytest.mark.parametrize("tail", ['[row]\nname = "silero"\n', "row = 1\n", "row = [1]\n"])
+def test_row_must_be_a_list_of_tables(tmp_path, tail):
+    path = write_adapter(tmp_path, "silero") / "system.toml"
+    path.write_text(path.read_text().split("[[row]]")[0] + tail)
+    with pytest.raises(ValueError, match=r"silero/system\.toml.*row"):
+        load_rows(tmp_path)
+
+
 def test_a_row_may_only_carry_name_and_variant(tmp_path):
     adapter = write_adapter(tmp_path, "silero")
     path = adapter / "system.toml"
@@ -108,7 +142,7 @@ def test_a_row_without_a_name_is_an_error(tmp_path):
 def test_duplicate_row_names_are_an_error(tmp_path):
     write_adapter(tmp_path, "a", rows=[("silero", "{}")])
     write_adapter(tmp_path, "b", rows=[("silero", "{}")])
-    with pytest.raises(ValueError, match="silero"):
+    with pytest.raises(ValueError, match=r"row 'silero' is defined in both a/system\.toml and b/system\.toml"):
         load_rows(tmp_path)
 
 

@@ -16,22 +16,33 @@ from openvad_bench.paths import data_dir
 
 ADAPTERS_ROOT = Path(__file__).resolve().parents[3] / "adapters"
 
-_REQUIRED = (
-    "version",
-    "weights_sha256",
-    "needs_weights",
-    "causal",
-    "binary",
-    "lookahead_ms",
-    "default_threshold",
-    "peak_rss_mb",
-    "module",
-)
-# key, largest allowed value, wording; lookahead_ms follows the driver's rule, the threshold is a probability
-_NUMBERS = (
-    ("lookahead_ms", sys.float_info.max, "a finite number >= 0"),
-    ("default_threshold", 1.0, "a number in [0, 1]"),
-)
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _flag(value: object) -> bool:
+    return isinstance(value, bool)
+
+
+def _within(value: object, high: float) -> bool:
+    # bool is an int, so it is refused by hand; NaN fails the comparison
+    return not isinstance(value, bool) and isinstance(value, int | float) and 0 <= value <= high
+
+
+# the required top-level keys, each with its check and what the value must be
+_FIELDS = {
+    "version": (_text, "a non-empty string"),
+    "weights_sha256": (_text, "a non-empty string"),
+    "needs_weights": (_flag, "true or false"),
+    "causal": (_flag, "true or false"),
+    "binary": (_flag, "true or false"),
+    # the driver's rule for lookahead_ms
+    "lookahead_ms": (lambda value: _within(value, sys.float_info.max), "a finite number >= 0"),
+    "default_threshold": (lambda value: _within(value, 1.0), "a number in [0, 1]"),
+    "peak_rss_mb": (lambda value: type(value) is int and value > 0, "an integer > 0"),
+    "module": (_text, "a non-empty string"),
+}
 
 
 @dataclass(frozen=True)
@@ -55,25 +66,31 @@ def load_rows(adapters_root: Path) -> list[Row]:
     for path in sorted(adapters_root.glob("*/system.toml")):
         adapter_dir = path.parent
         where = f"{adapter_dir.name}/system.toml"
-        with path.open("rb") as file:
-            system = tomllib.load(file)
-        if not system.get("row"):
+        try:
+            with path.open("rb") as file:
+                system = tomllib.load(file)
+        except ValueError as error:  # TOMLDecodeError and UnicodeDecodeError name no file
+            raise ValueError(f"{where}: {error}") from error
+        tables = system.get("row")
+        if not tables:
             raise ValueError(f"{where}: no [[row]] table")
-        for table in system["row"]:
+        if not isinstance(tables, list) or not all(isinstance(table, dict) for table in tables):
+            raise ValueError(f"{where}: row must be a list of [[row]] tables, got {tables!r}")
+        for table in tables:
             name = table.get("name")
-            if name is None:
-                raise ValueError(f"{where}: a [[row]] table is missing key 'name'")
+            if not _text(name):
+                raise ValueError(f"{where}: a [[row]] table needs a non-empty string 'name', got {name!r}")
             for key in table:
                 if key not in ("name", "variant"):
                     raise ValueError(f"{where}: row '{name}' may not set '{key}'")
-            for key in _REQUIRED:
+            variant = table.get("variant", {})
+            if not isinstance(variant, dict):
+                raise ValueError(f"{where}: row '{name}': variant must be a table, got {variant!r}")
+            for key, (valid, wanted) in _FIELDS.items():
                 if key not in system:
                     raise ValueError(f"{where}: missing key '{key}' (row '{name}')")
-            for key, high, wanted in _NUMBERS:
-                value = system[key]
-                # NaN fails the comparison; bool is an int, so it is refused by hand
-                if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= high:
-                    raise ValueError(f"{where}: row '{name}': {key} must be {wanted}, got {value!r}")
+                if not valid(system[key]):
+                    raise ValueError(f"{where}: row '{name}': {key} must be {wanted}, got {system[key]!r}")
             if name in rows:
                 first = rows[name].adapter_dir.name
                 raise ValueError(f"row '{name}' is defined in both {first}/system.toml and {where}")
@@ -81,13 +98,13 @@ def load_rows(adapters_root: Path) -> list[Row]:
                 name=name,
                 adapter_dir=adapter_dir,
                 module=system["module"],
-                variant=table.get("variant", {}),
+                variant=variant,
                 causal=system["causal"],
                 binary=system["binary"],
                 needs_weights=system["needs_weights"],
                 lookahead_ms=float(system["lookahead_ms"]),
                 default_threshold=float(system["default_threshold"]),
-                peak_rss_mb=int(system["peak_rss_mb"]),
+                peak_rss_mb=system["peak_rss_mb"],
                 version=system["version"],
                 weights_sha256=system["weights_sha256"],
             )
