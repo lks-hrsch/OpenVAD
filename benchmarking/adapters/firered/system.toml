@@ -1,5 +1,5 @@
 upstream = "https://github.com/FireRedTeam/FireRedVAD"
-pin = "fireredvad==0.0.2, weights revision 7990aaccc6b7aec1e527743bd30201f2c4a03b8c"
+pin = "fireredvad==0.0.2 without its kaldiio dependency (NTT evaluation-only licence; replaced by _kaldiio_shim.py), weights revision 7990aaccc6b7aec1e527743bd30201f2c4a03b8c"
 version = "0.0.2"
 code_licence = "Apache-2.0"
 weights_licence = "Apache-2.0"
