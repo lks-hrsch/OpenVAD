@@ -196,6 +196,14 @@ def test_only_a_detection_that_returns_before_the_offset_undoes_an_early_drop():
     assert delays("." * 33 + "#" * 12 + "." * 10 + "#" * 5 + "." * 70, LONG)["premature_offsets"] == 1
 
 
+@pytest.mark.parametrize("blip", [pytest.param("##", id="2-frame blip"), pytest.param("..", id="no blip")])
+def test_a_blip_inside_a_drop_does_not_start_a_new_drop(blip):
+    # Silent from frame 45, a real return on frames 90 to 109. With a blip on frames 80 and 81 the silence from frame 82
+    # is still the drop of frame 45, so either way the offset is the drop on frame 110.
+    r = delays("." * 33 + "#" * 12 + "." * 35 + blip + "." * 8 + "#" * 20 + "." * 20, LONG)
+    assert (r["offset_ms"], r["premature_offsets"]) == ([100.0], 0)
+
+
 def test_a_premature_offset_stands_when_the_detector_only_returns_after_the_segment():
     # Segment 30..69 (offset 70). The drop on frame 45 is 250 ms early and the next detection starts on frame 75, after
     # the offset, so the later drop on frame 90 (+200 ms) is not measured.

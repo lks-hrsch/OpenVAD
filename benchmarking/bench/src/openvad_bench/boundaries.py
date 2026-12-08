@@ -33,14 +33,15 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
 
     A reference segment is a maximal run of label 1, so a masked frame ends it. A detection is a maximal run of at
     least SUSTAIN_FRAMES called frames and a drop the same for uncalled frames; a run is placed at its first frame.
+    A drop lasts until the next detection: a shorter call neither ends it nor starts a new one.
     Onset: the first detection that ends after s and starts before e settles it. If it starts in the window
     [max(s - ONSET_EARLY_FRAMES, end of the previous segment), e) it gives the delay; if it starts before the window
     it is a merged onset; with no such detection the onset is missed (a detection that ends before s is a false alarm).
     Offset (only when the segment was detected): the first drop starting in [max(e - OFFSET_EARLY_FRAMES, s, end of
     the detection), next onset or file end) gives the delay, and without one the offset is missed. The offset is
     premature instead when the last drop starting earlier (after the detection) is not followed by a detection that
-    starts before e, so a call shorter than SUSTAIN_FRAMES does not undo an early drop. A boundary is scored only when
-    the frame outside the segment is label 0 and at least SUSTAIN_FRAMES frames remain after it.
+    starts before e. A boundary is scored only when the frame outside the segment is label 0 and at least
+    SUSTAIN_FRAMES frames remain after it.
     """
     _scored(scores, labels)  # checks only: the runs below need every frame, masked ones included
     n = labels.size
@@ -52,6 +53,8 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
     down_ok = (down_end - down_start) >= SUSTAIN_FRAMES
     up_start, up_end = up_start[up_ok], up_end[up_ok]
     down_start = down_start[down_ok]
+    # only the first drop after each detection: a call too short to be one neither ends a drop nor starts another
+    down_start = down_start[np.diff(np.searchsorted(up_start, down_start), prepend=-1) > 0]
     out: dict = {
         "onset_ms": [],
         "offset_ms": [],
