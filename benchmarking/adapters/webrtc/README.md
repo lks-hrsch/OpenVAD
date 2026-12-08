@@ -1,0 +1,52 @@
+# webrtc
+
+WebRTC VAD through `py-webrtcvad`; four rows, `webrtc-m0` to `webrtc-m3`, one per aggressiveness mode (3 is the most aggressive).
+The output is 0 or 1, so the harness reports no AUC, AP, EER or minDCF for these rows.
+
+## Upstream
+
+| | |
+|---|---|
+| Project | https://github.com/wiseman/py-webrtcvad |
+| Pin | `webrtcvad==2.0.10` (sdist only on PyPI, SHA-256 `f1bed2fb25b63fb7b1a55d64090c993c9c9167b28485ae0bcdd81cf6ede96aea`); needs a C compiler |
+| Code licence | MIT (py-webrtcvad); the vendored WebRTC C sources are BSD-3-Clause |
+| Weights | none: the decision logic is compiled into the wheel |
+| Weights licence | none |
+
+`webrtcvad` imports `pkg_resources` at import time; setuptools 82 removed it, so the adapter pins `setuptools==80.10.2`.
+
+## What a pair means
+
+The native frame is 30 ms (480 samples at 16 kHz), the longest the C code accepts. The adapter buffers the pushed chunks
+and emits `(frame end, 1.0 or 0.0)` per 480 samples. The decision uses the current frame and the C core's own filter
+state, no later audio, so `end_sample` is the frame end and `lookahead_ms` is 0 (`is_speech` takes exactly one frame).
+A tail shorter than 480 samples is dropped; the causal hold carries the last decision over it.
+
+## Default threshold
+
+None: the output is 0 or 1. 0.5 is used, which thresholds it without loss.
+
+## Setup and checks
+
+Run everything from the repository root. The driver refuses to start unless the single-thread variables are set.
+
+```sh
+export OPENVAD_DATA_DIR=<the data directory, absolute>
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=""
+uv sync --project benchmarking/adapters/webrtc --locked
+uv run --project benchmarking/adapters/webrtc pytest benchmarking/adapters/webrtc
+uv run --project benchmarking/adapters/webrtc ruff check benchmarking/adapters/webrtc
+uv run --project benchmarking/adapters/webrtc ruff format --check benchmarking/adapters/webrtc
+```
+
+`just bench-verify webrtc-m0` (and `m1` to `m3`) runs the driver's end-sample test with chunk sizes 512, 320 and 97.
+
+## Measured
+
+Peak resident memory: 82.7 MB at most (2026-12-08; streaming `predict` on 11 `librivad-small` files, `webrtc-m0` and
+`webrtc-m3` at chunks 512 and 320, 73.2 to 82.7 MB). `peak_rss_mb` in `system.toml` is that plus 20 percent, rounded up.
+
+## Notes
+
+On macOS the sdist needs the Xcode command-line tools; on a machine without a compiler the maintained binary fork
+`webrtcvad-wheels` carries the same C code, but it is a different pin and needs the owner's approval first.
