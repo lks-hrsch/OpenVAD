@@ -139,6 +139,9 @@ def _write_part(
             events = stream_file(detector, audio, SAMPLE_RATE, chunk_samples, causal)
         except PairError as error:
             raise PairError(f"{row['file_id']}: {error}") from error
+        except Exception as error:
+            error.add_note(f"while predicting {row['file_id']}")
+            raise
         n_frames = row["n_frames"]
         file_ids += [row["file_id"]] * n_frames
         frames.append(np.arange(n_frames, dtype=np.int32))
@@ -162,25 +165,28 @@ def _write_part(
     _atomic_write(prediction_path, predictions)
 
 
-def _summarise_events(out_dir: Path, n_parts: int, n_files: int, causal: bool) -> tuple[int | None, float]:
+def _summarise_events(out_dir: Path, n_parts: int, n_files: int, causal: bool, system: str) -> tuple[int | None, float]:
     """Return (largest emit_sample - end_sample, highest recorded peak RSS in MB) from the parts on disk.
 
-    The delay is None for a non-causal run and when no part holds a pair.
+    The delay is None for a non-causal run. A run with no pair in any part is refused.
     """
-    delay, peak, seen = None, 0.0, 0
+    delay, peak, seen, pairs = None, 0.0, 0, 0
     for k in range(n_parts):
         path = _part_paths(out_dir, k)[1]
         meta = pq.read_schema(path).metadata
         seen += int(meta[b"n_files"])
         peak = max(peak, float(meta[b"peak_rss_mb"]))
-        if causal:
+        rows = pq.read_metadata(path).num_rows
+        pairs += rows
+        if causal and rows:
             table = pq.read_table(path, columns=["emit_sample", "end_sample"])
-            if table.num_rows:
-                delay = max(delay or 0, int(np.max(table["emit_sample"].to_numpy() - table["end_sample"].to_numpy())))
+            delay = max(delay or 0, int(np.max(table["emit_sample"].to_numpy() - table["end_sample"].to_numpy())))
     if seen != n_files:
         raise RuntimeError(
             f"the parts in {out_dir} cover {seen} files, the manifest has {n_files}; delete the run directory"
         )
+    if not pairs:  # all-zero predictions (and a delay of 0.0) would look like a result
+        raise RuntimeError(f"{system} emitted no pair in the whole run; delete the run directory {out_dir}")
     return delay, peak
 
 
@@ -231,14 +237,8 @@ def predict(
             part_size,
         )
 
-    delay, peak = _summarise_events(out_dir, n_parts, len(rows), causal)
-    buffering_ms = None
-    if causal:
-        if delay is None:  # all-zero predictions and a delay of 0.0 would look like a result
-            raise RuntimeError(
-                f"{system} is causal but emitted no pair in the whole run; delete the run directory {out_dir}"
-            )
-        buffering_ms = delay * 1000 / SAMPLE_RATE
+    delay, peak = _summarise_events(out_dir, n_parts, len(rows), causal, system)
+    buffering_ms = None if delay is None else delay * 1000 / SAMPLE_RATE
     meta = {
         **detector_meta,
         "system": system,  # the row name the front passed, not the adapter's own name
