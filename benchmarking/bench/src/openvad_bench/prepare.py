@@ -1,0 +1,362 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Dataset preparation: the manifest and labels on the share, and the local audio cache."""
+
+import hashlib
+import logging
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import soundfile as sf
+
+from openvad_bench.paths import cache_dir, data_dir, prepared_dir
+from openvad_bench_driver import samples_sha256
+from openvad_train.dataset.audio import SHORTFALL_LIMIT, load_audio
+from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME, frame_count
+from openvad_train.dataset.schema import Clip
+from openvad_train.raw import raw_dir
+from openvad_train.sources.librivad import adapter_small
+
+
+log = logging.getLogger(__name__)
+
+
+DATASETS = ("librivad-medium", "openvad-medium", "librivad-small")
+ACCURACY_DATASETS = DATASETS[:2]
+LIBRIVAD_SOURCES = ("librivad", "librivad-small")
+ITEM_ROWS = 256
+PROCESSED = "datasets/processed/openvad-v1"
+POINTER = ("audio_format", "audio_filepath", "offset", "duration", "row_in_file", "byte_offset", "byte_length")
+PUBLISHED = ("sample_id", "source", "speaker", "condition", "snr_db", *POINTER, "labels", "segments")
+ROWS_SCHEMA = {
+    "file_id": pl.String,
+    "source": pl.String,
+    "speaker": pl.String,
+    "condition": pl.String,
+    "snr_db": pl.Float64,
+    "audio_format": pl.String,
+    "audio_filepath": pl.String,
+    "offset": pl.Float64,
+    "duration": pl.Float64,
+    "row_in_file": pl.Int64,
+    "byte_offset": pl.Int64,
+    "byte_length": pl.Int64,
+    "labels": pl.List(pl.UInt8),
+    "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
+}
+MANIFEST_SCHEMA = {
+    "file_id": pl.String,
+    "path": pl.String,
+    "n_samples": pl.Int64,
+    "n_frames": pl.Int32,
+    "sha256": pl.String,
+    "unit": pl.String,
+    "source": pl.String,
+    "condition": pl.String,
+    "noise": pl.String,
+    "snr_db": pl.Int32,
+    "concat": pl.Boolean,
+}
+
+
+def cache_relpath(dataset: str, file_id: str) -> str:
+    return f"{dataset}/{hashlib.sha256(file_id.encode()).hexdigest()[:16]}.wav"
+
+
+def librivad_strata(sample_id: str) -> dict:
+    error = f"not a LibriVAD sample id: {sample_id!r}"
+    parts = sample_id.split("/")
+    if parts[0] == "librivad":
+        parts = parts[1:]
+    if len(parts) != 5 or parts[0] not in ("LibriSpeech", "LibriSpeechConcat") or not parts[2].endswith("_noise"):
+        raise ValueError(error)
+    try:
+        snr_db = int(parts[3])
+    except ValueError:
+        raise ValueError(error) from None
+    return {"noise": parts[2].removesuffix("_noise"), "snr_db": snr_db, "concat": parts[0] == "LibriSpeechConcat"}
+
+
+def unit_of(row: dict) -> str:
+    """The bootstrap unit of a row, as `<source>:<id>`."""
+    file_id, source, speaker = row["file_id"], row["source"], row["speaker"]
+    if source in LIBRIVAD_SOURCES:
+        unit = file_id.rsplit("/", 1)[-1]
+    elif source == "callhome":
+        unit = file_id.rsplit("@", 1)[0]
+    elif speaker:
+        unit = speaker
+    elif source == "fleurs":
+        unit = file_id
+    else:
+        raise ValueError(f"{file_id}: no bootstrap unit for source {source!r} without a speaker")
+    return f"{source}:{unit}"
+
+
+def competing_frames(segments: list[dict] | None, n_frames: int) -> np.ndarray:
+    edges = np.arange(n_frames + 1, dtype=np.int64) * SAMPLES_PER_FRAME
+    covered = np.zeros(n_frames, dtype=np.int64)
+    previous_end = 0
+    for segment in sorted(segments or [], key=lambda s: s["start_n"]):
+        start, end = segment["start_n"], segment["end_n"]
+        if not 0 <= start < end or start < previous_end:
+            raise ValueError(f"segment {start} to {end} is empty, negative or overlaps another")
+        previous_end = end
+        covered += np.clip(np.minimum(edges[1:], end) - np.maximum(edges[:-1], start), 0, None)
+    return covered * 2 > SAMPLES_PER_FRAME
+
+
+def work_items(rows: list[dict], max_rows: int = ITEM_ROWS) -> list[list[dict]]:
+    def key(row: dict) -> tuple:
+        return (
+            row["audio_filepath"],
+            row["row_in_file"] or 0,
+            row["byte_offset"] or 0,
+            row["offset"] or 0.0,
+            row["file_id"],
+        )
+
+    items: list[list[dict]] = []
+    for row in sorted(rows, key=key):
+        if not items or items[-1][-1]["audio_filepath"] != row["audio_filepath"] or len(items[-1]) == max_rows:
+            items.append([])
+        items[-1].append(row)
+    return items
+
+
+def small_clips(raw: Path) -> list[Clip]:
+    return [c for c in adapter_small.clips(raw) if c.split == "test"]
+
+
+def _small_record(file_id: str, source: str, speaker: str | None, audio_filepath: str, duration: float) -> dict:
+    # the columns left out (SNR, shard pointers, labels, segments) are null
+    return {
+        "file_id": file_id,
+        "source": source,
+        "speaker": speaker,
+        "condition": "as_is",
+        "audio_format": "file",
+        "audio_filepath": audio_filepath,
+        "offset": 0.0,
+        "duration": duration,
+    }
+
+
+def published_rows(dataset: str, known: pl.DataFrame | None = None) -> pl.DataFrame:
+    """The rows of `dataset`, sorted by `file_id`. `known` is its manifest, from which `librivad-small` rebuilds its
+    rows without listing the share again.
+    """
+    if dataset == "librivad-small":
+        if known is None:
+            records = [
+                _small_record(c.clip_id, c.source, c.speaker, c.path, c.duration_s)
+                for c in small_clips(raw_dir(dataset))
+            ]
+        else:
+            # the speaker is not in the manifest; only a first run, which has the clips, needs it
+            records = [
+                _small_record(
+                    r["file_id"],
+                    r["source"],
+                    None,
+                    f"datasets/raw/librivad-small/generated/{r['file_id']}.wav",
+                    r["n_samples"] / SAMPLE_RATE,
+                )
+                for r in known.iter_rows(named=True)
+            ]
+        return pl.DataFrame(records, schema=ROWS_SCHEMA).sort("file_id")
+    processed = data_dir() / PROCESSED
+    if dataset == "librivad-medium":
+        scans = [pl.scan_parquet(processed / "librivad-test.parquet")]
+    else:
+        paths = sorted(processed.glob("*-test.parquet"))
+        if not paths:
+            raise FileNotFoundError(f"no *-test.parquet under {processed}")
+        scans = [pl.scan_parquet(p).filter(pl.col("in_medium")) for p in paths]
+    # projected before the concat: other columns and other fields of `segments` need not match across sources
+    projected = [s.select(PUBLISHED).rename({"sample_id": "file_id"}).cast(pl.Schema(ROWS_SCHEMA)) for s in scans]
+    return pl.concat(projected).sort("file_id").collect()
+
+
+def _read_cached(path: Path) -> np.ndarray | None:
+    if not path.is_file():
+        return None
+    try:
+        audio, rate = sf.read(str(path), dtype="float32")
+    except RuntimeError:
+        return None
+    return audio if rate == SAMPLE_RATE and audio.ndim == 1 else None
+
+
+def _decode(row: dict) -> np.ndarray:
+    audio = load_audio(row)
+    if audio.dtype != np.float32 or audio.ndim != 1 or not audio.size:
+        raise ValueError(f"load_audio returned {audio.dtype} {audio.shape}, not mono float32")
+    return audio
+
+
+def _write_cached(path: Path, audio: np.ndarray) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    sf.write(str(tmp), audio, SAMPLE_RATE, subtype="FLOAT", format="WAV")
+    os.replace(tmp, path)
+
+
+def _fill_item(job: tuple[Path, str, list[dict], dict[str, str]]) -> list[tuple[str, int, str]]:
+    cache, dataset, rows, expected = job
+    found = []
+    for row in rows:
+        file_id = row["file_id"]
+        path = cache / cache_relpath(dataset, file_id)
+        want = expected.get(file_id)
+        audio = _read_cached(path)
+        if audio is not None and abs(len(audio) - round(row["duration"] * SAMPLE_RATE)) >= SHORTFALL_LIMIT:
+            audio = None  # a file of another build of the dataset
+        sha = samples_sha256(audio) if audio is not None else ""
+        if audio is None or (want is not None and sha != want):
+            try:
+                audio = _decode(row)
+            except Exception as e:
+                raise RuntimeError(f"{file_id}: {e}") from e
+            sha = samples_sha256(audio)
+            if want is not None and sha != want:
+                raise ValueError(
+                    f"{file_id}: the decoded samples differ from the manifest; to rebuild, delete "
+                    f"{prepared_dir(dataset)} and {cache / dataset}"
+                )
+            _write_cached(path, audio)
+        found.append((file_id, len(audio), sha))
+    return found
+
+
+def _fill_cache(dataset: str, rows: pl.DataFrame, expected: dict[str, str], workers: int) -> dict[str, tuple[int, str]]:
+    jobs = [
+        (cache_dir(), dataset, item, {r["file_id"]: expected[r["file_id"]] for r in item if r["file_id"] in expected})
+        for item in work_items(rows.select("file_id", *POINTER).to_dicts())
+    ]
+    # spawn, not fork: the parent has polars threads running
+    pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) if workers > 1 else None
+    found: dict[str, tuple[int, str]] = {}
+    step = max(1, len(jobs) // 10)
+    try:
+        results = map(_fill_item, jobs) if pool is None else pool.map(_fill_item, jobs)
+        for done, item in enumerate(results, 1):
+            found.update({file_id: (n_samples, sha) for file_id, n_samples, sha in item})
+            if done % step == 0 or done == len(jobs):
+                log.info("%s: %d of %d work items done", dataset, done, len(jobs))
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+    return found
+
+
+def _write_parquet_atomic(frame: pl.DataFrame, path: Path) -> None:
+    tmp = path.with_name(f"{path.name}.tmp")
+    frame.write_parquet(tmp, compression="zstd")
+    os.replace(tmp, path)
+
+
+def _write_labels(path: Path, rows: pl.DataFrame) -> None:
+    ids, labels, competing = [], [], []
+    for row in rows.select("file_id", "labels", "segments").iter_rows(named=True):
+        values = np.asarray(row["labels"] or [], dtype=np.uint8)
+        if not values.size or values.max() > 2:
+            raise ValueError(f"{row['file_id']}: labels must be 1 to n values of 0, 1 or 2")
+        ids.append(row["file_id"])
+        labels.append(values)
+        competing.append(competing_frames(row["segments"], len(values)))
+    lengths = [len(values) for values in labels]
+    frame = pl.DataFrame(
+        {
+            "file_id": pl.Series(ids, dtype=pl.String).gather(np.repeat(np.arange(len(ids)), lengths)),
+            "frame": pl.Series(np.concatenate([np.arange(n, dtype=np.int32) for n in lengths]), dtype=pl.Int32),
+            "label": pl.Series(np.concatenate(labels), dtype=pl.UInt8),
+            "competing": pl.Series(np.concatenate(competing), dtype=pl.Boolean),
+        }
+    )
+    _write_parquet_atomic(frame, path)
+
+
+def _manifest(dataset: str, rows: pl.DataFrame, found: dict[str, tuple[int, str]]) -> pl.DataFrame:
+    records = []
+    for row in rows.iter_rows(named=True):
+        file_id = row["file_id"]
+        n_samples, sha = found[file_id]
+        n_frames = frame_count(n_samples) if dataset == "librivad-small" else len(row["labels"])
+        if abs(n_samples - SAMPLES_PER_FRAME * n_frames) > SAMPLES_PER_FRAME:
+            raise ValueError(f"{file_id}: {n_frames} frames for {n_samples} samples")
+        if row["source"] in LIBRIVAD_SOURCES:
+            strata = librivad_strata(file_id)
+        else:
+            snr_db = row["snr_db"]
+            if snr_db is not None and not snr_db.is_integer():
+                raise ValueError(f"{file_id}: snr_db {snr_db} is not a whole number of dB")
+            strata = {"noise": None, "snr_db": None if snr_db is None else int(snr_db), "concat": None}
+        records.append(
+            {
+                "file_id": file_id,
+                "path": cache_relpath(dataset, file_id),
+                "n_samples": n_samples,
+                "n_frames": n_frames,
+                "sha256": sha,
+                "unit": unit_of(row),
+                "source": row["source"],
+                "condition": row["condition"],
+                **strata,
+            }
+        )
+    return pl.DataFrame(records, schema=MANIFEST_SCHEMA).sort("file_id")
+
+
+def prepare(dataset: str, workers: int) -> None:
+    """Fill the local audio cache of `dataset` and, on the first run, write its labels and then its manifest."""
+    if dataset not in DATASETS:
+        raise ValueError(f"unknown dataset {dataset!r}, expected one of {DATASETS}")
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}")
+    out = prepared_dir(dataset)
+    manifest_path = out / "manifest.parquet"
+    known = pl.read_parquet(manifest_path) if manifest_path.exists() else None
+    rows = published_rows(dataset, known)
+    if not rows.height:
+        read = raw_dir(dataset) if dataset == "librivad-small" else data_dir() / PROCESSED
+        raise ValueError(f"{dataset}: no published rows under {read}")
+    if rows["file_id"].n_unique() != rows.height:
+        raise ValueError(f"{dataset}: duplicate file_id in the published rows")
+    paths = {cache_relpath(dataset, f) for f in rows["file_id"]}
+    if len(paths) != rows.height:
+        raise ValueError(f"{dataset}: two file ids share a cache path")
+    expected: dict[str, str] = {}
+    if known is not None:
+        if set(known["file_id"]) != set(rows["file_id"]):
+            raise ValueError(
+                f"{dataset}: the published rows no longer match {manifest_path}; to rebuild, delete "
+                f"{out} and {cache_dir() / dataset}"
+            )
+        expected = dict(zip(known["file_id"], known["sha256"], strict=True))
+    found = _fill_cache(dataset, rows, expected, workers)
+    if known is None:
+        out.mkdir(parents=True, exist_ok=True)
+        if dataset in ACCURACY_DATASETS:
+            _write_labels(out / "labels.parquet", rows)
+        _write_parquet_atomic(_manifest(dataset, rows, found), manifest_path)
+
+
+def missing_cache(dataset: str) -> list[str]:
+    """The manifest's `file_id`s whose cached file is absent, unreadable or holds other samples."""
+    manifest_path = prepared_dir(dataset) / "manifest.parquet"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"{manifest_path}: no manifest, prepare {dataset} first")
+    missing = []
+    for file_id, path, sha in pl.read_parquet(manifest_path, columns=["file_id", "path", "sha256"]).iter_rows():
+        audio = _read_cached(cache_dir() / path)
+        if audio is None or samples_sha256(audio) != sha:
+            missing.append(file_id)
+    return missing
