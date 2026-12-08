@@ -79,6 +79,22 @@ fetch dataset:
 dataset stage *args:
     uv run python -m openvad_train.dataset {{stage}} {{args}}
 
+# run the benchmark systems on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead (see docs/project/spec/benchmark-harness.md)
+bench *args:
+    uv run python -m openvad_bench run {{args}}
+
+# write one benchmark dataset's manifest and labels to $OPENVAD_DATA_DIR/benchmarks/prepared and its audio to $OPENVAD_BENCH_CACHE
+bench-prepare dataset *args:
+    uv run python -m openvad_bench prepare {{dataset}} {{args}}
+
+# download one benchmark system's pinned weights into $OPENVAD_DATA_DIR/models/<adapter directory>
+bench-fetch system:
+    uv run python -m openvad_bench fetch {{system}}
+
+# run the causality tests of one benchmark system on real audio with its real weights (not part of `just check`)
+bench-verify system *args:
+    uv run python -m openvad_bench verify {{system}} {{args}}
+
 # build Kaldi into tools/kaldi/dist and the MFA environment in tools/mfa (see tools/README.md)
 build-mfa:
     #!/usr/bin/env bash
