@@ -84,8 +84,8 @@ NOTE_TASK_DIFFERENCE = (
     "so a system that rightly detects a background talker counts as a false alarm here."
 )
 NOTE_BG_FAR = (
-    "BG-FAR counts the whole talker segment as 'talker speaks': it is the share of frames inside a competing talker's "
-    "segment that are labelled non-speech and that a system calls speech."
+    "BG-FAR counts the whole talker segment as 'talker speaks': it is the share of the non-speech frames inside a "
+    "competing talker's segment that a system calls speech."
 )
 NOTE_LIBRIVAD_INTERVALS = (
     "Intervals: the bootstrap unit is the clean utterance, and the concatenated files reuse plain utterances, so these "
@@ -95,7 +95,8 @@ NOTE_BOUNDARIES = (
     "Boundary delays are in milliseconds, negative when early, pooled over the files of the row. An edge next to a "
     "masked frame or the end of a file is not scored (CallHome masks the frames around every turn change and so adds "
     "almost no boundaries). A merged onset (the detector was already on) and a premature offset (it dropped more than "
-    "200 ms early) are counted and not timed."
+    "200 ms early and stayed off before the reference offset) are counted and not timed; other offsets are timed from "
+    "where the detector turns off for good."
 )
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 
@@ -129,6 +130,12 @@ def load_prepared(dataset: str) -> Prepared:
             f"run: just bench-prepare {dataset} again"
         )
     starts = np.concatenate([[0], np.cumsum(n_frames)]).astype(np.int64)
+    frame_file = np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts))
+    if not np.array_equal(labels["frame"].to_numpy(), np.arange(starts[-1]) - starts[frame_file]):
+        raise ValueError(
+            f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; "
+            f"to rebuild, delete {directory} and run: just bench-prepare {dataset}"
+        )
     return Prepared(
         dataset=dataset,
         manifest=manifest,
@@ -136,7 +143,7 @@ def load_prepared(dataset: str) -> Prepared:
         starts=starts,
         label=labels["label"].to_numpy(),
         competing=labels["competing"].to_numpy(),
-        frame_file=np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts)),
+        frame_file=frame_file,
     )
 
 
@@ -179,7 +186,8 @@ def strata(prepared: Prepared) -> list[Stratum]:
         out += [Stratum("concat", name, m) for name, m in (("plain", ~concat), ("concat", concat)) if m.any()]
     elif prepared.dataset == "openvad-medium":
         talker_frames = np.bincount(prepared.frame_file, weights=prepared.competing, minlength=n_files)
-        out.append(Stratum("competing", "competing", talker_frames > 0))
+        if talker_frames.any():
+            out.append(Stratum("competing", "competing", talker_frames > 0))
     return out
 
 
@@ -240,7 +248,9 @@ def _frame_metrics(
         del tp, fp
         hists = bootstrap.unit_hists(codes, scores, labels, n_units)
         for name, from_counts in THRESHOLD_FREE.items():
-            put(name, points[name], bootstrap.bootstrap(hists, _on_histogram(from_counts), points[name], resamples))
+            interval = bootstrap.bootstrap(hists, _on_histogram(from_counts), points[name], resamples)
+            # the shift onto the exact value can push a bound past the metric's range
+            put(name, points[name], tuple(np.clip(interval, 0.0, 1.0).tolist()))
         del hists
     confusion = metrics.confusion(scores, labels, threshold)
     cells = bootstrap.unit_confusions(codes, scores, labels, threshold, n_units)
@@ -270,10 +280,13 @@ def _boundary_columns(per_file: list[dict[str, Any]], files: np.ndarray) -> dict
     return {name: summary[name] for name in BOUNDARY_COLUMNS}
 
 
-def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = 1000) -> pl.DataFrame:
+def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = bootstrap.RESAMPLES) -> pl.DataFrame:
     meta = json.loads((run_dir / "meta.json").read_text())
     if meta["system"] != row.name:
         raise ValueError(f"{run_dir}: meta.json is for system '{meta['system']}', not '{row.name}'")
+    for key, wanted in (("causal", row.causal), ("default_threshold", row.default_threshold)):
+        if meta[key] != wanted:
+            raise ValueError(f"{run_dir}: meta.json has {key} {meta[key]}, row '{row.name}' has {wanted}")
     scores = read_scores(run_dir, prepared)
     threshold = row.default_threshold
     per_file = [  # whole files, masked frames included: the boundary rules look at the neighbours of label 2
@@ -339,7 +352,9 @@ def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], str]:
     return {(system, chunk): run for system, chunk, run in done.select("system", "chunk_samples", "run_id").iter_rows()}
 
 
-def write_results(dataset: str, frames: list[pl.DataFrame], order: Sequence[str] = ()) -> str:
+def write_results(
+    dataset: str, frames: list[pl.DataFrame], order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
+) -> str:
     path = results_dir() / f"{dataset}.parquet"
     old = pl.read_parquet(path) if path.exists() else results_frame([])
     new = pl.concat(frames) if frames else results_frame([])
@@ -347,7 +362,7 @@ def write_results(dataset: str, frames: list[pl.DataFrame], order: Sequence[str]
         key = ["system", "chunk_samples"]
         old = old.join(new.select(key).unique(), on=key, how="anti", nulls_equal=True, maintain_order="left")
     merged = pl.concat([old, new]).sort("system", "chunk_samples", nulls_last=True, maintain_order=True)
-    return _write_table(dataset, merged, render_markdown(dataset, merged, order))
+    return _write_table(dataset, merged, render_markdown(dataset, merged, order, resamples=resamples))
 
 
 # Markdown
@@ -407,14 +422,16 @@ _STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
 )
 
 
-def render_markdown(dataset: str, frame: pl.DataFrame, order: Sequence[str] = ()) -> str:
+def render_markdown(
+    dataset: str, frame: pl.DataFrame, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
+) -> str:
     rows = _sorted_rows(frame, order)
     overall = [r for r in rows if r["stratum_kind"] == "all"]
     lines = [
         f"# {dataset}",
         "",
         "Scored at each system's default threshold on the raw speech_prob; intervals are 95% bootstrap intervals over "
-        "units (1,000 resamples, seed 0).",
+        f"units ({resamples:,} resamples, seed {bootstrap.SEED}).",
     ]
     lines += _table(
         ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "Latency (ms)"),

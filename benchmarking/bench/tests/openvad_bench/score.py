@@ -27,6 +27,7 @@ from openvad_bench.score import (
     score_run,
     scored_run_ids,
     speed_frame,
+    strata,
     write_results,
     write_speed_results,
 )
@@ -48,7 +49,10 @@ from prepared_support import (
 def run_and_score(tmp_path, dataset, files, prob_of, row, *, chunk_samples: int | None = 512, resamples=50):
     write_prepared(dataset, files)
     chunk = chunk_samples if row.causal else None
-    run_dir = write_run(tmp_path / "run", files, prob_of, system=row.name, chunk_samples=chunk, causal=row.causal)
+    run_dir = write_run(
+        tmp_path / "run", files, prob_of, system=row.name, chunk_samples=chunk, causal=row.causal,
+        threshold=row.default_threshold,
+    )  # fmt: skip
     return score_run(run_dir, load_prepared(dataset), row, resamples=resamples)
 
 
@@ -111,6 +115,39 @@ def test_labels_without_a_manifest_are_not_trusted():
         load_prepared("librivad-medium")
 
 
+@pytest.mark.parametrize("shift", [1, -1])
+def test_a_frame_outside_its_file_is_an_error(tmp_path, shift):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
+    part = run_dir / "predictions" / "part-0000.parquet"
+    pl.read_parquet(part).with_columns(frame=pl.col("frame") + shift).write_parquet(part)
+    with pytest.raises(ValueError, match="a frame lies outside its file"):
+        read_scores(run_dir, load_prepared("librivad-medium"))
+
+
+def test_label_frames_must_count_up_from_zero_in_every_file():
+    path = write_prepared("librivad-medium", librivad_files(("Babble",), (0,))) / "labels.parquet"
+    pl.read_parquet(path).with_columns(frame=pl.col("frame") + 1).write_parquet(path)  # the counts still agree
+    with pytest.raises(ValueError, match=r"frames do not run 0 to n_frames - 1"):
+        load_prepared("librivad-medium")
+
+
+@pytest.mark.parametrize(
+    ("meta", "message"),
+    [
+        ({"causal": False}, r"run: meta\.json has causal False, row 'silero' has True"),
+        ({"threshold": 0.3}, r"run: meta\.json has default_threshold 0\.3, row 'silero' has 0\.5"),
+    ],
+)
+def test_a_run_made_under_another_row_definition_is_an_error(tmp_path, meta, message):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512, **meta)
+    with pytest.raises(ValueError, match=message):
+        score_run(run_dir, load_prepared("librivad-medium"), make_row("silero"), resamples=10)
+
+
 def test_a_run_of_another_system_is_an_error(tmp_path):
     files = librivad_files(("Babble",), (0,))
     write_prepared("librivad-medium", files)
@@ -156,6 +193,62 @@ def test_score_run_strata_for_librivad(tmp_path):
     for key in [("snr_db", "-5"), ("snr_db", "20"), ("concat", "plain"), ("concat", "concat")]:
         assert rows[key]["auc"] == pytest.approx(8 / 9), key
     assert (rows[("snr_db", "-5")]["n_files"], rows[("concat", "plain")]["n_files"]) == (18, 54)
+
+
+def errors_by_stratum(file: FakeFile) -> np.ndarray:
+    # silence 0.1 and speech 0.9, but: the -5 dB files score speech frames 10 to 14 only 0.6, and the concatenated
+    # files score silence frames 40 to 43 (too short to be a detection) 0.85
+    probs = np.where(file.labels == 1, 0.9, 0.1).astype(np.float32)
+    if file.snr_db == -5:
+        probs[10:15] = 0.6
+    if file.concat:
+        probs[40:44] = 0.85
+    return probs
+
+
+def test_each_stratum_scores_its_own_frames_at_the_rows_threshold(tmp_path):
+    # 4 files of 60 frames (20 speech, 40 silence), threshold 0.8, prediction rows shuffled inside every part
+    files = librivad_files(("Noise1",), (-5, 10), n_frames=60, masked=False)
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, errors_by_stratum, system="silero", chunk_samples=512, threshold=0.8)
+    for part in (run_dir / "predictions").glob("part-*.parquet"):
+        pl.read_parquet(part).sample(fraction=1.0, shuffle=True, seed=0).write_parquet(part)
+    row = make_row("silero", default_threshold=0.8)
+    rows = by_stratum(score_run(run_dir, load_prepared("librivad-medium"), row, resamples=20))
+
+    # (P_miss, P_FA, onset median): at 0.5 no speech frame would be missed
+    expected = {
+        ("all", "all"): (10 / 80, 8 / 160, 25.0),
+        ("snr_db", "-5"): (10 / 40, 4 / 80, 50.0),
+        ("snr_db", "10"): (0.0, 4 / 80, 0.0),
+        ("concat", "plain"): (5 / 40, 0.0, 25.0),
+        ("concat", "concat"): (5 / 40, 8 / 80, 25.0),
+    }
+    for key, values in expected.items():
+        assert tuple(rows[key][c] for c in ("p_miss", "p_fa", "onset_median_ms")) == pytest.approx(values), key
+        assert rows[key]["threshold"] == 0.8
+    assert (rows[("snr_db", "-5")]["segments"], rows[("snr_db", "-5")]["onsets_scored"]) == (2, 2)
+    # all: 70 speech at 0.9, 8 non-speech at 0.85, 10 speech at 0.6, 152 non-speech at 0.1
+    everything = rows[("all", "all")]
+    assert (everything["auc"], everything["ap"]) == pytest.approx((12720 / 12800, 70 / 80 + 10 / 80 * 80 / 88))
+    assert (everything["eer"], everything["min_dcf"]) == pytest.approx((0.05, 10 * 0.01 * 10 / 80))
+    quiet = rows[("snr_db", "10")]
+    assert (quiet["auc"], quiet["ap"], quiet["eer"], quiet["min_dcf"]) == pytest.approx((1.0, 1.0, 0.0, 0.0))
+
+
+def test_threshold_free_intervals_stay_inside_0_and_1(tmp_path, monkeypatch):
+    monkeypatch.setattr("openvad_bench.score.bootstrap.bootstrap", lambda *args: (-0.1, 1.1))
+    files = librivad_files(("Babble",), (0,))
+    everything = by_stratum(run_and_score(tmp_path, "librivad-medium", files, perfect, make_row("silero")))
+    row = everything[("all", "all")]
+    for name in ("auc", "ap", "eer", "min_dcf"):
+        assert (row[f"{name}_lo"], row[f"{name}_hi"]) == (0.0, 1.0), name
+    assert (row["p_miss_lo"], row["p_miss_hi"]) == (-0.1, 1.1)  # a rate's interval is not shifted, so not clipped
+
+
+def test_a_competing_stratum_without_files_is_left_out():
+    write_prepared("openvad-medium", openvad_files()[:6])
+    assert [s.kind for s in strata(load_prepared("openvad-medium"))] == ["all"]
 
 
 def test_intervals_resample_units(tmp_path):
@@ -287,18 +380,20 @@ def test_write_results_replaces_only_the_scored_rows():
         for k, v in both
     ]
     write_results("librivad-medium", [results_frame(first)], order=["pyannote", "silero"])
-    again = [rich_row("silero", 512, run_id="r4", auc=0.92)]  # one stratum only: the old noise row must go too
+    again = [  # one stratum only: the old noise rows must go too
+        rich_row("silero", 512, run_id="r4", auc=0.92),
+        rich_row("pyannote", None, causal=False, run_id="r5", auc=0.96),
+    ]
     write_results("librivad-medium", [results_frame(again)], order=["pyannote", "silero"])
     frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
     assert frame.select("system", "chunk_samples", "stratum_kind", "run_id", "auc").rows() == [
-        ("pyannote", None, "all", "r3", 0.95),
-        ("pyannote", None, "noise", "r3", 0.95),
+        ("pyannote", None, "all", "r5", 0.96),
         ("silero", 320, "all", "r2", 0.91),
         ("silero", 320, "noise", "r2", 0.91),
         ("silero", 512, "all", "r4", 0.92),
     ]
     assert (results_dir() / "librivad-medium.md").read_text().startswith("# librivad-medium")
-    assert scored_run_ids("librivad-medium") == {("pyannote", None): "r3", ("silero", 320): "r2", ("silero", 512): "r4"}
+    assert scored_run_ids("librivad-medium") == {("pyannote", None): "r5", ("silero", 320): "r2", ("silero", 512): "r4"}
     assert scored_run_ids("openvad-medium") == {}
 
 
@@ -405,6 +500,13 @@ def test_notes_follow_the_dataset():
     assert NOTE_BOUNDARIES in openvad
     causal_only = render_markdown("librivad-medium", results_frame([rich_row("silero", 512)]))
     assert NOTE_NON_CAUSAL not in causal_only
+
+
+def test_markdown_states_the_resamples_it_was_given():
+    frame = results_frame([rich_row("silero", 512)])
+    assert "(1,000 resamples, seed 0)" in render_markdown("librivad-medium", frame)
+    assert "(50 resamples, seed 0)" in render_markdown("librivad-medium", frame, resamples=50)
+    assert "(50 resamples, seed 0)" in write_results("librivad-medium", [frame], resamples=50)
 
 
 # speed table

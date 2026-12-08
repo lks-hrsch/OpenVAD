@@ -117,6 +117,7 @@ def write_run(
     chunk_samples: int | None,
     causal: bool = True,
     latency_ms: float = 32.0,
+    threshold: float = 0.5,
     part_size: int = 2,
 ) -> Path:
     """A finished run as the driver leaves it: predictions in parts of `part_size` files, `meta.json` last."""
@@ -132,6 +133,7 @@ def write_run(
             }
         ).write_parquet(run_dir / "predictions" / f"part-{part:04d}.parquet")
     meta = {"system": system, "chunk_samples": chunk_samples, "causal": causal, "algorithmic_latency_ms": latency_ms}
+    meta["default_threshold"] = threshold
     (run_dir / "meta.json").write_text(json.dumps(meta | {"peak_rss_mb": 123.5}))
     return run_dir
 
