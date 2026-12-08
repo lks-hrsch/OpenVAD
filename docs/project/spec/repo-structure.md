@@ -10,7 +10,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 | `inferencing/` | the model and the engine: `openvad`, `openvad-core`, `openvad-rs`, `fixtures` |
 | `training/` | the `openvad_train` package: dataset fetchers, the dataset construction pipeline, the smoke fixture export and the docs export |
 | `tools/` | MFA and Kaldi as shallow submodules and `tools/mfa`, the uv project that builds them ([tools/README.md](../../../tools/README.md)) |
-| `benchmarking/` | conventions only (`CLAUDE.md`); no adapters yet |
+| `benchmarking/` | the benchmark harness: `bench/` (the front), `driver/` (the shared driver), `adapters/<system>/` (one uv project per reference system) and `CLAUDE.md`; see the [benchmark harness spec](benchmark-harness.md) |
 | `docs/` | the thesis, its shared sources and the project documents ([docs/README.md](../../README.md)) |
 | `data/` | git-ignored data and weights; only [data/README.md](../../../data/README.md) is committed |
 | `.claude/` | the project `CLAUDE.md`, settings and the hookify rules (`hookify.*.local.md`) |
@@ -19,7 +19,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 
 ## Workspaces
 
-- Python: one uv workspace at the root with the members `training`, `inferencing/openvad` and `inferencing/openvad-rs`. `tools/mfa` is a separate uv project with its own `uv.lock`.
+- Python: one uv workspace at the root with the members `training`, `inferencing/openvad`, `inferencing/openvad-rs`, `benchmarking/driver` and `benchmarking/bench`. `tools/mfa` and every adapter under `benchmarking/adapters/` are separate uv projects, each with its own `uv.lock`.
 - Rust: one cargo workspace at the root with the members `inferencing/openvad-core` and `inferencing/openvad-rs`.
 - Nix: the default shell (root `.envrc`), `.#docs` (`docs/.envrc`) for TeX Live and the tudcd-scr classes, and `.#align` for `just build-mfa`. Every step also works without Nix, with `rustup` and standalone uv.
 
@@ -39,6 +39,16 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 - `training/src/openvad_train/dataset/`: the construction pipeline, one module per stage (`just dataset <stage>`); the stages are listed in [data/README.md](../../../data/README.md).
 - `training/src/openvad_train/`: `export_smoke.py` (the parity fixture), `export_docs.py` (`just docs-generated`) and `design_resampler.py`.
 - `training/tests/openvad_train/` mirrors `training/src/openvad_train/` file by file; helpers shared across test files live in `training/tests/support/`. No `__init__.py` under a tests tree.
+
+## Benchmarking
+
+| Path | Holds |
+|---|---|
+| `benchmarking/bench` | the front, package `openvad_bench`: dataset preparation, scheduling, scoring (a workspace member) |
+| `benchmarking/driver` | the shared driver, package `openvad_bench_driver`: the `Detector` protocol, chunk loop, causal hold, timer and writer (a workspace member) |
+| `benchmarking/adapters/<system>` | one uv project per reference system: `pyproject.toml`, `uv.lock`, `system.toml`, the adapter module and its tests |
+
+- Tests of `bench` and `driver` mirror their `src/` trees file by file under `tests/`, as in `training/`.
 
 ## Docs
 
