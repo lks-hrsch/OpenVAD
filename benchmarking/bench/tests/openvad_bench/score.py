@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 from adapters_support import make_row
-from openvad_bench.paths import prepared_dir, results_dir, runs_dir, timing_dir
+from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.score import (
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
@@ -104,8 +104,10 @@ def test_labels_and_manifest_must_agree(tmp_path):
     write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
     path = prepared_dir("librivad-medium") / "manifest.parquet"
     pl.read_parquet(path).with_columns(n_frames=pl.col("n_frames") + 1).write_parquet(path)
-    with pytest.raises(ValueError, match="disagree on files or n_frames"):
+    with pytest.raises(ValueError, match="disagree on files or n_frames") as error:
         load_prepared("librivad-medium")
+    delete = f"delete {prepared_dir('librivad-medium')} and {cache_dir() / 'librivad-medium'} by hand"
+    assert delete in str(error.value)
 
 
 def test_labels_without_a_manifest_are_not_trusted():

@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from openvad_bench import bootstrap, boundaries, metrics
-from openvad_bench.paths import prepared_dir, results_dir, runs_dir, timing_dir
+from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.systems import Row
 
 
@@ -121,21 +121,18 @@ def load_prepared(dataset: str) -> Prepared:
         )
     manifest = pl.read_parquet(directory / "manifest.parquet").sort("file_id")
     labels = pl.read_parquet(directory / "labels.parquet").sort("file_id", "frame")
+    # prepare keeps the labels while a manifest exists, so running it again alone would change nothing
+    delete = f"{directory} and {cache_dir() / dataset}"
+    rebuild = f"to rebuild, delete {delete} by hand and run: just bench-prepare {dataset}"
     lengths = labels.group_by("file_id", maintain_order=True).agg(pl.len().alias("n"))
     file_ids = manifest["file_id"].to_list()
     n_frames = manifest["n_frames"].to_list()
     if lengths["file_id"].to_list() != file_ids or lengths["n"].to_list() != n_frames:
-        raise ValueError(
-            f"{dataset}: labels.parquet and manifest.parquet disagree on files or n_frames; "
-            f"run: just bench-prepare {dataset} again"
-        )
+        raise ValueError(f"{dataset}: labels.parquet and manifest.parquet disagree on files or n_frames; {rebuild}")
     starts = np.concatenate([[0], np.cumsum(n_frames)]).astype(np.int64)
     frame_file = np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts))
     if not np.array_equal(labels["frame"].to_numpy(), np.arange(starts[-1]) - starts[frame_file]):
-        raise ValueError(
-            f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; "
-            f"to rebuild, delete {directory} and run: just bench-prepare {dataset}"
-        )
+        raise ValueError(f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; {rebuild}")
     return Prepared(
         dataset=dataset,
         manifest=manifest,
