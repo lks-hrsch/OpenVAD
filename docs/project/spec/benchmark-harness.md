@@ -97,7 +97,7 @@ It writes, under `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` on the share
 For `librivad-small`, `n_frames` is `round(n_samples / 160)`.
 
 The audio goes to a local cache, never to the share: `$OPENVAD_BENCH_CACHE`, default `/tmp/openvad-bench` (owner, 2026-12-04), as one float32 WAV per file, the samples `load_audio` returns. All three datasets take about 30 GB (float32 at 16 kHz is 230 MB per hour, 128.5 h). The cache is a temporary local copy in the sense of [ADR 0024](../adr/0024-training-data-licence-policy.md); `OPENVAD_BENCH_CACHE` moves it to another local temporary directory. `/tmp` is wiped at every boot, so `bench-prepare` refills only the files that are missing or whose samples have a SHA-256 that differs from the manifest.
-After any rebuild of `openvad-v1`, `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` and `$OPENVAD_BENCH_CACHE/<dataset>/` of both accuracy datasets are deleted before the next `bench-prepare`, which never rewrites an existing manifest or `labels.parquet` and so ignores a change of labels alone.
+After any rebuild of `openvad-v1`, `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` and `$OPENVAD_BENCH_CACHE/<dataset>/` of both accuracy datasets are deleted before the next `bench-prepare`: once a manifest exists it rewrites neither that nor `labels.parquet`, so a change of labels alone goes unnoticed.
 
 `bench-prepare` groups rows by their source file, so that each multi-hour VoxPopuli recording (1,273 rows from 480 files) is decoded once per worker.
 
