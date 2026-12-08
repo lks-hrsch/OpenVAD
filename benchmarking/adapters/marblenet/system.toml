@@ -1,0 +1,19 @@
+upstream = "https://huggingface.co/nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0"
+pin = "nemo_toolkit 2.3.0, weights revision 9d25eb877d9edab5101ccc843edd04787a6c72c4"
+version = "2.3.0"
+code_licence = "Apache-2.0"
+weights_licence = "NVIDIA Open Model License"
+weights_sha256 = "84bda37e925ac6fd740c2ced55642cb79f94f81348e1fa0db992ca50d4b09706"
+needs_weights = true
+causal = false
+binary = false
+lookahead_ms = 0.0
+lookahead_source = "measured, not documented: NeMo 2.3.0 has no streaming mode for this model (ConvASREncoder has no cache; examples/asr/speech_classification/frame_vad_infer.py is whole-file). One output frame changed with audio up to about 1.45 s later and 1.44 s earlier; the system runs whole-file and is non-causal, so the figure is not used"
+default_threshold = 0.5
+default_threshold_source = "model card: frames above 0.5 are speech; nemo/collections/asr/parts/utils/vad_utils.py PostProcessingParams onset = 0.5, offset = 0.5. Upstream's examples/asr/conf/vad/frame_vad_infer_postprocess.yaml (v2.3.0) uses onset = offset = 0.3 with padding and minimum durations, which are not applied"
+peak_rss_mb = 710
+module = "openvad_adapter_marblenet"
+
+[[row]]
+name = "marblenet"
+variant = {}
