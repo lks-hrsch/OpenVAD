@@ -13,8 +13,12 @@ this benchmark**: it runs on the whole file.
 | Weights | revision `9d25eb877d9edab5101ccc843edd04787a6c72c4`, not gated: `frame_vad_multilingual_marblenet_v2.0.nemo`, 501,760 bytes, SHA-256 `84bda37e925ac6fd740c2ced55642cb79f94f81348e1fa0db992ca50d4b09706` |
 | Weights licence | NVIDIA Open Model License (Hugging Face `license: other`); used for benchmarking only, never redistributed |
 
-A `.nemo` file is a tar with a pickled checkpoint; the adapter checks the SHA-256 before `restore_from`. Installing NeMo
-builds `texterrors` from source, which needs a C++ compiler.
+A `.nemo` file is a tar with a pickled checkpoint; the adapter checks the SHA-256 before `restore_from`.
+
+`pyproject.toml` drops three of NeMo's dependencies with `override-dependencies` (owner, 2026-12-08): `texterrors`, which
+needs `Levenshtein` (GPL), `g2p-en`, which needs `Distance` (GPL), and `kaldiio`, whose licence file allows evaluation of
+one paper's methods only. The adapter imports none of them. NeMo features that do, such as text-to-phoneme conversion or
+Kaldi file input, will not work in this environment.
 
 ## What a pair means
 
@@ -81,7 +85,7 @@ whole-file systems.
 ## Measured
 
 Peak resident memory on 2026-12-08 (`measure_rss.sh marblenet marblenet none`, whole-file `predict` on 11 files of
-`librivad-small` including the longest): 588.3 MB. `peak_rss_mb = 710` in `system.toml` is that peak plus 20 percent,
+`librivad-small` including the longest): 592.1 MB. `peak_rss_mb = 720` in `system.toml` is that peak plus 20 percent,
 rounded up to 10 MB.
 
 ## Notes
@@ -93,14 +97,13 @@ The model card lists LibriSpeech among both its training and its testing data wi
 
 ### Dependency licences
 
-`nemo_toolkit[asr]` pulls in packages that are not permissively licensed. uv fetches them into this adapter's own
-environment; nothing is redistributed. "Loaded" means imported while the adapter builds its detector and runs a file.
+These packages of the locked set are not permissively licensed. uv fetches them into this adapter's own environment;
+nothing is redistributed. "Loaded" means imported while the adapter builds its detector and runs a file.
 
 | Package | Licence | Required by | Loaded |
 |---|---|---|---|
-| `kaldiio` 2.18.1 | its `LICENSE` file is an NTT "SOFTWARE LICENSE AGREEMENT FOR EVALUATION"; the package metadata names none | `nemo_toolkit[asr]` | no |
-| `Levenshtein` 0.27.6 | GPL-2.0-or-later | `texterrors` | no |
-| `Distance` 0.1.3 | GPL | `g2p-en` | no |
 | `text-unidecode` 1.3 | Artistic or GPL, at the user's choice | `nemo_toolkit` | yes |
 | `soxr` 1.2.0 | LGPL-2.1-or-later | `librosa` | no |
 | `num2words` 0.5.14 | LGPL | `nemo_toolkit[asr]` | no |
+
+`certifi` and `tqdm` are under MPL-2.0, the licence of this repository.
