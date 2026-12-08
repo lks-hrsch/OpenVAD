@@ -97,7 +97,7 @@ It writes, under `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` on the share
 For `librivad-small`, `n_frames` is `round(n_samples / 160)`.
 
 The audio goes to a local cache, never to the share: `$OPENVAD_BENCH_CACHE`, default `/tmp/openvad-bench` (owner, 2026-12-04), as one float32 WAV per file, the samples `load_audio` returns. All three datasets take about 30 GB (float32 at 16 kHz is 230 MB per hour, 128.5 h). The cache is a temporary local copy in the sense of [ADR 0024](../adr/0024-training-data-licence-policy.md); `OPENVAD_BENCH_CACHE` moves it to another local temporary directory. `/tmp` is wiped at every boot, so `bench-prepare` refills only the files that are missing or whose samples have a SHA-256 that differs from the manifest.
-After any rebuild of `openvad-v1`, `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` and `$OPENVAD_BENCH_CACHE/<dataset>/` of both accuracy datasets are deleted before the next `bench-prepare`: once a manifest exists it rewrites neither that nor `labels.parquet`, so a change of labels alone goes unnoticed.
+After any rebuild of `openvad-v1`, `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` and `$OPENVAD_BENCH_CACHE/<dataset>/` of both accuracy datasets must be deleted by hand before the next `bench-prepare`: once a manifest exists it rewrites neither that nor `labels.parquet`, so a change of labels alone goes unnoticed.
 
 `bench-prepare` groups rows by their source file, so that each multi-hour VoxPopuli recording (1,273 rows from 480 files) is decoded once per worker.
 
@@ -158,6 +158,7 @@ The driver owns everything else:
 ## Scoring
 
 The front scores each finished run against `labels.parquet`. Masked frames (label 2: CallHome around turn changes, 35.6% of its frames; SWC, 11.5%; 1.28% of `openvad-medium`) are left out of every metric (owner, 2026-12-04).
+For the boundary statistics they stay in the frame sequence, as **Boundaries** below states.
 
 Every system is scored at its default threshold, never tuned, for the first baseline (owner, 2026-12-04). The threshold chosen on our own dev split ([ADR 0020](../adr/0020-evaluation-benchmarks.md#scoring)) stays the rule for the thesis results and is added once the dev split is exported.
 
@@ -167,8 +168,15 @@ Per system, chunk size and dataset:
 - **At the default threshold:** P_miss, P_FA and F1, with the speech prior beside F1.
 - **Boundaries** (proposal; a scoring rule on the raw probability, not post-processing): a detected onset is the first frame of a run of at least 5 frames (50 ms) at or above the threshold that ends after the reference onset (a run that ends before it is a false alarm, not a detection; owner, 2026-12-08); onset delay is its distance from the reference onset, searched from 200 ms before the reference onset to the end of the reference segment, and negative when early; a reference segment without one has a missed onset.
   Offset delay is measured the same way with runs below the threshold, from 200 ms before the reference offset up to the next reference onset; a drop that starts earlier and is not ended by a detected run (at least 5 frames at or above the threshold) before the reference offset is premature and left out of the delays (owner, 2026-12-08); runs at or above the threshold shorter than 5 frames end neither an onset search nor an early drop, and start no new drop; a drop itself needs 5 consecutive frames below the threshold.
-  Reported: median and 90th percentile of both, the shares of missed onsets and missed offsets, and the counts of merged onsets (the detector was on before the search window and stayed on) and premature offsets.
-- **Confidence intervals:** 95% bootstrap intervals, 1,000 resamples with a fixed seed, resampling the `unit`s of the manifest.
+  A reference segment is a maximal run of label 1, so a masked frame ends it; the detector's runs and drops are found over every frame, masked ones included.
+  An onset or offset is scored only where the frame just outside the segment is label 0 (so never at the file start or end) and at least 5 frames follow the boundary up to the file end.
+  The first detected run that ends after the reference onset and starts before the reference offset settles the onset.
+  The onset search never starts before the previous reference segment's end, and a run that starts before the search is a merged onset.
+  An offset is scored only where the segment was detected, that is where such a run exists (a found or merged onset, whether or not that onset is scored).
+  The offset search never starts before the segment start or the end of that detecting run, an early drop counts only from that run's end on, and after the last segment the search runs to the file end.
+  Unless the offset is premature, the first drop that starts in the search gives the delay, even where a detected run ends it before the reference offset; without one the offset is missed.
+  Reported: median and 90th percentile of both, the shares of missed onsets and missed offsets (over the scored onsets and offsets), and the counts of merged onsets (the detector was on before the search window and stayed on) and premature offsets.
+- **Confidence intervals:** 95% bootstrap intervals, 1,000 resamples with a fixed seed, resampling the `unit`s of the manifest; the boundary statistics get none.
 
 Per dataset:
 
