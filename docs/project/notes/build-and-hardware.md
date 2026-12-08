@@ -118,6 +118,6 @@ Where the repo differed from the owner prompt, and what was recorded here:
 
 - [ ] Exact CPU model(s) on the company cluster and whether the nodes are homogeneous (`lscpu` incl. flags). Decides the tiers and whether Ice Lake features (VBMI, IFMA) exist.
 - [ ] Workstation upgrade to Ryzen 9 9950X3D yes/no. If yes, record the date of the hardware change in the benchmark reports.
-- [ ] Extend the prediction spec's `meta.json` (`docs/project/spec/benchmark-predictions.md`) with the kernel tier and the upsampling applied when the first OpenVAD adapter lands (commit, CPU governor and boost state, thread count, pinning and algorithmic latency are already in it).
+- [ ] Extend the prediction spec's `meta.json` (`docs/project/spec/benchmark-predictions.md`) with the kernel tier and the upsampling applied when the first OpenVAD adapter lands (commit, CPU governor and boost state, thread count, pinning and algorithmic latency are in it).
 - [ ] Exact production split between G.722 and PCMA/PCMU calls: wideband calls outnumber narrowband ones (owner, 2026-11-04), but the numbers are unknown. The gateway logs the line "Audio formats are negotiated: <codec> with ClockRate <n>" on every call, so a log query would show it.
 - [ ] Verify the cache sizes and feature flags (VNNI/BF16/AMX) of every machine in [ISA matrix and kernel tiers](#isa-matrix-and-kernel-tiers) with `lscpu` / `sysctl` (several values come from microarchitecture documentation, not vendor product pages).

@@ -101,7 +101,7 @@ After any rebuild of `openvad-v1`, `$OPENVAD_DATA_DIR/benchmarks/prepared/<datas
 
 `bench-prepare` groups rows by their source file, so that each multi-hour VoxPopuli recording (1,273 rows from 480 files) is decoded once per worker.
 
-Bootstrap units (`unit`): the speaker where the row has one; the call for CallHome; the clip for FLEURS, which has no speaker ids; the clean utterance for LibriVAD (the last segment of `sample_id`, as `content_unit` in `dataset/tiers.py`), whose mixtures share their speech (owner, 2026-12-04).
+Bootstrap units (`unit`): the speaker where the row has one; the call for CallHome; the clip for FLEURS, which has no speaker ids; the clean utterance for LibriVAD (the last segment of `sample_id`, as `content_unit` in `dataset/tiers.py`), whose mixtures share their speech (owner, 2026-12-04). A `unit` is stored as `<source>:<id>`; the call of a CallHome row is its `sample_id` before the `@`.
 
 ## Driver
 
@@ -143,6 +143,7 @@ The driver owns everything else:
 - The systems are the seven of ADR 0003, with Silero pinned at 6.3 (owner, 2026-12-04).
 - WebRTC gives no probability, so its four aggressiveness modes are four rows with no AUC, AP, EER or minDCF (proposal).
 - Each adapter's `system.toml` records the upstream link, the code and weights licences, the pin, the default threshold and where upstream documents it (0.5 where it documents none, and the table says so), and the look-ahead with the upstream source (paper, model card or code) that shows it.
+- `ten` and `firered` declare 0 ms look-ahead, the documented upstream behaviour; readings of their source code are not used for latency (owner, 2026-12-08).
 - `marblenet` runs on the whole file, is labelled non-causal and has no speed figure: it has no streaming mode (owner, 2026-12-08).
 - `pyannote` needs a Hugging Face token for the gated model (`HF_TOKEN` in `.env`, which `just` loads; the owner accepts the model's conditions). `librivad-vit` is one row, the ViT-MFCC `medium` checkpoint trained on LibriSpeech (owner, 2026-12-08), downloaded by `bench-fetch` from the pinned `LibriVAD/LibriVAD` revision (the dataset fetcher leaves `Eval-ViT-MFCC/` out); its weights are CC BY-NC-SA 4.0 and used for benchmarking only. Neither is redistributed. TEN's `system.toml` and README state the Agora conditions.
 - A system whose weights or token are missing is skipped with a message naming `just bench-fetch <system>`; the other systems still run.
@@ -168,13 +169,13 @@ Per system, chunk size and dataset:
 - **At the default threshold:** P_miss, P_FA and F1, with the speech prior beside F1.
 - **Boundaries** (proposal; a scoring rule on the raw probability, not post-processing): a detected onset is the first frame of a run of at least 5 frames (50 ms) at or above the threshold that ends after the reference onset (a run that ends before it is a false alarm, not a detection; owner, 2026-12-08); onset delay is its distance from the reference onset, searched from 200 ms before the reference onset to the end of the reference segment, and negative when early; a reference segment without one has a missed onset.
   Offset delay is measured the same way with runs below the threshold, from 200 ms before the reference offset up to the next reference onset; a drop that starts earlier and is not ended by a detected run (at least 5 frames at or above the threshold) before the reference offset is premature and left out of the delays (owner, 2026-12-08); runs at or above the threshold shorter than 5 frames end neither an onset search nor an early drop, and start no new drop; a drop itself needs 5 consecutive frames below the threshold.
-  A reference segment is a maximal run of label 1, so a masked frame ends it; the detector's runs and drops are found over every frame, masked ones included.
+  A reference segment is a maximal run of label 1, so a masked frame ends it; the detector's runs and drops are found over every frame, masked ones included (owner, 2026-12-08).
   An onset or offset is scored only where the frame just outside the segment is label 0 (so never at the file start or end) and at least 5 frames follow the boundary up to the file end.
   The first detected run that ends after the reference onset and starts before the reference offset settles the onset.
   The onset search never starts before the previous reference segment's end, and a run that starts before the search is a merged onset.
   An offset is scored only where the segment was detected, that is where such a run exists (a found or merged onset, whether or not that onset is scored).
   The offset search never starts before the segment start or the end of that detecting run, an early drop counts only from that run's end on, and after the last segment the search runs to the file end.
-  Unless the offset is premature, the delay is measured from the first drop in the search that no detected run starting before the reference offset ends, that is, from where the detector turns off for good; without one the offset is missed.
+  Unless the offset is premature, the delay is measured from the first drop in the search that no detected run starting before the reference offset ends, that is, from where the detector turns off for good; without one the offset is missed (owner, 2026-12-08).
   Reported: median and 90th percentile of both, the shares of missed onsets and missed offsets (over the scored onsets and offsets), and the counts of merged onsets (the detector was on before the search window and stayed on) and premature offsets.
 - **Confidence intervals:** 95% bootstrap intervals, 1,000 resamples with a fixed seed, resampling the `unit`s of the manifest; the boundary statistics get none.
 
@@ -207,14 +208,12 @@ Results go to `$OPENVAD_DATA_DIR/benchmarks/results/<dataset>.parquet` (one row 
 ## Tests
 
 - In `just check`, with synthetic audio and fake detectors, no weights: the chunk sequence (offsets, lengths, short last chunk, `chunk_sha256`); causal hold against hand-computed events (a 512-sample buffer, a 15 ms stride, a declared look-ahead, the initial value, the frame count from `n_frames`); reset per file and independence of file order; resuming from parts; the cache key; every metric against hand-computed values, masked frames and BG-FAR included; the bootstrap's seed and unit; the core-rotation plan from a fake sysfs topology.
-- `just bench-verify <system>`, with the real weights, outside `just check`: the end-sample test. For a sample of emitted pairs, it reruns the file with every sample after the pair's `end_sample` replaced by loud noise, fed through the same chunks, and requires the pair with that `end_sample` to have the same probability, exactly; cut points are not aligned to the chunk, the frame or the native window. A failure means the adapter understates `end_sample` (or its look-ahead), so its latency would be reported too low. Non-causal systems skip it. Look-ahead inside one model call is invisible to this test, so the declared look-ahead in `system.toml` and its upstream source are reviewed with each adapter.
+- `just bench-verify <system>`, with the real weights, outside `just check`: two checks at chunk sizes 512, 320 and 97 samples. Chunk invariance: the `(end_sample, prob)` sequence of a file is identical at all three sizes. End-sample test: for a sample of emitted pairs, it reruns the file with every sample from the pair's `end_sample` on replaced by loud noise and requires every pair up to that `end_sample` to be unchanged, exactly. A run in which no end-sample check ran fails. A failure means the adapter understates `end_sample` (or its look-ahead), so its latency would be reported too low. Non-causal systems skip it. Look-ahead inside one model call is invisible to this test, so the declared look-ahead in `system.toml` and its upstream source are reviewed with each adapter.
 - Tests mirror the tree as `.claude/CLAUDE.md` requires.
 
 ## Left to the builder
 
 - The adapter internals for each upstream API, and how each system's native window maps to `end_sample` and `lookahead_ms`.
-- How the call of a CallHome row is derived from its `sample_id`.
-- The exact package and module names, the part size, and the form of `system.toml`.
 - The table layout of the printed results.
 
 ## Deferred

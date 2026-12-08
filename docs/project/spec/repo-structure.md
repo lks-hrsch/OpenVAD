@@ -10,7 +10,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 | `inferencing/` | the model and the engine: `openvad`, `openvad-core`, `openvad-rs`, `fixtures` |
 | `training/` | the `openvad_train` package: dataset fetchers, the dataset construction pipeline, the smoke fixture export and the docs export |
 | `tools/` | MFA and Kaldi as shallow submodules and `tools/mfa`, the uv project that builds them ([tools/README.md](../../../tools/README.md)) |
-| `benchmarking/` | the benchmark harness: `bench/` (the front), `driver/` (the shared driver), `adapters/<adapter>/` (one uv project per reference system) and `CLAUDE.md`; see the [benchmark harness spec](benchmark-harness.md) |
+| `benchmarking/` | the benchmark harness: `bench/` (the front), `driver/` (the shared driver), `adapters/<adapter>/` (one uv project per adapter; an adapter may serve several rows) and `CLAUDE.md`; see the [benchmark harness spec](benchmark-harness.md) |
 | `docs/` | the thesis, its shared sources and the project documents ([docs/README.md](../../README.md)) |
 | `data/` | git-ignored data and weights; only [data/README.md](../../../data/README.md) is committed |
 | `.claude/` | the project `CLAUDE.md`, settings and the hookify rules (`hookify.*.local.md`) |
@@ -46,7 +46,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 |---|---|
 | `benchmarking/bench` | the front, package `openvad_bench`: dataset preparation, scheduling, scoring (a workspace member) |
 | `benchmarking/driver` | the shared driver, package `openvad_bench_driver`: the `Detector` protocol, chunk loop, causal hold, timer and writer (a workspace member) |
-| `benchmarking/adapters/<adapter>` | one uv project per reference system: `pyproject.toml`, `uv.lock`, `system.toml`, the adapter module and its tests |
+| `benchmarking/adapters/<adapter>` | one uv project per adapter (an adapter may serve several rows): `pyproject.toml`, `uv.lock`, `system.toml`, the adapter module and its tests |
 
 - Tests of `bench` and `driver` mirror their `src/` trees file by file under `tests/`, as in `training/`.
 
