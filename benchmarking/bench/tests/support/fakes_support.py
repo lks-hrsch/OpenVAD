@@ -26,6 +26,7 @@ class FakeProc:
         self.on_finish = on_finish
         self.done = False
         self.terminated = False
+        self.killed = False
 
     def poll(self) -> int | None:
         if self.done:
@@ -40,6 +41,10 @@ class FakeProc:
 
     def terminate(self) -> None:
         self.terminated = True
+        self.done = True
+
+    def kill(self) -> None:
+        self.killed = True
         self.done = True
 
     def wait(self, timeout: float | None = None) -> int:

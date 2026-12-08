@@ -104,8 +104,8 @@ class Job:
 def plan_jobs(rows: list[Row], datasets: list[str], chunks: list[int]) -> list[Job]:
     jobs = []
     for row in rows:
-        for dataset in datasets:
-            for chunk in chunks if row.causal else [None]:
+        for dataset in dict.fromkeys(datasets):
+            for chunk in dict.fromkeys(chunks) if row.causal else [None]:
                 run = current_run_id(row, dataset, chunk)
                 manifest = prepared_dir(dataset) / "manifest.parquet"
                 jobs.append(Job(row, dataset, chunk, run, manifest, runs_dir() / row.name / run, weights_dir(row)))
@@ -118,7 +118,8 @@ def pending_jobs(jobs: list[Job], force: bool) -> list[Job]:
 
 def discard_runs(jobs: list[Job]) -> None:
     for job in jobs:
-        shutil.rmtree(job.out_dir, ignore_errors=True)
+        if job.out_dir.exists():
+            shutil.rmtree(job.out_dir)
 
 
 def split_missing_weights(rows: list[Row]) -> tuple[list[Row], list[str]]:
@@ -185,19 +186,23 @@ class Proc(Protocol):
 
     def terminate(self) -> None: ...
 
+    def kill(self) -> None: ...
+
     def wait(self, timeout: float | None = None) -> int: ...
 
 
 def spawn(command: Sequence[str], cpu: int, log: Path, env: Mapping[str, str]) -> Proc:
     """Start a child that is pinned to `cpu` before it runs, appending its output to `log`."""
-    with log.open("ab") as handle:
-        return subprocess.Popen(
-            command,
-            env=dict(env),
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            preexec_fn=lambda: os.sched_setaffinity(0, {cpu}),
-        )
+    old = os.sched_getaffinity(0)
+    # the child inherits the calling thread's affinity; preexec_fn is unsafe in a front with polars threads
+    os.sched_setaffinity(0, {cpu})
+    try:
+        with log.open("ab") as handle:
+            return subprocess.Popen(
+                command, env=dict(env), stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT
+            )
+    finally:
+        os.sched_setaffinity(0, old)
 
 
 def launch_job(job: Job, cpu: int) -> Proc:
@@ -236,7 +241,10 @@ def run_jobs(
     sleep: Callable[[float], None] = time.sleep,
     poll_seconds: float = 0.5,
 ) -> list[JobResult]:
-    """Run the jobs first in, first out, one cpu each, while their peak memory fits."""
+    """Run the jobs first in, first out, one cpu each, while their peak memory fits.
+
+    `mem_available_mb` is one snapshot taken at the start; it is not read again while jobs run.
+    """
     budget = mem_available_mb - margin_mb
     for job in jobs:  # strict FIFO would wait forever for a job that never fits
         if job.row.peak_rss_mb > budget:
@@ -247,7 +255,7 @@ def run_jobs(
     if not cpus:
         raise ValueError("no cpus to run on")
     pending = deque(jobs)
-    free = sorted(cpus)
+    free = sorted(set(cpus))
     running: list[tuple[Job, int, Proc]] = []
     results: list[JobResult] = []
     try:
@@ -268,11 +276,17 @@ def run_jobs(
                 used += job.row.peak_rss_mb
             if pending or running:
                 sleep(poll_seconds)
-    except BaseException:  # Ctrl-C or an error: no orphans (SIGTERM, then reap)
+    except BaseException:  # Ctrl-C or an error: SIGTERM (`uv` forwards it), reap, SIGKILL after 10 s
         for _, _, proc in running:
             proc.terminate()
         for _, _, proc in running:
-            proc.wait()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                # shortcut: this kills `uv` only, so a driver that ignores SIGTERM outlives it; give each child
+                # its own process group and killpg it if one ever does
+                proc.kill()
+                proc.wait()
         raise
     return results
 

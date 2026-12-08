@@ -21,6 +21,7 @@ from openvad_bench.paths import cache_dir, prepared_dir, runs_dir
 from openvad_bench.schedule import (
     CHUNK_SAMPLES,
     DRIVER_ROOT,
+    Job,
     bench_lock,
     check_cache,
     child_env,
@@ -137,7 +138,7 @@ def test_plan_jobs_is_row_x_dataset_x_chunk_with_non_causal_once(tmp_path):
     write_manifest_stub("librivad-medium", b"a")
     write_manifest_stub("openvad-medium", b"b")
     rows = load_rows(adapters)
-    jobs = plan_jobs(rows, ["librivad-medium", "openvad-medium"], [512, 320])
+    jobs = plan_jobs(rows, ["librivad-medium", "openvad-medium", "librivad-medium"], [512, 320, 512])
     assert [(job.row.name, job.dataset, job.chunk_samples) for job in jobs] == [
         ("pyannote", "librivad-medium", None),
         ("pyannote", "openvad-medium", None),
@@ -183,6 +184,14 @@ def test_force_discards_partial_and_finished_runs(tmp_path):
     assert not done.out_dir.exists()
     assert not partial.out_dir.exists()
     assert not fresh.out_dir.exists()
+
+
+def test_a_failed_removal_is_not_swallowed(tmp_path):
+    (job,) = make_jobs(1, 100, tmp_path)
+    job.out_dir.parent.mkdir(parents=True)
+    job.out_dir.write_text("not a directory")
+    with pytest.raises(NotADirectoryError):
+        discard_runs([job])
 
 
 def test_missing_weights_skip_with_message(tmp_path):
@@ -233,7 +242,7 @@ def test_memory_bound_allows_exactly_two_jobs(tmp_path):
 def test_cpu_bound_gives_every_running_job_its_own_cpu(tmp_path):
     jobs = make_jobs(6, 100, tmp_path)
     launcher = FakeLauncher()
-    run_jobs(jobs, [0, 1, 2], 100_000, launch=launcher, sleep=no_sleep)
+    run_jobs(jobs, [0, 1, 1, 2], 100_000, launch=launcher, sleep=no_sleep)
     assert max(launcher.concurrent_at_start) == 3
     assert [cpu for _, cpu, _ in launcher.launched] == [0, 1, 2, 0, 1, 2]
     for in_use in launcher.cpus_in_use_at_start:
@@ -275,6 +284,44 @@ def test_interrupt_terminates_running_children(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         run_jobs(jobs, [0, 1], 10_000, launch=launcher, sleep=interrupting_sleep)
     assert [proc.terminated for proc in launcher.procs] == [True, True]
+
+
+def test_a_launch_error_terminates_the_running_children(tmp_path):
+    launcher = FakeLauncher(polls_to_finish=99)
+
+    def failing_launch(job: Job, cpu: int) -> FakeProc:
+        if launcher.launched:
+            raise OSError("uv not found")
+        return launcher(job, cpu)
+
+    with pytest.raises(OSError, match="uv not found"):
+        run_jobs(make_jobs(2, 100, tmp_path), [0, 1], 10_000, launch=failing_launch, sleep=no_sleep)
+    assert [proc.terminated for proc in launcher.procs] == [True]
+
+
+class StubbornProc(FakeProc):
+    """Ignores SIGTERM: only `kill` ends it."""
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        if not self.killed:
+            assert timeout is not None  # a wait without a timeout would hang here
+            raise subprocess.TimeoutExpired("job", timeout)
+        return -9
+
+
+def test_a_child_that_ignores_sigterm_is_killed(tmp_path):
+    proc = StubbornProc(99)
+
+    def interrupting_sleep(_: float) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_jobs(make_jobs(1, 100, tmp_path), [0], 10_000, launch=lambda job, cpu: proc, sleep=interrupting_sleep)
+    assert proc.terminated
+    assert proc.killed
 
 
 # launching
@@ -323,12 +370,17 @@ def test_predict_command_for_a_causal_and_a_non_causal_job(tmp_path, monkeypatch
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
 def test_spawn_pins_the_child_to_one_cpu_and_passes_the_env(tmp_path):
-    cpu = max(os.sched_getaffinity(0))
+    before = os.sched_getaffinity(0)
+    cpu = max(before)
     log = tmp_path / "child.log"
-    code = "import os; print(sorted(os.sched_getaffinity(0)), os.environ['OMP_NUM_THREADS'])"
+    code = (
+        "import os; "
+        "print(sorted(os.sched_getaffinity(0)), os.environ['OMP_NUM_THREADS'], os.readlink('/proc/self/fd/0'))"
+    )
     proc = spawn([sys.executable, "-c", code], cpu, log, {**os.environ, "OMP_NUM_THREADS": "1"})
     assert proc.wait(timeout=60) == 0
-    assert log.read_text().strip() == f"[{cpu}] 1"
+    assert os.sched_getaffinity(0) == before
+    assert log.read_text().strip() == f"[{cpu}] 1 /dev/null"
 
 
 def test_launch_job_logs_into_the_run_directory(tmp_path, monkeypatch):
