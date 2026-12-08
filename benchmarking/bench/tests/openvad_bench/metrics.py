@@ -218,6 +218,13 @@ def test_competing_miss_counts_only_overlap_speech():
     assert p_miss(c) == 0.5
 
 
+@pytest.mark.parametrize("restricted", [bg_far, competing_miss])
+@pytest.mark.parametrize("dtype", [np.uint8, np.int64])
+def test_a_competing_array_that_is_not_bool_is_an_error(restricted, dtype):
+    with pytest.raises(TypeError, match="competing must be bool"):
+        restricted(BG_SCORES, BG_LABELS, BG_COMPETING.astype(dtype), 0.5)
+
+
 def test_nan_scores_are_an_error_and_not_ranked_last():
     with pytest.raises(ValueError, match="NaN"):
         auc(f32([0.1, math.nan, 0.8]), u8([0, 1, 1]))

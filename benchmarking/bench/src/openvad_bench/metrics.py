@@ -119,6 +119,7 @@ class Confusion:
 
 
 def confusion(scores: np.ndarray, labels: np.ndarray, threshold: float) -> Confusion:
+    """Counts of the unmasked frames; speech is score >= threshold, inclusive, compared in the scores' dtype."""
     s, speech = _scored(scores, labels)
     called = s >= s.dtype.type(threshold)
     return Confusion(
@@ -150,14 +151,21 @@ def prior(c: Confusion) -> float:
     return _ratio(c.tp + c.fn, c.tp + c.fp + c.tn + c.fn)
 
 
+def _require_bool(competing: np.ndarray) -> np.ndarray:
+    # An integer 0/1 array would make the mask integer, which indexes frames 0 and 1 instead of selecting frames.
+    if competing.dtype != np.bool_:
+        raise TypeError(f"competing must be bool, got {competing.dtype}")
+    return competing
+
+
 def bg_mask(labels: np.ndarray, competing: np.ndarray) -> np.ndarray:
     """Frames where a background talker speaks and the dominant speaker is silent."""
-    return competing & (labels == 0)
+    return _require_bool(competing) & (labels == 0)
 
 
 def overlap_mask(labels: np.ndarray, competing: np.ndarray) -> np.ndarray:
     """Frames where both the dominant speaker and a background talker speak."""
-    return competing & (labels == 1)
+    return _require_bool(competing) & (labels == 1)
 
 
 def bg_far(scores: np.ndarray, labels: np.ndarray, competing: np.ndarray, threshold: float) -> Confusion:
