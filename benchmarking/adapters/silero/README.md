@@ -27,6 +27,19 @@ zero-padded at `flush`, as upstream's `get_speech_timestamps` pads its last chun
 0.5: `get_speech_timestamps(threshold=0.5)` and `VADIterator(threshold=0.5)` in `src/silero_vad/utils_vad.py`; upstream's
 docstring says '"lazy" 0.5 is pretty good for most datasets'.
 
+The harness scores the raw probability at 0.5; upstream's `get_speech_timestamps` also applies an exit threshold of 0.35
+(`threshold - 0.15`), `min_speech_duration_ms` 250, `min_silence_duration_ms` 100 and `speech_pad_ms` 30, which are not
+applied here.
+
+## Parity with upstream
+
+Checked on 2026-12-08 with `silero-vad` 6.3, `onnxruntime` 1.32.0 and `torch` 2.11.0+cpu. The reference is the
+probabilities recorded inside upstream's own `get_speech_timestamps` loop, with the model from
+`load_silero_vad(onnx=True)`. The adapter got three real `librivad-small` files, and the first one again on the same
+detector, as read-only chunks of 320, 512 and 97 samples followed by `flush`. All 12 comparisons were identical in their
+float32 bytes, the zero-padded tail included. A separate run on 20 s of Gaussian noise matched `OnnxWrapper` bit for bit
+over 625 windows.
+
 ## Setup and checks
 
 Run everything from the repository root. The driver refuses to start unless the single-thread variables are set.
@@ -54,3 +67,6 @@ plus 20 percent, rounded up to 10 MB.
 ## Notes
 
 ONNX Runtime runs with one intra-op and one inter-op thread (the Silero speed baseline of the project).
+
+`reset` refuses any rate but 16 kHz. Silero's native 8 kHz path (256-sample window, 32-sample context) is not
+implemented; the 8 kHz conditions are deferred in the [harness spec](../../../docs/project/spec/benchmark-harness.md).
