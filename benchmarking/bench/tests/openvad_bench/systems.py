@@ -178,3 +178,15 @@ def test_adapters_root_is_benchmarking_adapters():
     assert ADAPTERS_ROOT.name == "adapters"
     assert (ADAPTERS_ROOT.parent / "driver").is_dir()
     assert isinstance(ADAPTERS_ROOT, Path)
+
+
+def test_no_adapter_at_all_is_refused(tmp_path):
+    with pytest.raises(SystemExit, match=r"no rows: no \*/system\.toml under"):
+        load_rows(tmp_path)
+
+
+def test_a_binary_row_needs_a_threshold_above_zero(tmp_path):
+    write_adapter(tmp_path, "webrtc", binary=True, default_threshold=0)
+    message = r"webrtc/system\.toml: row 'webrtc': default_threshold must be > 0 for a binary system, got 0"
+    with pytest.raises(ValueError, match=message):
+        load_rows(tmp_path)

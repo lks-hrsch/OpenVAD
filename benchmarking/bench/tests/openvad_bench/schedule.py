@@ -377,10 +377,42 @@ def test_spawn_pins_the_child_to_one_cpu_and_passes_the_env(tmp_path):
         "import os; "
         "print(sorted(os.sched_getaffinity(0)), os.environ['OMP_NUM_THREADS'], os.readlink('/proc/self/fd/0'))"
     )
-    proc = spawn([sys.executable, "-c", code], cpu, log, {**os.environ, "OMP_NUM_THREADS": "1"})
-    assert proc.wait(timeout=60) == 0
+    read, write = os.pipe()  # under pytest's capture fd 0 is already /dev/null: give the child something to inherit
+    saved = os.dup(0)
+    os.dup2(read, 0)
+    try:
+        proc = spawn([sys.executable, "-c", code], cpu, log, {**os.environ, "OMP_NUM_THREADS": "1"})
+        assert proc.wait(timeout=60) == 0
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read, write):
+            os.close(fd)
     assert os.sched_getaffinity(0) == before
     assert log.read_text().strip() == f"[{cpu}] 1 /dev/null"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
+def test_spawn_restores_the_affinity_when_the_start_fails(tmp_path, monkeypatch):
+    before = os.sched_getaffinity(0)
+    cpu = max(before)
+    masks: list[set[int]] = []
+    monkeypatch.setattr(os, "sched_setaffinity", lambda pid, mask: masks.append(set(mask)))
+    with pytest.raises(FileNotFoundError):
+        spawn([str(tmp_path / "no-such-command")], cpu, tmp_path / "child.log", {})
+    assert masks == [{cpu}, before]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
+def test_a_spawned_child_leads_its_own_process_group(tmp_path):
+    proc = spawn(
+        [sys.executable, "-c", "import time; time.sleep(60)"], min(os.sched_getaffinity(0)), tmp_path / "l", {}
+    )
+    assert isinstance(proc, subprocess.Popen)
+    try:
+        assert os.getpgid(proc.pid) == proc.pid
+    finally:
+        proc.kill()
+        proc.wait(timeout=30)
 
 
 def test_launch_job_logs_into_the_run_directory(tmp_path, monkeypatch):

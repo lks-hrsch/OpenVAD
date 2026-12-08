@@ -91,6 +91,8 @@ def load_rows(adapters_root: Path) -> list[Row]:
                     raise ValueError(f"{where}: missing key '{key}' (row '{name}')")
                 if not valid(system[key]):
                     raise ValueError(f"{where}: row '{name}': {key} must be {wanted}, got {system[key]!r}")
+            if system["binary"] and system["default_threshold"] == 0:  # every 0/1 output would be speech
+                raise ValueError(f"{where}: row '{name}': default_threshold must be > 0 for a binary system, got 0")
             if name in rows:
                 first = rows[name].adapter_dir.name
                 raise ValueError(f"row '{name}' is defined in both {first}/system.toml and {where}")
@@ -108,6 +110,8 @@ def load_rows(adapters_root: Path) -> list[Row]:
                 version=system["version"],
                 weights_sha256=system["weights_sha256"],
             )
+    if not rows:
+        raise SystemExit(f"no rows: no */system.toml under {adapters_root}")
     return list(rows.values())
 
 

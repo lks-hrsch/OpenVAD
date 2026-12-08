@@ -9,11 +9,12 @@ import fcntl
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -28,6 +29,7 @@ from openvad_bench_driver.digest import file_sha256
 
 SAMPLE_RATE = 16_000
 CHUNK_SAMPLES = {32: 512, 20: 320}  # chunk length in ms -> samples
+KILL_AFTER_SECONDS = 10.0  # between SIGTERM and SIGKILL when a run is stopped
 DRIVER_ROOT = Path(openvad_bench_driver.__file__).resolve().parents[2]
 
 
@@ -191,6 +193,14 @@ class Proc(Protocol):
     def wait(self, timeout: float | None = None) -> int: ...
 
 
+class _GroupLeader(subprocess.Popen[bytes]):
+    """A child that leads its own process group; `kill` ends the whole group, so also a driver below `uv`."""
+
+    def kill(self) -> None:
+        with suppress(ProcessLookupError):  # nothing of the group is left
+            os.killpg(self.pid, signal.SIGKILL)
+
+
 def spawn(command: Sequence[str], cpu: int, log: Path, env: Mapping[str, str]) -> Proc:
     """Start a child that is pinned to `cpu` before it runs, appending its output to `log`."""
     old = os.sched_getaffinity(0)
@@ -198,9 +208,10 @@ def spawn(command: Sequence[str], cpu: int, log: Path, env: Mapping[str, str]) -
     os.sched_setaffinity(0, {cpu})
     try:
         with log.open("ab") as handle:
-            return subprocess.Popen(
-                command, env=dict(env), stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT
-            )
+            return _GroupLeader(
+                command, env=dict(env), stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )  # fmt: skip
     finally:
         os.sched_setaffinity(0, old)
 
@@ -276,16 +287,17 @@ def run_jobs(
                 used += job.row.peak_rss_mb
             if pending or running:
                 sleep(poll_seconds)
-    except BaseException:  # Ctrl-C or an error: SIGTERM (`uv` forwards it), reap, SIGKILL after 10 s
+    except BaseException:  # Ctrl-C, a stop signal or an error: SIGTERM (`uv` forwards it), then kill each group
         for _, _, proc in running:
             proc.terminate()
-        for _, _, proc in running:
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                # shortcut: this kills `uv` only, so a driver that ignores SIGTERM outlives it; give each child
-                # its own process group and killpg it if one ever does
-                proc.kill()
+        try:
+            for _, _, proc in running:
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=KILL_AFTER_SECONDS)
+        finally:  # a second Ctrl-C ends the grace period; the children are in their own sessions and get none of it
+            for _, _, proc in running:
+                proc.kill()  # also after a clean exit of `uv`: its group may still hold a driver
+            for _, _, proc in running:
                 proc.wait()
         raise
     return results
