@@ -5,10 +5,16 @@
 
 """WebRTC VAD (py-webrtcvad 2.0.10): one 0 or 1 per 30 ms frame, one row per aggressiveness mode (0 to 3)."""
 
+import warnings
 from pathlib import Path
 
 import numpy as np
-import webrtcvad
+
+
+with warnings.catch_warnings():
+    # webrtcvad imports pkg_resources, which warns on every import; setuptools is pinned for it (pyproject.toml)
+    warnings.filterwarnings("ignore", message="pkg_resources is deprecated as an API", category=UserWarning)
+    import webrtcvad
 
 
 SAMPLE_RATE = 16_000
@@ -25,9 +31,9 @@ def to_int16(chunk: np.ndarray) -> np.ndarray:
 class WebRtcDetector:
     """Buffers the stream to 480-sample frames and emits (frame end, 1.0 or 0.0).
 
-    The decision uses the current frame only (the C code keeps a short filter state, but no future audio), so
-    `end_sample` is the frame end and the look-ahead is 0. A tail shorter than 30 ms is dropped, as every upstream
-    example does; the hold carries the last decision over it.
+    The decision uses the current frame and state built from earlier audio, including a hang-over after speech; no
+    later audio, so `end_sample` is the frame end and the look-ahead is 0. A tail shorter than 30 ms is dropped, as
+    every upstream example does; the hold carries the last decision over it.
     """
 
     def __init__(self, system: str, mode: int):
@@ -37,7 +43,7 @@ class WebRtcDetector:
     def reset(self, sample_rate: int) -> None:
         if sample_rate != SAMPLE_RATE:
             raise ValueError(f"webrtc needs 16 kHz audio, got {sample_rate}")
-        self._vad = webrtcvad.Vad(self._mode)  # a new object is the only way to clear the filter state
+        self._vad = webrtcvad.Vad(self._mode)  # a new object is the only way to clear that state
         self._buffer = np.empty(0, "<i2")
         self._consumed = 0
 

@@ -18,8 +18,9 @@ The output is 0 or 1, so the harness reports no AUC, AP, EER or minDCF for these
 ## What a pair means
 
 The native frame is 30 ms (480 samples at 16 kHz), the longest the C code accepts. The adapter buffers the pushed chunks
-and emits `(frame end, 1.0 or 0.0)` per 480 samples. The decision uses the current frame and the C core's own filter
-state, no later audio, so `end_sample` is the frame end and `lookahead_ms` is 0 (`is_speech` takes exactly one frame).
+and emits `(frame end, 1.0 or 0.0)` per 480 samples. The decision uses the current frame and state built from earlier
+audio, including a hang-over after speech; no later audio, so `end_sample` is the frame end and `lookahead_ms` is 0
+(`is_speech` takes exactly one frame).
 A tail shorter than 480 samples is dropped; the causal hold carries the last decision over it.
 
 ## Default threshold
