@@ -75,8 +75,8 @@ def load_detector(adapter: str, system: str, weights_dir: Path) -> Detector:
     if missing:
         raise ValueError(f"{adapter} meta() lacks {', '.join(missing)}")
     lookahead = meta["lookahead_ms"]
-    if isinstance(lookahead, bool) or not isinstance(lookahead, int | float | None):
-        raise ValueError(f"{adapter} meta() lookahead_ms must be a number or None, got {lookahead!r}")
+    if isinstance(lookahead, bool) or not isinstance(lookahead, int | float) or not 0 <= lookahead < math.inf:
+        raise ValueError(f"{adapter} meta() lookahead_ms must be a finite number >= 0, got {lookahead!r}")
     json.dumps(meta)  # fail now, not after hours of prediction
     return detector
 
@@ -235,16 +235,17 @@ def predict(
     buffering_ms = None
     if causal:
         if delay is None:  # all-zero predictions and a delay of 0.0 would look like a result
-            raise RuntimeError(f"{system} is causal but emitted no pair in the whole run; delete {out_dir}")
+            raise RuntimeError(
+                f"{system} is causal but emitted no pair in the whole run; delete the run directory {out_dir}"
+            )
         buffering_ms = delay * 1000 / SAMPLE_RATE
-    lookahead_ms = detector_meta["lookahead_ms"]
     meta = {
         **detector_meta,
         "system": system,  # the row name the front passed, not the adapter's own name
         "chunk_samples": chunk_samples,
         "causal": causal,
         "buffering_delay_ms": buffering_ms,
-        "algorithmic_latency_ms": None if buffering_ms is None or lookahead_ms is None else buffering_ms + lookahead_ms,
+        "algorithmic_latency_ms": None if buffering_ms is None else buffering_ms + detector_meta["lookahead_ms"],
         "chunk_sha256": run_chunk_sha256(rows, chunk_samples),
         "manifest_sha256": file_sha256(manifest),
         "n_files": len(rows),

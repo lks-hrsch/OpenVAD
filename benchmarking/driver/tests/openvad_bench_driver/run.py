@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import re
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -275,18 +276,17 @@ def test_a_part_size_below_one_is_refused(monkeypatch, tmp_path, part_size):
     assert not (tmp_path / "run").exists()
 
 
-@pytest.mark.parametrize("lookahead", ["30", True])
+@pytest.mark.parametrize("lookahead", ["30", True, None, float("nan"), float("inf"), -1.0])
 def test_a_lookahead_that_is_not_a_number_is_refused_before_any_file_is_read(monkeypatch, tmp_path, lookahead):
     detector = WindowDetector(512, meta=default_meta(lookahead_ms=lookahead))
-    with pytest.raises(ValueError, match="lookahead_ms must be a number or None"):
+    with pytest.raises(ValueError, match="lookahead_ms must be a finite number >= 0"):
         run_predict(monkeypatch, tmp_path, detector)
     assert detector.resets == []
 
 
-def test_an_unknown_lookahead_gives_no_algorithmic_latency(monkeypatch, tmp_path):
-    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512, meta=default_meta(lookahead_ms=None)))
-    meta = meta_of(out)
-    assert (meta["lookahead_ms"], meta["buffering_delay_ms"], meta["algorithmic_latency_ms"]) == (None, 8.0, None)
+def test_an_integer_lookahead_of_zero_is_accepted(monkeypatch, tmp_path):
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512, meta=default_meta(lookahead_ms=0)))
+    assert meta_of(out)["algorithmic_latency_ms"] == 8.0
 
 
 def test_chunk_sha256_of_a_non_causal_empty_file_has_no_chunk():
@@ -295,7 +295,8 @@ def test_chunk_sha256_of_a_non_causal_empty_file_has_no_chunk():
 
 
 def test_a_causal_system_that_never_emits_is_refused(monkeypatch, tmp_path):
-    with pytest.raises(RuntimeError, match=r"^fake is causal but emitted no pair"):
+    message = r"^fake is causal but emitted no pair.*delete the run directory " + re.escape(str(tmp_path / "run"))
+    with pytest.raises(RuntimeError, match=message):
         run_predict(monkeypatch, tmp_path, ScriptedDetector([]))
     assert not (tmp_path / "run" / "meta.json").exists()
 
