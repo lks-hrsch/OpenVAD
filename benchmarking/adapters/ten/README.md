@@ -97,7 +97,7 @@ Ryzen 9 7900X, `powersave` governor, boost on, one pinned core, thread CPU time,
 - 16 kHz only: `reset` refuses other rates, and upstream's README says other rates must be resampled to 16 kHz. The 8 kHz
   conditions are deferred in the [harness spec](../../../docs/project/spec/benchmark-harness.md).
 - The upstream wrapper drops the return code of `ten_vad_process`. The adapter sets a ctypes `errcheck` on it, so a
-  failed native call raises `RuntimeError`.
+  non-zero return code raises `RuntimeError`.
 - Linux x86_64 needs `libc++.so.1` and `libc++abi.so.1`. `nix develop` provides them through the flake devShell.
   Without Nix, install them (Debian: `apt install libc++1`).
 - On NixOS outside the devShell, numpy also needs `libstdc++`, so `libc++` alone is not enough. With a shell that

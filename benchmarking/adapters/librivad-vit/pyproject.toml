@@ -1,0 +1,52 @@
+[project]
+name = "openvad-adapter-librivad-vit"
+version = "0.1.0"
+description = "Benchmark adapter librivad-vit (see README.md)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "openvad-bench-driver",
+    "torch==2.11.0",
+    "einops==0.8.2",
+    "scipy==1.18.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+openvad-bench-driver = { path = "../../driver", editable = true }
+# CPU wheels on Linux; macOS takes PyPI's
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "UP", "B", "NPY", "I", "SIM", "N", "RUF", "PT", "C4"]
+
+[tool.ruff.lint.isort]
+force-single-line = false
+lines-after-imports = 2
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+# Test files mirror the implementation tree and keep its file names.
+python_files = ["*.py"]
+testpaths = ["tests"]

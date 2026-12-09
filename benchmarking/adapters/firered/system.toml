@@ -11,7 +11,7 @@ lookahead_ms = 0.0
 lookahead_source = "arXiv 2603.10420 section 4.3: streaming VAD uses look-ahead order 0 (causal inference)"
 default_threshold = 0.5
 default_threshold_source = "0.5 applies when the user sets nothing: FireRedStreamVadConfig.speech_threshold (fireredvad/stream_vad.py:24) and the fireredvad --task stream_vad command (fireredvad/bin/fireredvad_cli.py:31); arXiv 2603.10420 section 7.2 evaluates at 0.5. The streaming examples use 0.4: the upstream README and the argparse default in fireredvad/bin/stream_vad.py:40"
-peak_rss_mb = 300
+peak_rss_mb = 310
 module = "openvad_adapter_firered"
 
 [[row]]

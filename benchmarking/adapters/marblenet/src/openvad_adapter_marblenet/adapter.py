@@ -20,10 +20,10 @@ from nemo.collections.asr.models import EncDecFrameClassificationModel
 from nemo.utils import logging as nemo_logging
 
 from ._download import fetch_file, require_file
+from ._placement import FRAME, pairs
 
 
 SAMPLE_RATE = 16_000
-FRAME = 320  # 20 ms output frames: a stride-2 first convolution on 10 ms features
 MIN_SAMPLES = 512  # shorter inputs crash the STFT reflect padding, so they are zero-padded to this length
 VERSION = "2.3.0"
 REVISION = "9d25eb877d9edab5101ccc843edd04787a6c72c4"  # nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0 on Hugging Face
@@ -65,10 +65,7 @@ class MarbleNetDetector:
         with torch.inference_mode():
             logits = self._model(input_signal=signal, input_signal_length=torch.tensor([signal.shape[1]]))
             probs = torch.softmax(logits, dim=-1)[0, :, 1].numpy()  # class 1 is speech, as in upstream's vad_utils
-        frames = -(-n // FRAME)  # the hops that start inside the file; the model returns n // FRAME + 1
-        if len(probs) < frames:
-            raise RuntimeError(f"MarbleNet returned {len(probs)} frames for {n} samples, expected at least {frames}")
-        return [(min(n, FRAME * (i + 1)), float(probs[i])) for i in range(frames)]
+        return pairs(n, probs)
 
     def meta(self) -> dict:
         return {

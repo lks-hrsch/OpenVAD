@@ -23,18 +23,27 @@ Kaldi file input, will not work in this environment.
 ## What a pair means
 
 The preprocessor is a 25 ms window, 10 ms stride, 80-bin mel front end without normalisation; the first convolution has
-stride 2, so there is one output frame per 20 ms. The probability is `softmax(logits)[..., 1]`. Output frame i describes
-samples `[320 i, 320 (i + 1))`, which is where upstream's `vad_utils.binarization` places it, and `end_sample` is that hop
-end, clipped to the file length. On the 10 ms grid each probability therefore covers the two frames of its own hop, as in
-upstream's placement.
+stride 2, so there is one output frame per 20 ms. The probability is `softmax(logits)[..., 1]`.
 
-The model returns n // 320 + 1 frames for n samples. The adapter emits the ceil(n / 320) frames whose hop starts inside
-the file, so it drops upstream's last frame when n is a multiple of 320, and it raises if the model returns fewer.
+**Placement.** Output frame i describes samples `[320 i, 320 (i + 1))`, the interval NeMo's own timestamps give it:
+`vad_utils.binarization` turns a run of speech frames a to b into the segment from `20 a` to `20 (b + 1)` ms, and
+`align_labels_to_frames` pairs frame i with the 10 ms labels `2 i` and `2 i + 1`. `end_sample` is that hop end, clipped to
+the file length, so on the 10 ms grid each probability covers the grid frames of its own hop (one for a clipped last hop).
+NeMo's other code reads a frame as an instant: its default evaluation labels (`frame_vad_infer_load_manifest`, 20 ms
+labels) and `convert_labels_to_speech_segments` take frame i as the state at sample `320 i`, which is also the middle of
+the receptive field. Where upstream's readings differ, the placement follows the interval its own timestamps give the
+frame. The instant reading would stamp `min(n, 320 i + 240)`; it differs from the shipped placement on every odd grid frame.
 
-NeMo 2.3.0 offers no streaming mode for this model, and the receptive field reaches about 1.45 s into the future and 1.44 s
-into the past (measured on a 12 s signal by changing audio far from one frame and watching the output). So the system is
-whole-file and labelled non-causal, as the [harness spec](../../../docs/project/spec/benchmark-harness.md) records. A
-block-wise emulation with a fixed 1.5 s margin would be causal with about 1.5 s of latency; it is not built (owner, 2026-12-08).
+The model returns n // 320 + 1 frames for n samples (2 for inputs under 512 samples, which are zero-padded). The adapter
+emits the ceil(n / 320) frames whose hop starts inside the file, so it drops upstream's last frame when n is a multiple of
+320, and it raises if the model returns fewer.
+
+NeMo 2.3.0 offers no streaming mode for this model, and the receptive field is symmetric: output frame i depends on audio
+from 1.45 s before to 1.45 s after sample `320 i` (feature frames `2 i - 145` to `2 i + 145` of the 10 ms front end, plus
+its 25 ms window), measured as the gradient support of one frame on the real model, with symmetric padding in all 20
+convolutions. So the system is whole-file and labelled non-causal, as the
+[harness spec](../../../docs/project/spec/benchmark-harness.md) records. A block-wise emulation with a fixed 1.5 s margin
+would be causal with about 1.5 s of latency; it is not built (owner, 2026-12-08).
 `push` only collects; `flush` runs the model once. Inputs shorter than 512 samples are zero-padded, because the STFT reflect
 padding rejects them.
 
@@ -116,3 +125,5 @@ nothing is redistributed. "Loaded" means imported while the adapter builds its d
 | `num2words` 0.5.14 | LGPL | `nemo_toolkit[asr]` | no |
 
 `certifi` and `tqdm` are under MPL-2.0, the licence of this repository.
+
+The bundled runtime libraries of the wheels are listed in [../README.md](../README.md).

@@ -6,7 +6,8 @@
 """The four standard checks of every adapter. Copied from benchmarking/adapters/_template; edit nothing per adapter.
 
 Weights are read from $OPENVAD_DATA_DIR/models/<adapter directory> (default: the repository's data/); an adapter that
-needs weights skips every test that builds a detector until `just bench-fetch` has put them there.
+needs weights skips every test that builds a detector until `just bench-fetch` has put them there. With
+OPENVAD_ADAPTER_REQUIRE_WEIGHTS set (`just check-adapters` does) a missing weights directory fails them instead.
 """
 
 import bisect
@@ -22,6 +23,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 from openvad_bench_driver import stream_file
+from openvad_bench_driver.run import REQUIRED_META
+from openvad_bench_driver.timing import CPU_WALL_LIMIT
+from openvad_bench_driver.verify import CHUNK_SIZES
 
 
 ROOT = Path(__file__).resolve().parents[2]  # the adapter directory
@@ -31,9 +35,7 @@ MODULE = import_module(SPEC["module"])
 ROWS = [row["name"] for row in SPEC["row"]]
 CAUSAL = SPEC["causal"]
 SAMPLE_RATE = 16_000
-CHUNKS = (512, 320, 97)  # the driver's verify sizes; a non-causal system gets the whole file in one push
-CPU_SLACK_SECONDS = 0.01  # clock noise on streams this short, on top of the driver's factor 1.05
-REQUIRED_META = ("system", "version", "weights_sha256", "runtime", "causal", "lookahead_ms", "default_threshold")
+CPU_SLACK_SECONDS = 0.01  # clock noise on streams this short, on top of the driver's CPU_WALL_LIMIT
 KEYS = [
     *("upstream", "pin", "version", "code_licence", "weights_licence", "weights_sha256", "needs_weights"),
     *("causal", "binary", "lookahead_ms", "lookahead_source", "default_threshold", "default_threshold_source"),
@@ -48,7 +50,10 @@ def weights_dir() -> Path:
 
 def detector(row: str):
     if SPEC["needs_weights"] and not weights_dir().is_dir():
-        pytest.skip(f"no weights in {weights_dir()}: run `just bench-fetch {row}`")
+        message = f"no weights in {weights_dir()}: run `just bench-fetch {row}`"
+        if os.environ.get("OPENVAD_ADAPTER_REQUIRE_WEIGHTS"):
+            pytest.fail(message)
+        pytest.skip(message)
     return MODULE.make_detector(weights_dir(), **MODULE.SYSTEMS[row])
 
 
@@ -79,7 +84,7 @@ def calling_thread_only():
     thread, process = time.thread_time(), time.process_time()  # the thread clock first and last, as in the driver
     yield
     process, thread = time.process_time() - process, time.thread_time() - thread
-    assert process <= 1.05 * thread + CPU_SLACK_SECONDS, (
+    assert process <= CPU_WALL_LIMIT * thread + CPU_SLACK_SECONDS, (
         f"{process:.3f} s of CPU, {thread:.3f} s of it on the calling thread. Run inference on the calling thread "
         "(ONNX Runtime intra_op_num_threads = 1, torch.set_num_threads(1)) and export the single-thread variables of "
         "README.md before pytest starts (a NumPy BLAS pool cannot be capped after import)."
@@ -114,7 +119,7 @@ def test_meta_matches_system_toml(row):
 @pytest.mark.parametrize("row", ROWS)
 def test_pairs_are_valid_and_do_not_depend_on_the_chunking(row):
     det, x = detector(row), audio()
-    chunks = CHUNKS if CAUSAL else (None,)
+    chunks = CHUNK_SIZES if CAUSAL else (None,)  # a non-causal system gets the whole file in one push
     with calling_thread_only():
         runs = [stream(det, x, chunk) for chunk in chunks]
         stream(det, 2 * audio(seed=1), chunks[0])  # other audio, so that what reset() misses is not a fresh state

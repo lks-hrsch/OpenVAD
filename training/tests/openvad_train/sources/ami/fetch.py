@@ -4,6 +4,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import hashlib
+import itertools
+import time
+import types
 import zipfile
 
 import pytest
@@ -42,7 +45,8 @@ def _fake_ami(monkeypatch, meetings: dict[str, int], members: dict[str, bytes], 
     def fake_download(url, dest, **_):
         dest.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(dest, "w") as z:
-            z.writestr("corpusResources/meetings.xml", xml)
+            # A ZipInfo has a fixed date; a bare name takes the clock, so a later rewrite would hash differently.
+            z.writestr(zipfile.ZipInfo("corpusResources/meetings.xml"), xml)
         return dest
 
     def fake_download_ranges(url, dest, **_):
@@ -143,6 +147,10 @@ def test_ami_first_fetch_records_both_sha256s_and_a_pin_is_checked(monkeypatch, 
 
 
 def test_ami_resumed_after_a_crash_still_records_the_first_fetch_hash(monkeypatch, capsys):
+    # A zip member holds the clock (to two seconds): this one moves two seconds per member, as a boundary would.
+    ticks = itertools.count(1_800_000_000, 2)
+    clock = types.SimpleNamespace(time=lambda: float(next(ticks)), localtime=time.localtime)
+    monkeypatch.setattr(zipfile, "time", clock)
     fetched = _fake_ami(monkeypatch, {"ES2002a": 1}, {"ES2002a/audio/ES2002a.Headset-0.wav": b"x"})
     monkeypatch.setattr(ami, "AMI_SHA256", {})
     write_manifest = crash_at_manifest(monkeypatch, ami)
