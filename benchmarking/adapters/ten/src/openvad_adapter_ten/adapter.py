@@ -8,6 +8,7 @@
 Isolated on purpose (ADR 0003): the licence is Apache-2.0 plus Agora's conditions, see README.md.
 """
 
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
@@ -66,7 +67,7 @@ class TenDetector:
             "system": "ten",
             "version": VERSION,
             "weights_sha256": "none",
-            "runtime": f"ten-vad {VERSION} (libten_vad, C++)",
+            "runtime": f"ten-vad {metadata.version('ten-vad')} (libten_vad, C++)",
             "causal": True,
             "lookahead_ms": 0.0,
             "default_threshold": THRESHOLD,

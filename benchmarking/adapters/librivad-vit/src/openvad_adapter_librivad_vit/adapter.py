@@ -17,7 +17,8 @@ import torch
 
 from ._download import fetch_file, require_file
 from ._kwt import build_model
-from ._mfcc import SHIFT, WINDOW, mfcc_features
+from ._mfcc import WINDOW, mfcc_features
+from ._placement import pairs
 
 
 SAMPLE_RATE = 16_000
@@ -45,9 +46,7 @@ def local_name(checkpoint: str) -> str:
 
 
 class ViTDetector:
-    """MFCC frame i covers samples [160 i, 160 i + 400), the window its upstream label is the majority of; its pair is
-    stamped with that window's end `160 i + 400`, so the driver's hold puts it on grid frame i + 1, where the window is
-    centred (README, "What a pair means"). Every window end lies inside the file."""
+    """Output frame i is stamped with the end of its MFCC window (see _placement.py)."""
 
     def __init__(self, system: str, checkpoint: str, model: torch.nn.Module):
         self._system, self._checkpoint, self._model = system, checkpoint, model
@@ -80,8 +79,7 @@ class ViTDetector:
                 logits = self._model(torch.from_numpy(padded[start : start + SEQUENCE]).unsqueeze(0))
                 probs.append(torch.softmax(logits, dim=-1)[:, 1].numpy())  # class 1 is speech
         speech = np.concatenate(probs)[:frames]
-        # min() is a guard and never binds: 160 i + 400 <= n for every frame frame_count allows
-        return [(min(n, SHIFT * i + WINDOW), float(p)) for i, p in enumerate(speech)]
+        return pairs(n, speech)
 
     def meta(self) -> dict:
         return {

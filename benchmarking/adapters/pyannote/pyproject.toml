@@ -7,7 +7,7 @@ dependencies = [
     "openvad-bench-driver",
     "pyannote.audio==4.2.0",
     # fetch imports it directly; pyannote.audio brings it in as well
-    "huggingface-hub>=2.6",
+    "huggingface-hub==2.6.0",
     # torchaudio must be the same release as torch (the two are built together); the CPU index and PyPI both carry 2.11.0
     "torch==2.11.0",
     "torchaudio==2.11.0",
@@ -25,7 +25,7 @@ environments = [
 
 # torchcodec is excluded: its Linux wheel bundles NVIDIA's libnvjpeg under the CUDA EULA. pyannote.audio imports it only
 # for audio decoding, which the adapter never uses (it passes waveforms), and tolerates its absence. The marker never
-# matches, which drops it (controller, 2026-12-09).
+# matches, which drops it.
 override-dependencies = ["torchcodec; sys_platform == 'never'"]
 
 [tool.uv.sources]

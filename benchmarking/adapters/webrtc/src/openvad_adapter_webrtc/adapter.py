@@ -6,6 +6,7 @@
 """WebRTC VAD (py-webrtcvad 2.0.10): one 0 or 1 per 30 ms frame, one row per aggressiveness mode (0 to 3)."""
 
 import warnings
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
@@ -64,7 +65,7 @@ class WebRtcDetector:
             "system": self._system,
             "version": VERSION,
             "weights_sha256": "none",
-            "runtime": f"py-webrtcvad {VERSION} (C)",
+            "runtime": f"py-webrtcvad {metadata.version('webrtcvad')} (C)",
             "causal": True,
             "lookahead_ms": 0.0,
             "default_threshold": 0.5,

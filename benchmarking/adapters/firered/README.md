@@ -87,8 +87,8 @@ uv run --project benchmarking/adapters/firered ruff format --check benchmarking/
 ## Measured
 
 Peak resident memory on 2026-12-08 (`measure_rss.sh firered firered 512 320`, streaming `predict` on 11 files of
-`librivad-small`): 242.5 MB at chunk 512, 244.5 MB at chunk 320. `peak_rss_mb = 300` in `system.toml` is the larger peak
-plus 20 percent, rounded up to 10 MB.
+`librivad-small`): 242.5 MB at chunk 512, 244.5 MB at chunk 320; an earlier run of the same command peaked at 255.9 MB.
+`peak_rss_mb = 310` in `system.toml` is the largest peak plus 20 percent, rounded up to 10 MB.
 
 ## Notes
 

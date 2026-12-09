@@ -8,7 +8,7 @@ bound**: it runs on the whole file and gets no speed figure.
 | | |
 |---|---|
 | Project | https://huggingface.co/pyannote/segmentation-3.0 and https://github.com/pyannote/pyannote-audio |
-| Pin | `pyannote.audio==4.2.0` (wheel SHA-256 `8ad0b9e4d7dacbe2d9bc20871d0435379edd0a8a6f257e7bb92bebf3e0f47fc3`), `huggingface-hub>=2.6`, `torch==2.11.0`, `torchaudio==2.11.0` (CPU wheels on Linux); `torchcodec` is excluded, see Dependency licences |
+| Pin | `pyannote.audio==4.2.0` (wheel SHA-256 `8ad0b9e4d7dacbe2d9bc20871d0435379edd0a8a6f257e7bb92bebf3e0f47fc3`), `huggingface-hub==2.6.0`, `torch==2.11.0`, `torchaudio==2.11.0` (CPU wheels on Linux); `torchcodec` is excluded, see Dependency licences |
 | Code licence | MIT |
 | Weights | Hugging Face `pyannote/segmentation-3.0` at revision `e66f3d3b9eb0873085418a7b813d3b369bf160bb`, **gated**: `pytorch_model.bin`, 5,905,440 bytes, SHA-256 `da85c29829d4002daedd676e012936488234d9255e65e86dfab9bec6b1729298` |
 | Weights licence | MIT, behind a Hugging Face access form |
@@ -38,9 +38,9 @@ grid frame's time is its centre, `160 f + 80`: it gets the model frame whose mid
 swap at the point halfway between their middles, `270 i + 630.5`; grid centres are whole samples, so there is no tie. The
 driver's non-causal hold keys a grid frame by its end, which is its centre plus 80 samples, and takes the first pair whose
 `end_sample` reaches it. So frame i must carry `end_sample = min(270 i + 630 + 80, n_samples) = min(270 i + 710, n_samples)`,
-and frame i serves the grid ends in `(270 i + 440, 270 i + 710]`. The plan's `270 (i + 1)` puts every frame 440 samples
-(27.5 ms) before that, and the first round's `270 i + 630` (the same lookup keyed by the grid frame's end) 80 samples (5 ms);
-neither was kept. See "Parity with upstream" for the counts.
+and frame i serves the grid ends in `(270 i + 440, 270 i + 710]`. The hop end `270 (i + 1)` would put every frame 440
+samples (27.5 ms) before that, and `270 i + 630` (the same lookup keyed by the grid frame's end) 80 samples (5 ms). See
+"Parity with upstream" for the counts.
 
 Frames that serve no grid end inside the file describe padding only and are dropped: the adapter emits
 `max(1, ceil((n - 440) / 270))` pairs, only the last of which is clipped to the file length. The model returns `ceil(n / 270)`
@@ -81,8 +81,8 @@ keys on).
 | `end_sample` rule | frames, by centre | decisions, by centre | frames, by end | decisions, by end |
 |---|---|---|---|---|
 | `270 i + 710` (shipped) | 0 | 0 | 1,100 | 3 |
-| `270 i + 630` (first round: the lookup keyed by the grid end) | 1,098 | 3 | 2 | 0 |
-| `270 (i + 1)` (the plan's) | 3,706 | 20 | 3,707 | 17 |
+| `270 i + 630` (the lookup keyed by the grid end) | 1,098 | 3 | 2 | 0 |
+| `270 (i + 1)` (the hop end) | 3,706 | 20 | 3,707 | 17 |
 | `270 i + 765` (Binarize holds frame i from its middle to the next one) | 686 | 2 | 1,786 | 5 |
 
   The shipped rule is the exact counterpart of upstream's lookup at the grid frame's centre. The 1,100 frames by end are
@@ -90,7 +90,7 @@ keys on).
   The two frames of the `270 i + 630` row by end are the tail of the file, where that row reuses the shipped rule's pairs.
 - **Score.** Upstream's pipeline score is a vote share of hard decisions, the harness uses the soft probability, so values
   are not comparable; decisions at 0.5 differ in 68 of 3,720 frames (1.8 percent) for the shipped rule (by centre), 84 for
-  the plan's rule and 68 for the Binarize rule. That is the score definition, not the placement.
+  the hop-end rule and 68 for the Binarize rule. That is the score definition, not the placement.
 
 ## Setup and checks
 
@@ -121,8 +121,8 @@ Peak resident memory on 2026-12-09 (`measure_rss.sh pyannote pyannote none`, who
 `librivad-small` including the longest, 647,300 samples): 557.0 MB. `peak_rss_mb = 670` in `system.toml` is that peak plus 20
 percent, rounded up to 10 MB. `Inference` runs 10 s windows in batches of 8, so memory grows only slowly with the file
 (the waveform, the aggregation arrays and the output): on synthetic noise, one thread, the peak was 542 MB for 40 s, 584 MB
-for 5 min and 656 MB for 15 min, against 429 MB after loading the model. Plan 07b checks the figure against the longest
-medium file.
+for 5 min and 656 MB for 15 min, against 429 MB after loading the model. The figure has not been checked on medium files
+longer than the longest `librivad-small` file.
 
 ## Notes
 
@@ -132,22 +132,18 @@ Files shorter than 10 s are zero-padded by `Inference`; the adapter accepts any 
 
 ### Dependency licences
 
-All 104 distinct packages of the previous lock were listed with their licences; none is GPL, AGPL, evaluation-only or
-unlicensed. One needed a ruling: `torchcodec` 1.0.0 (BSD-3-Clause) bundles NVIDIA's `libnvjpeg` under the CUDA EULA in its
-Linux wheel, so `pyproject.toml` excludes it with `override-dependencies` (controller, 2026-12-09). pyannote.audio imports it
-only for audio decoding, which the adapter never uses, and tolerates its absence (it warns, see above). The lock now has
-105 entries, 103 distinct packages (`torch` and `torchaudio` appear once per platform). uv fetches the packages into this
-adapter's own environment; nothing is redistributed. "Loaded" means imported by `import openvad_adapter_pyannote`.
+The lock has 105 entries, 103 distinct packages (`torch` and `torchaudio` appear once per platform). All were listed with
+their licences; none is GPL, AGPL, evaluation-only or unlicensed. One needed a ruling: `torchcodec` 1.0.0 (BSD-3-Clause)
+bundles NVIDIA's `libnvjpeg` under the CUDA EULA in its Linux wheel, so `pyproject.toml` excludes it with
+`override-dependencies`. pyannote.audio imports it only for audio decoding, which the adapter never uses, and tolerates its
+absence (it warns, see above). uv fetches the packages into this adapter's own environment; nothing is redistributed. The
+bundled runtime libraries of the wheels are listed in [../README.md](../README.md). "Loaded" means imported by
+`import openvad_adapter_pyannote`.
+
+These packages of the locked set need a note:
 
 | Package | Licence | Required by | Loaded |
 |---|---|---|---|
 | `certifi` 2026.11.20 | MPL-2.0 | `requests` | yes |
 | `tqdm` 4.70.1 | MPL-2.0 AND MIT | `pyannote.audio` | yes |
 | `primePy` 1.3 | MIT (PyPI classifier and GitHub; the wheel has no licence file) | `torch-pitch-shift` | yes |
-| `numpy` 2.5.5 | BSD-3-Clause; bundles OpenBLAS (BSD-3-Clause) | `pyannote.audio` and others | yes |
-| `scipy` 1.18.1 | BSD-3-Clause; bundles `libgfortran` (GPL-3.0 with the GCC Runtime Library Exception) and `libquadmath` (LGPL-2.1-or-later) | `pyannote.audio` and others | yes |
-| `scikit-learn` 1.9.1 | BSD-3-Clause; bundles `libgomp` (GPL-3.0 with the GCC Runtime Library Exception) | `pyannote.audio` | no |
-| `torch` 2.11.0+cpu | BSD-3-Clause; ships `libgomp` (same exception) | adapter | yes |
-
-`soundfile` 0.14.0, a dependency of the driver, is BSD-3-Clause and its wheel bundles libsndfile (LGPL-2.1). `pillow`'s
-wheel bundles libraries such as libjpeg-turbo, libpng and libwebp under their own permissive licences.

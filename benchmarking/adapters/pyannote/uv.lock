@@ -736,7 +736,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "huggingface-hub", specifier = ">=2.6" },
+    { name = "huggingface-hub", specifier = "==2.6.0" },
     { name = "openvad-bench-driver", editable = "../../driver" },
     { name = "pyannote-audio", specifier = "==4.2.0" },
     { name = "torch", marker = "sys_platform != 'linux'", specifier = "==2.11.0" },
