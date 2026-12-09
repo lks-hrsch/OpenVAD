@@ -24,6 +24,7 @@ from openvad_bench import prepare, schedule, speed, systems
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
 from openvad_train.dataset.labels import frame_count
+from prepared_support import librivad_files
 
 
 # run
@@ -564,3 +565,13 @@ def test_the_speed_table_counts_only_the_current_prediction_runs_for_peak_memory
     assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
     line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
     assert line.split(" | ")[6] == "410"
+
+
+def test_speed_needs_no_accuracy_dataset_and_shows_no_peak_memory_without_one(monkeypatch, tmp_path, capsys):
+    only_small = {"librivad-small": librivad_files(("Babble",), (0,))}
+    make_scene(monkeypatch, tmp_path, datasets=only_small)  # the share before any `run`: one prepared dataset
+    monkeypatch.setattr(speed, "launch_unit", FakeCampaign())
+    two_ccds(monkeypatch)
+    assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
+    assert line.split(" | ")[6] == "n/a"
