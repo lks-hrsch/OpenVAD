@@ -34,9 +34,12 @@ the last pairs end a few frames before the file does and the hold carries the la
 `end_sample` lies inside the file.
 
 A frame's label upstream is the majority over its 25 ms window, whose centre (12.5 ms after the window start) lies in grid
-frame i + 1, one 10 ms step after the hop-end placement. Placing each pair by its window end or centre instead would move every
-probability one grid frame and change 28 of the 3,549 decisions at 0.5 on the three parity files below. The hop-end rule is
-the plan's; it is kept, and the choice is open to the owner.
+frame i + 1. Measured with upstream's own `mfcc` majority vote on 200 random step-label sequences (1,950 transitions): its
+label of MFCC frame i differs from the 10 ms grid label of frame i in 1,455 of 199,600 frames, from that of frame i + 1 in
+493, of frame i + 2 in 2,443 and of frame i - 1 in 3,401. So the hop-end rule puts each probability about one grid frame
+(10 ms) before the labels the model was trained on. Stamping the window end `160 i + 400` instead (grid frame i + 1, always
+inside the file) would change 28 of the 3,549 decisions at 0.5 on the three parity files below. The hop-end rule is the plan's
+and is kept; the choice is the owner's.
 
 The trained model uses `PreNorm`: upstream passes `pre_norm='False'`, a non-empty string, so the switch is truthy. The state
 dictionary loads either way, only the output differs, so `build_model` fixes `PreNorm`.
@@ -65,8 +68,9 @@ extracted with `ast`; upstream's scripts are never imported or run), by a scratc
   file, and a 399-sample file gives none.
 - Scores: on three real `librivad-small` files (166,960, 166,960 and 233,800 samples) all 3,543 probabilities equal the
   scores of upstream's window loop bit for bit, so 0 decisions differ at 0.5.
-- Placement: the driver's hold (`end_sample` rule) puts the 3,549 grid frames of those files exactly where upstream's own
-  frame order puts them: 0 differing frames and 0 differing decisions.
+- Placement: the driver's hold (`end_sample` rule) puts the 3,549 grid frames of those files exactly where "MFCC frame f is
+  grid frame f" puts them: 0 differing frames and 0 differing decisions. This holds by construction (the reference is the
+  same rule), so it checks the hold arithmetic, not upstream's placement; the label measurement above is that check.
 
 ## Setup and checks
 
@@ -95,14 +99,15 @@ rounded up to 10 MB.
 
 Memory grows with file length, because the features of the whole file are computed in one piece: 252 MB after loading the
 model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise). Plan 07b
-checks the figure against the longest file of the medium datasets. Inference is fast: about 0.5 s for 40 s of audio.
+checks the figure against the longest file of the medium datasets.
 
 ## Notes
 
 A non-causal system gets no speed figure, so there is no timing for this row.
 
-Upstream's `mfcc` prints `Mismatch Label and feature frames` when run by a parity check; it is harmless (the label has
-one frame more than the features it is cut to).
+Upstream's `mfcc` prints `Mismatch Label and feature frames` when run by a parity check; it is harmless: with SciPy 1.11 or
+later `stats.mode` returns a 1-D array, so upstream's label check compares 1 with the frame count. The features are not
+affected.
 
 ### Dependency licences
 
