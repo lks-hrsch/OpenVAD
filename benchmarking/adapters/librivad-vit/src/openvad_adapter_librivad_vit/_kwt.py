@@ -6,8 +6,10 @@
 # Adapted from Eval-ViT-MFCC/KWT3_vad.py of https://github.com/zhenghuatan/LibriVAD (commit
 # 29234bb66e04cd98281dfa7d4667edb3ed39bbc7, MIT, Copyright (c) 2026 Ioannis Stylianou, Achintya Sarkar and
 # Zheng-Hua Tan), which adapts the KWT code of https://github.com/wdjose/keyword-transformer (MIT, Copyright (c) 2021
-# Williard Joshua Jose). The licence text is in NOTICE. Changes: only the model classes are kept, and the PostNorm
-# variant and the `pre_norm` switch are removed (see `build_model`); parameter names and the forward pass are unchanged.
+# Williard Joshua Jose), itself adapted from the Vision Transformer of https://github.com/lucidrains/vit-pytorch (MIT,
+# Copyright (c) 2020 Phil Wang). The licence text is in NOTICE. Changes: only the model classes are kept, and the
+# PostNorm variant and the `pre_norm` switch are removed (see `build_model`); parameter names and the forward pass are
+# unchanged.
 """The keyword transformer (KWT) the LibriVAD ViT-MFCC checkpoints were trained with."""
 
 import torch

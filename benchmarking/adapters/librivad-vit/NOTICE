@@ -1,11 +1,16 @@
-This adapter vendors code from two MIT-licensed projects (see the headers of src/openvad_adapter_librivad_vit/_kwt.py
+This adapter vendors code from three MIT-licensed projects (see the headers of src/openvad_adapter_librivad_vit/_kwt.py
 and _mfcc.py). Their licence text follows.
 
-LibriVAD (https://github.com/zhenghuatan/LibriVAD), Eval-ViT-MFCC/KWT3_vad.py and Eval-ViT-MFCC/mfcc.py:
+LibriVAD (https://github.com/zhenghuatan/LibriVAD), Eval-ViT-MFCC/KWT3_vad.py, Eval-ViT-MFCC/mfcc.py and
+Eval-ViT-MFCC/auc_bdnn.py:
 Copyright (c) 2026 Ioannis Stylianou, Achintya Sarkar and Zheng-Hua Tan
 
 Keyword transformer (https://github.com/wdjose/keyword-transformer), the origin of the ViT code in KWT3_vad.py:
 Copyright (c) 2021 Williard Joshua Jose
+
+vit-pytorch (https://github.com/lucidrains/vit-pytorch, vit_pytorch/vit.py), from which the keyword transformer adapts its
+Vision Transformer classes:
+Copyright (c) 2020 Phil Wang
 
 MIT License
 

@@ -8,7 +8,7 @@ needs_weights = true
 causal = false
 binary = false
 lookahead_ms = 0.0
-lookahead_source = "Eval-ViT-MFCC/mfcc.py: whole-file peak normalisation and per-file mean and variance normalisation of the MFCCs, then non-overlapping 100-frame windows; the system is whole-file and non-causal, so the figure is not used"
+lookahead_source = "Eval-ViT-MFCC/mfcc.py: MFCC frame i is the 25 ms window [160 i, 160 i + 400) and end_sample is that window's end, so end_sample lies 0 ms past the audio the probability describes; the whole-file peak normalisation and per-file mean and variance normalisation make the system non-causal (causal = false), which is not look-ahead, and no latency is derived from the figure"
 default_threshold = 0.5
 default_threshold_source = "none: upstream scores the class-1 logit and decides by argmax, which is a softmax probability above 0.5"
 peak_rss_mb = 430

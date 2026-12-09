@@ -31,7 +31,6 @@ CHECKPOINTS = {  # name -> (path below Eval-ViT-MFCC/ in the repository, SHA-256
     ),
 }
 DEFAULT = "medium-LibriSpeech"
-WEIGHTS_SHA256 = CHECKPOINTS[DEFAULT][1]
 SYSTEMS: dict[str, dict] = {"librivad-vit": {"checkpoint": DEFAULT}}
 
 
@@ -81,6 +80,7 @@ class ViTDetector:
                 logits = self._model(torch.from_numpy(padded[start : start + SEQUENCE]).unsqueeze(0))
                 probs.append(torch.softmax(logits, dim=-1)[:, 1].numpy())  # class 1 is speech
         speech = np.concatenate(probs)[:frames]
+        # min() is a guard and never binds: 160 i + 400 <= n for every frame frame_count allows
         return [(min(n, SHIFT * i + WINDOW), float(p)) for i, p in enumerate(speech)]
 
     def meta(self) -> dict:
