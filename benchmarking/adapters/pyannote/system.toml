@@ -1,0 +1,19 @@
+upstream = "https://huggingface.co/pyannote/segmentation-3.0"
+pin = "pyannote.audio 4.2.0, weights revision e66f3d3b9eb0873085418a7b813d3b369bf160bb"
+version = "4.2.0"
+code_licence = "MIT"
+weights_licence = "MIT (gated: accept the conditions on Hugging Face and use a token)"
+weights_sha256 = "da85c29829d4002daedd676e012936488234d9255e65e86dfab9bec6b1729298"
+needs_weights = true
+causal = false
+binary = false
+lookahead_ms = 0.0
+lookahead_source = "pyannote.audio Inference slides a 10 s window with a 1 s step and overlap-adds with a Hamming weight, so a frame depends on audio on both sides; the system is whole-file and non-causal, so the figure is not used. end_sample: the output SlidingWindow is (start 0, duration 991, step 270) samples and pyannote stamps frame i at its middle, 270 i + 495.5 (Binarize, closest_frame), so the hop frame i describes is the 270 samples around that, [270 i + 360, 270 i + 630); end_sample is 270 i + 630 clipped to the file, and frames whose hop starts after the file are dropped"
+default_threshold = 0.5
+default_threshold_source = "pyannote/audio/pipelines/voice_activity_detection.py at pyannote.audio 4.2.0: VoiceActivityDetection sets onset = offset = 0.5 for a powerset model such as segmentation-3.0, with no minimum durations (its default_parameters name 0.0 for both). Upstream's score there is a hard-argmax vote share, the harness scores the soft 1 - P(non-speech) at the same 0.5"
+peak_rss_mb = 670
+module = "openvad_adapter_pyannote"
+
+[[row]]
+name = "pyannote"
+variant = {}
