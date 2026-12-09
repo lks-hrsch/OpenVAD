@@ -21,7 +21,7 @@ from openvad_bench_driver import samples_sha256
 from openvad_train.dataset.audio import SHORTFALL_LIMIT, load_audio
 from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME, SAMPLES_PER_MS, frame_count
 from openvad_train.dataset.schema import Clip
-from openvad_train.raw import raw_dir
+from openvad_train.raw import file_hash, raw_digest, raw_dir, write_text_atomic
 from openvad_train.sources.librivad import adapter_small
 
 
@@ -33,6 +33,8 @@ ACCURACY_DATASETS = DATASETS[:2]
 LIBRIVAD_SOURCES = ("librivad", "librivad-small")
 ITEM_ROWS = 256
 PROCESSED = "datasets/processed/openvad-v1"
+DIGEST_KEY = "openvad_source_digest"  # in the manifest's key-value metadata
+MARKER = ".source-digest"  # in the cache directory of a dataset
 POINTER = ("audio_format", "audio_filepath", "offset", "duration", "row_in_file", "byte_offset", "byte_length")
 PUBLISHED = ("sample_id", "source", "speaker", "condition", "snr_db", *POINTER, "labels", "segments", "codec_delay_ms")
 ROWS_SCHEMA = {
@@ -154,6 +156,32 @@ def _small_record(file_id: str, source: str, speaker: str | None, audio_filepath
     }
 
 
+def source_files(dataset: str) -> list[Path]:
+    """The parquet files on the share that `published_rows` reads for the two accuracy datasets."""
+    processed = data_dir() / PROCESSED
+    if dataset == "librivad-medium":
+        return [processed / "librivad-test.parquet"]
+    paths = sorted(processed.glob("*-test.parquet"))
+    if not paths:
+        raise FileNotFoundError(f"no *-test.parquet under {processed}")
+    return paths
+
+
+def source_digest(dataset: str) -> str:
+    """One SHA-256 over the names (relative to the share) and SHA-256 of the `source_files` of `dataset`. For
+    `librivad-small`, whose sources are 25,380 generated wavs, it is the tree digest of paths and sizes that its fetch
+    recorded in its manifest (the same tree fetched on another day has the same digest). The contents of the wavs are
+    not hashed, as that would list and read the share again on every refill, so a wav replaced by one of the same size
+    under the same name goes unnoticed.
+    """
+    if dataset == "librivad-small":
+        return raw_digest(raw_dir(dataset))
+    listing = "".join(
+        f"{p.relative_to(data_dir()).as_posix()} {file_hash(p, 'sha256')}\n" for p in source_files(dataset)
+    )
+    return hashlib.sha256(listing.encode()).hexdigest()
+
+
 def published_rows(dataset: str, known: pl.DataFrame | None = None) -> pl.DataFrame:
     """The rows of `dataset`, sorted by `file_id`. `known` is its manifest, from which `librivad-small` rebuilds its
     rows without listing the share again.
@@ -177,14 +205,9 @@ def published_rows(dataset: str, known: pl.DataFrame | None = None) -> pl.DataFr
                 for r in known.iter_rows(named=True)
             ]
         return pl.DataFrame(records, schema=ROWS_SCHEMA).sort("file_id")
-    processed = data_dir() / PROCESSED
-    if dataset == "librivad-medium":
-        scans = [pl.scan_parquet(processed / "librivad-test.parquet")]
-    else:
-        paths = sorted(processed.glob("*-test.parquet"))
-        if not paths:
-            raise FileNotFoundError(f"no *-test.parquet under {processed}")
-        scans = [pl.scan_parquet(p).filter(pl.col("in_medium")) for p in paths]
+    scans = [pl.scan_parquet(p) for p in source_files(dataset)]
+    if dataset == "openvad-medium":
+        scans = [scan.filter(pl.col("in_medium")) for scan in scans]
     # projected before the concat: other columns and other fields of `segments` need not match across sources
     projected = [s.select(PUBLISHED).rename({"sample_id": "file_id"}).cast(pl.Schema(ROWS_SCHEMA)) for s in scans]
     return pl.concat(projected).sort("file_id").collect()
@@ -262,9 +285,9 @@ def _fill_cache(dataset: str, rows: pl.DataFrame, expected: dict[str, str], work
     return found
 
 
-def _write_parquet_atomic(frame: pl.DataFrame, path: Path) -> None:
+def _write_parquet_atomic(frame: pl.DataFrame, path: Path, metadata: dict[str, str] | None = None) -> None:
     tmp = path.with_name(f"{path.name}.tmp")
-    frame.write_parquet(tmp, compression="zstd")
+    frame.write_parquet(tmp, compression="zstd", metadata=metadata)
     os.replace(tmp, path)
 
 
@@ -326,9 +349,30 @@ def prepare(dataset: str, workers: int) -> None:
         raise ValueError(f"unknown dataset {dataset!r}, expected one of {DATASETS}")
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")
+    digest = source_digest(dataset)
     out = prepared_dir(dataset)
     manifest_path = out / "manifest.parquet"
+    cache = cache_dir() / dataset
+    marker = cache / MARKER
     known = pl.read_parquet(manifest_path) if manifest_path.exists() else None
+    recorded = pl.read_parquet_metadata(manifest_path).get(DIGEST_KEY) if known is not None else None
+    # a garbled marker is some other digest, never a crash
+    cached = marker.read_text(errors="replace").strip() if marker.is_file() else None
+    filled = any(cache.glob("*.wav"))
+    if {recorded, cached} - {None, digest}:  # a stored digest, from the manifest or the marker, other than this one
+        raise ValueError(
+            f"{dataset}: the share holds other source files than this dataset was prepared from; to rebuild, delete "
+            f"{out} and {cache}"
+        )
+    if cached is None and filled and known is None:
+        # no marker and no manifest: nothing tells which sources these files were decoded from
+        raise ValueError(
+            f"{dataset}: {cache} holds audio and no source digest file, and there is no manifest to check it "
+            f"against; to rebuild, delete {cache}"
+        )
+    if known is not None and recorded is None:
+        # accepted as it is: the share is not rewritten just to add the key
+        log.warning("%s: no source digest in %s, so its source files are not checked", dataset, manifest_path)
     rows = published_rows(dataset, known)
     if not rows.height:
         read = raw_dir(dataset) if dataset == "librivad-small" else data_dir() / PROCESSED
@@ -346,12 +390,21 @@ def prepare(dataset: str, workers: int) -> None:
                 f"{out} and {cache_dir() / dataset}"
             )
         expected = dict(zip(known["file_id"], known["sha256"], strict=True))
+    if cached is None and not filled:
+        # before the first file, so that a run that dies mid-fill still leaves the sources its files come from
+        cache.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(marker, f"{digest}\n")
+        cached = digest
     found = _fill_cache(dataset, rows, expected, workers)
     if known is None:
         out.mkdir(parents=True, exist_ok=True)
         if dataset in ACCURACY_DATASETS:
             _write_labels(out / "labels.parquet", rows)
-        _write_parquet_atomic(_manifest(dataset, rows, found), manifest_path)
+        _write_parquet_atomic(_manifest(dataset, rows, found), manifest_path, {DIGEST_KEY: digest})
+    if cached is None and recorded == digest:
+        # a cache that held audio before, checked against a manifest of these sources; a manifest without the digest
+        # vouches for nothing, so that pair stays unmarked until a manifest with the key exists
+        write_text_atomic(marker, f"{digest}\n")
 
 
 def missing_cache(dataset: str) -> list[str]:

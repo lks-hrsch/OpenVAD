@@ -4,7 +4,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import hashlib
+import json
+import logging
 import os
+import shutil
 import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -30,6 +33,7 @@ from openvad_bench.prepare import (
 from openvad_bench_driver import samples_sha256
 from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.schema import Clip, Split
+from openvad_train.raw import MANIFEST, raw_dir
 
 
 def test_dataset_names():
@@ -497,6 +501,49 @@ def decoded(monkeypatch) -> list[str]:
     return calls
 
 
+def marker_of(dataset: str) -> Path:
+    return cache_dir() / dataset / prep.MARKER
+
+
+def stored_digest(dataset: str) -> str:
+    return pl.read_parquet_metadata(prepared_dir(dataset) / "manifest.parquet")[prep.DIGEST_KEY]
+
+
+def rebuild_labels(share: Path) -> None:
+    """A rebuild of openvad-v1 with the same ids and lengths and other labels."""
+    write_published(
+        share,
+        "callhome",
+        [
+            published_row(CALL_A, "callhome", audio_format="callhome_parquet", audio_filepath=SHARD, row_in_file=7),
+            published_row(
+                CALL_B, "callhome", audio_format="callhome_parquet", audio_filepath=SHARD, row_in_file=7, offset=19.545
+            )
+            | {"labels": [2] * 64},
+        ],
+    )
+
+
+def legacy_manifest(dataset: str) -> None:
+    """The manifest as it was written before the source digest: the same rows, no key-value metadata."""
+    path = prepared_dir(dataset) / "manifest.parquet"
+    pl.read_parquet(path).write_parquet(path)
+    assert prep.DIGEST_KEY not in pl.read_parquet_metadata(path)
+
+
+def write_small_manifest(**fields) -> None:
+    path = raw_dir("librivad-small") / MANIFEST
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"dataset": "librivad-small", "files": 25380} | fields))
+
+
+@pytest.fixture
+def small_share(share) -> Path:
+    """The share with the fetch manifest of `librivad-small`, whose tree digest is the source digest of its prepare."""
+    write_small_manifest(tree_sha256="a" * 64, retrieved="2026-11-03")
+    return share
+
+
 def manifest_of(dataset: str) -> pl.DataFrame:
     return pl.read_parquet(prepared_dir(dataset) / "manifest.parquet")
 
@@ -593,7 +640,7 @@ def test_labels_parquet_columns_values_and_competing(published, decoded):
     assert not labels.filter(pl.col("file_id") != CLIP)["competing"].any()
 
 
-def test_librivad_small_has_no_labels_file(share, decoded, monkeypatch):
+def test_librivad_small_has_no_labels_file(small_share, decoded, monkeypatch):
     monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.0)])
     prepare("librivad-small", 1)
     assert [p.name for p in prepared_dir("librivad-small").iterdir()] == ["manifest.parquet"]
@@ -621,24 +668,237 @@ def test_manifest_and_labels_are_written_once_and_reused(published, decoded):
     prepare("openvad-medium", 1)
     out = prepared_dir("openvad-medium")
     before = {name: (out / name).read_bytes() for name in ("manifest.parquet", "labels.parquet")}
-    # the published rows change after the first run: the share files stay as the first run wrote them
+    decoded.clear()
+    prepare("openvad-medium", 1)
+    assert {name: (out / name).read_bytes() for name in before} == before
+    assert decoded == []
+
+
+def test_a_manifest_that_no_longer_matches_the_published_rows_is_refused(published, decoded):
+    # a manifest and a cache of before the source digest have nothing else to tell a rebuild by
+    prepare("openvad-medium", 1)
+    legacy_manifest("openvad-medium")
+    marker_of("openvad-medium").unlink()
+    out = prepared_dir("openvad-medium")
     write_published(published, "callhome", [published_row(CALL_A, "callhome", duration=0.64, row_in_file=7)])
     with pytest.raises(ValueError, match="no longer match") as error:
         prepare("openvad-medium", 1)
     assert f"delete {out} and {cache_dir() / 'openvad-medium'}" in str(error.value)
-    write_published(
-        published,
-        "callhome",
-        [
-            published_row(CALL_A, "callhome", audio_format="callhome_parquet", audio_filepath=SHARD, row_in_file=7),
-            published_row(
-                CALL_B, "callhome", audio_format="callhome_parquet", audio_filepath=SHARD, row_in_file=7, offset=19.545
-            )
-            | {"labels": [2] * 64},
-        ],
-    )
+
+
+def test_a_first_run_records_the_source_digest_in_the_manifest_and_the_cache(published, decoded):
     prepare("openvad-medium", 1)
-    assert {name: (out / name).read_bytes() for name in before} == before
+    digest = prep.source_digest("openvad-medium")
+    assert stored_digest("openvad-medium") == digest
+    assert marker_of("openvad-medium").read_text().strip() == digest
+    assert prep.source_digest("librivad-medium") != digest
+
+
+def test_the_source_digest_follows_every_file_read_and_not_where_the_share_is_mounted(published, tmp_path, monkeypatch):
+    before = prep.source_digest("openvad-medium")
+    moved = tmp_path / "elsewhere"
+    shutil.copytree(published, moved)
+    monkeypatch.setenv("OPENVAD_DATA_DIR", str(moved))
+    assert prep.source_digest("openvad-medium") == before
+    # a file whose rows are all outside the Medium tier is still read, so it still counts
+    write_published(moved, "ami", [published_row("ami/ES2004a@0", "ami", speaker="A", in_medium=False, duration=0.7)])
+    assert prep.source_digest("openvad-medium") != before
+
+
+def test_a_rerun_with_the_same_sources_proceeds(published, decoded):
+    prepare("openvad-medium", 1)
+    (cache_dir() / manifest_of("openvad-medium")["path"].item(0)).unlink()
+    decoded.clear()
+    prepare("openvad-medium", 1)
+    assert len(decoded) == 1
+
+
+def test_other_sources_with_a_manifest_are_refused_naming_both_directories(published, decoded):
+    prepare("openvad-medium", 1)
+    out = prepared_dir("openvad-medium")
+    before = {
+        p: p.read_bytes() for p in (out / "manifest.parquet", out / "labels.parquet", marker_of("openvad-medium"))
+    }
+    rebuild_labels(published)
+    decoded.clear()
+    with pytest.raises(ValueError, match="other source files") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {out} and {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
+    assert {p: p.read_bytes() for p in before} == before  # nothing is deleted or rewritten
+    assert len(list(cache_dir().rglob("*.wav"))) == 7
+
+
+def test_other_sources_with_only_a_stale_cache_marker_are_refused(published, decoded):
+    # the manual rebuild of the spec, done halfway: the directory on the share is gone, the cache is not
+    prepare("openvad-medium", 1)
+    shutil.rmtree(prepared_dir("openvad-medium"))
+    rebuild_labels(published)
+    decoded.clear()
+    with pytest.raises(ValueError, match="other source files") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {prepared_dir('openvad-medium')} and {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
+    assert not prepared_dir("openvad-medium").exists()
+    assert len(list(cache_dir().rglob("*.wav"))) == 7
+
+
+def test_a_manifest_without_a_digest_is_accepted_with_a_notice_and_left_alone(published, decoded, caplog):
+    prepare("openvad-medium", 1)
+    legacy_manifest("openvad-medium")
+    marker_of("openvad-medium").unlink()  # a cache of before the marker, too
+    path = prepared_dir("openvad-medium") / "manifest.parquet"
+    before = path.read_bytes()
+    decoded.clear()
+    with caplog.at_level(logging.INFO, logger=prep.log.name):
+        prepare("openvad-medium", 1)
+    notices = [r for r in caplog.records if "no source digest" in r.getMessage()]
+    assert len(notices) == 1
+    assert str(path) in notices[0].getMessage()
+    assert path.read_bytes() == before  # the share is not rewritten just to add the key
+    assert decoded == []
+    # nothing ties the files to these sources, so no marker vouches for them
+    assert not marker_of("openvad-medium").exists()
+
+
+def test_a_first_run_writes_the_marker_before_it_fills_an_empty_cache(published, monkeypatch):
+    seen = []
+
+    def share_went_away(row, data_root=None):
+        seen.append(marker_of("openvad-medium").read_text().strip())
+        raise OSError("the share went away")
+
+    monkeypatch.setattr(prep, "load_audio", share_went_away)
+    with pytest.raises(RuntimeError, match="the share went away"):
+        prepare("openvad-medium", 1)
+    assert seen == [prep.source_digest("openvad-medium")]  # there before the first file was decoded
+    assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
+
+
+def test_an_interrupted_first_run_is_refused_when_the_sources_were_rebuilt_before_the_resume(published, monkeypatch):
+    calls = []
+
+    def fail_on_the_third(row, data_root=None):
+        calls.append(row["file_id"])
+        if len(calls) == 3:
+            raise OSError("the share went away")
+        return synthetic_audio(row["file_id"], round(row["duration"] * 16000))
+
+    monkeypatch.setattr(prep, "load_audio", fail_on_the_third)
+    with pytest.raises(RuntimeError, match="the share went away"):
+        prepare("openvad-medium", 1)
+    assert len(list(cache_dir().rglob("*.wav"))) == 2
+    rebuild_labels(published)
+    calls.clear()
+    with pytest.raises(ValueError, match="other source files") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {prepared_dir('openvad-medium')} and {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert calls == []
+
+
+def test_an_unmarked_cache_is_accepted_when_the_manifest_carries_the_current_digest(published, decoded):
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").unlink()
+    decoded.clear()
+    prepare("openvad-medium", 1)
+    assert decoded == []
+    assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
+
+
+def test_an_unmarked_cache_next_to_a_manifest_of_other_sources_is_refused(published, decoded):
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").unlink()
+    rebuild_labels(published)
+    decoded.clear()
+    with pytest.raises(ValueError, match="other source files"):
+        prepare("openvad-medium", 1)
+    assert decoded == []
+    assert not marker_of("openvad-medium").exists()
+
+
+def test_a_legacy_pair_stays_unmarked_so_that_a_rebuild_is_not_vouched_for(published, decoded):
+    # a manifest without the digest and a cache without a marker, as the ones of before it
+    prepare("openvad-medium", 1)
+    legacy_manifest("openvad-medium")
+    marker_of("openvad-medium").unlink()
+    rebuild_labels(published)  # openvad-v1 rebuilt: the same ids and lengths, other labels
+    decoded.clear()
+    prepare("openvad-medium", 1)  # accepted once, with the notice
+    assert not marker_of("openvad-medium").exists()
+    shutil.rmtree(prepared_dir("openvad-medium"))  # the rebuild by hand, half done
+    with pytest.raises(ValueError, match="no source digest file") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
+    assert not prepared_dir("openvad-medium").exists()
+
+
+def test_a_legacy_manifest_beside_an_empty_cache_refills_and_checks_every_file(published, decoded, caplog):
+    # the cache of /tmp gone after a reboot, the manifest on the share from before the digest
+    prepare("openvad-medium", 1)
+    legacy_manifest("openvad-medium")
+    shutil.rmtree(cache_dir() / "openvad-medium")
+    path = prepared_dir("openvad-medium") / "manifest.parquet"
+    before = path.read_bytes()
+    decoded.clear()
+    with caplog.at_level(logging.INFO, logger=prep.log.name):
+        prepare("openvad-medium", 1)
+    assert len(decoded) == 7
+    assert len([r for r in caplog.records if "no source digest" in r.getMessage()]) == 1
+    assert path.read_bytes() == before
+    assert missing_cache("openvad-medium") == []
+    # every file was decoded from these sources and checked against the manifest, so the marker may vouch for them
+    assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
+
+
+@pytest.mark.parametrize("content", [b"", b"not a digest\n", b"\xff\xfe\x00"])
+def test_a_corrupt_marker_is_refused_not_a_crash(published, decoded, content):
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").write_bytes(content)
+    decoded.clear()
+    with pytest.raises(ValueError, match="other source files") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {prepared_dir('openvad-medium')} and {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
+
+
+def test_an_unmarked_cache_without_a_manifest_is_refused_naming_the_cache(published, decoded):
+    # an earlier cache whose prepared directory was deleted by hand: nothing tells which sources its files came from
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").unlink()
+    shutil.rmtree(prepared_dir("openvad-medium"))
+    cached = sorted(p.name for p in (cache_dir() / "openvad-medium").iterdir())
+    decoded.clear()
+    with pytest.raises(ValueError, match="no source digest file") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
+    assert not prepared_dir("openvad-medium").exists()
+    assert not marker_of("openvad-medium").exists()
+    assert sorted(p.name for p in (cache_dir() / "openvad-medium").iterdir()) == cached
+
+
+def test_librivad_small_takes_its_digest_from_the_tree_digest_of_its_fetch(small_share, decoded, monkeypatch):
+    monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.0)])
+    prepare("librivad-small", 1)
+    digest = prep.source_digest("librivad-small")
+    assert digest == "a" * 64
+    assert (stored_digest("librivad-small"), marker_of("librivad-small").read_text().strip()) == (digest, digest)
+    # a fetch that runs again writes the manifest again, with the day's date and the same tree
+    write_small_manifest(tree_sha256="a" * 64, retrieved="2026-12-10")
+    decoded.clear()
+    prepare("librivad-small", 1)
+    assert decoded == []
+    write_small_manifest(tree_sha256="b" * 64, retrieved="2026-12-10")  # other files under the same names
+    with pytest.raises(ValueError, match="other source files"):
+        prepare("librivad-small", 1)
+
+
+def test_a_missing_source_file_is_an_error_not_an_empty_digest(share):
+    with pytest.raises(FileNotFoundError, match=r"manifest\.json"):
+        prepare("librivad-small", 1)
+    with pytest.raises(FileNotFoundError, match=r"librivad-test\.parquet"):
+        prepare("librivad-medium", 1)
 
 
 def test_cache_refills_only_missing_or_changed(published, decoded):
@@ -705,6 +965,7 @@ def test_a_first_run_does_not_trust_a_cached_file_of_the_wrong_length(published,
     # what an earlier build of the dataset left under the same name; there is no manifest to check its hash against
     path = cache_dir() / prep.cache_relpath("librivad-medium", LV_PLAIN)
     path.parent.mkdir(parents=True)
+    marker_of("librivad-medium").write_text(prep.source_digest("librivad-medium"))
     sf.write(str(path), synthetic_audio("old build", 5000), 16000, subtype="FLOAT", format="WAV")
     prepare("librivad-medium", 1)
     assert LV_PLAIN in decoded
@@ -712,8 +973,10 @@ def test_a_first_run_does_not_trust_a_cached_file_of_the_wrong_length(published,
 
 
 def test_a_first_run_reuses_a_cached_file_of_the_right_length(published, decoded):
+    # what an interrupted first run of these sources left: its files and its marker
     path = cache_dir() / prep.cache_relpath("librivad-medium", LV_PLAIN)
     path.parent.mkdir(parents=True)
+    marker_of("librivad-medium").write_text(prep.source_digest("librivad-medium"))
     sf.write(str(path), synthetic_audio(LV_PLAIN, 10240), 16000, subtype="FLOAT", format="WAV")
     prepare("librivad-medium", 1)
     assert LV_PLAIN not in decoded
@@ -768,11 +1031,11 @@ def test_unknown_dataset_and_workers_are_refused(share):
         prepare("librivad-medium", 0)
 
 
-def test_a_dataset_without_rows_is_refused_and_nothing_is_written(share, monkeypatch):
+def test_a_dataset_without_rows_is_refused_and_nothing_is_written(small_share, monkeypatch):
     monkeypatch.setattr(prep, "small_clips", lambda raw: [])
     with pytest.raises(ValueError, match="no published rows under") as error:
         prepare("librivad-small", 1)
-    assert str(share / "datasets/raw/librivad-small") in str(error.value)
+    assert str(small_share / "datasets/raw/librivad-small") in str(error.value)
     assert not prepared_dir("librivad-small").exists()
 
 
@@ -851,7 +1114,7 @@ def small_clip(clip_id: str, duration_s: float, split: Split = "test") -> Clip:
     )
 
 
-def test_librivad_small_manifest(share, decoded, monkeypatch):
+def test_librivad_small_manifest(small_share, decoded, monkeypatch):
     # 16080 samples are 100.5 frames and 16240 are 101.5: Python's round goes to the even frame count, as the labels do
     clips = [
         small_clip(SMALL_PLAIN, 1.005),
@@ -877,7 +1140,7 @@ def test_librivad_small_manifest(share, decoded, monkeypatch):
     assert (rows[SMALL_PLAIN]["source"], rows[SMALL_PLAIN]["condition"]) == ("librivad-small", "as_is")
 
 
-def test_librivad_small_refill_does_not_list_the_clips_again(share, decoded, monkeypatch):
+def test_librivad_small_refill_does_not_list_the_clips_again(small_share, decoded, monkeypatch):
     monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.005)])
     prepare("librivad-small", 1)
     cached = cache_dir() / manifest_of("librivad-small")["path"].item()
