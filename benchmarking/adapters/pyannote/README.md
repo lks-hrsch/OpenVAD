@@ -8,7 +8,7 @@ bound**: it runs on the whole file and gets no speed figure.
 | | |
 |---|---|
 | Project | https://huggingface.co/pyannote/segmentation-3.0 and https://github.com/pyannote/pyannote-audio |
-| Pin | `pyannote.audio==4.2.0` (wheel SHA-256 `8ad0b9e4d7dacbe2d9bc20871d0435379edd0a8a6f257e7bb92bebf3e0f47fc3`), `huggingface-hub>=2.6`, `torch==2.11.0`, `torchaudio==2.11.0` (CPU wheels on Linux); `torchcodec` is excluded, see Dependency licences |
+| Pin | `pyannote.audio==4.2.0` (wheel SHA-256 `8ad0b9e4d7dacbe2d9bc20871d0435379edd0a8a6f257e7bb92bebf3e0f47fc3`), `huggingface-hub==2.6.0`, `torch==2.11.0`, `torchaudio==2.11.0` (CPU wheels on Linux); `torchcodec` is excluded, see Dependency licences |
 | Code licence | MIT |
 | Weights | Hugging Face `pyannote/segmentation-3.0` at revision `e66f3d3b9eb0873085418a7b813d3b369bf160bb`, **gated**: `pytorch_model.bin`, 5,905,440 bytes, SHA-256 `da85c29829d4002daedd676e012936488234d9255e65e86dfab9bec6b1729298` |
 | Weights licence | MIT, behind a Hugging Face access form |

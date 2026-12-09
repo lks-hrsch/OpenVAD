@@ -114,8 +114,8 @@ Peak resident memory on 2026-12-09 (`measure_rss.sh librivad-vit librivad-vit no
 rounded up to 10 MB.
 
 Memory grows with file length, because the features of the whole file are computed in one piece: 252 MB after loading the
-model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise). Plan 07b
-checks the figure against the longest file of the medium datasets.
+model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise). The figure
+has not been checked on the longest files of the medium datasets.
 
 ## Notes
 
