@@ -54,6 +54,19 @@ def test_run_scores_every_runnable_row_and_writes_the_results(monkeypatch, tmp_p
     assert "openvad-medium: scored 4 runs" in out
 
 
+def test_run_prints_the_results_table_of_each_selected_dataset(monkeypatch, tmp_path, capsys):
+    make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--chunk-ms", "32"]) == 0
+    out = capsys.readouterr().out
+    for dataset in ("librivad-medium", "openvad-medium"):
+        assert (results_dir() / f"{dataset}.md").read_text() in out
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0  # nothing is due
+    out = capsys.readouterr().out
+    assert (results_dir() / "librivad-medium.md").read_text() in out
+    assert "# openvad-medium" not in out
+    assert out.rstrip().endswith("ran 0 jobs, 0 failed; scored 0 runs")
+
+
 def test_finished_runs_need_no_cache_and_are_not_rescored(monkeypatch, tmp_path):
     scene = make_scene(monkeypatch, tmp_path)
     assert cli.main(["run", "--chunk-ms", "32"]) == 0
@@ -596,9 +609,61 @@ def test_speed_exits_1_after_a_failed_unit_and_still_prints_the_table(monkeypatc
     speed_scene(monkeypatch, tmp_path, codes={"silero": 1})
     assert cli.main(["speed", "--chunk-ms", "32"]) == 1
     captured = capsys.readouterr()
-    assert "failed: silero@512 (exit 1)" in captured.err
+    assert captured.out.count("failed: silero@512 (exit 1)") == 1  # when the unit ends, and no second time
+    assert "failed: silero" not in captured.err
+    assert "1 of 3 units failed" in captured.err
     assert "| webrtc-m0 | 32 |" in captured.out
     assert "| silero | 32 |" not in captured.out
+
+
+@pytest.mark.parametrize(
+    ("governor", "warned"),
+    [(["performance"], False), (["powersave"], True), (["performance", "powersave"], True), (None, False)],
+)
+def test_speed_warns_once_at_the_start_when_a_governor_is_not_performance(
+    monkeypatch, tmp_path, capsys, governor, warned
+):
+    speed_scene(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "machine_record", lambda: {"governor": governor})
+    assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0  # a warning, not a refusal
+    err = capsys.readouterr().err
+    assert err.count("warning: scaling governor") == warned
+    if warned:
+        assert "powersave" in err
+    assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0  # nothing to time: nothing to warn of
+    assert "warning" not in capsys.readouterr().err
+
+
+def stop_on_the_third_sleep(monkeypatch):
+    sleeps = []
+
+    def stop(_):
+        sleeps.append(1)
+        if len(sleeps) == 3:  # the first two units have ended and the next two have just started
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, "sleep", stop)
+
+
+def test_a_stopped_campaign_still_writes_the_speed_table(monkeypatch, tmp_path):
+    speed_scene(monkeypatch, tmp_path)
+    stop_on_the_third_sleep(monkeypatch)
+    assert cli.main(["speed"]) == 130
+    table = (results_dir() / "speed.md").read_text()
+    assert "| silero | 32 |" in table
+    assert "| silero | 20 |" in table
+    assert "webrtc" not in table  # not finished when the stop came
+
+
+def test_a_failing_table_does_not_hide_why_the_campaign_stopped(monkeypatch, tmp_path):
+    speed_scene(monkeypatch, tmp_path)
+    stop_on_the_third_sleep(monkeypatch)
+
+    def broken(*args, **kwargs):
+        raise ValueError("table broken")
+
+    monkeypatch.setattr(score, "write_speed_results", broken)
+    assert cli.main(["speed"]) == 130  # the stop, not the ValueError
 
 
 def test_speed_never_runs_next_to_prediction_jobs(monkeypatch, tmp_path):

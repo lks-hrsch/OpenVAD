@@ -11,12 +11,14 @@ import signal
 import sys
 import time
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 
 from openvad_bench import prepare, schedule, score, speed, systems, topology
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
 from openvad_bench.prepare import ACCURACY_DATASETS, DATASETS
 from openvad_bench_driver.digest import file_sha256
+from openvad_bench_driver.machine import machine_record
 
 
 DEFAULT_WORKERS = 4  # the share is IOPS-bound (a build is slowed by more readers); raise it with --workers
@@ -164,6 +166,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                     log = result.job.out_dir / "predict.log"
                     print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
         scored = _score(datasets, jobs, ran, [row.name for row in rows])  # after the jobs: never next to adapters
+    for dataset in dict.fromkeys(datasets):  # also when nothing was due: the table is the result
+        table = results_dir() / f"{dataset}.md"
+        if table.is_file():
+            print(table.read_text(), end="")
     print(f"ran {len(ran) + len(failed)} jobs, {len(failed)} failed; scored {scored} runs")
     return 1 if failed else 0
 
@@ -175,6 +181,16 @@ def cmd_speed(args: argparse.Namespace) -> int:
     chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
     runs = speed.DEFAULT_RUNS if args.runs is None else args.runs
     failed: list[speed.UnitResult] = []
+
+    def write_table() -> str:
+        return score.write_speed_results(
+            rows,
+            lambda row, chunk: schedule.current_run_id(row, speed.TIMING_DATASET, chunk),
+            list(schedule.CHUNK_SAMPLES.values()),
+            speed.predict_run_ids,
+            [row.name for row in rows],
+        )  # every unit on disk, not only the selection
+
     with schedule.bench_lock("speed"):  # first: nothing else may run meanwhile (spec), predict jobs included
         for row in selected:
             if args.system and not row.causal:  # named by hand: say why nothing happens
@@ -190,18 +206,19 @@ def cmd_speed(args: argparse.Namespace) -> int:
             schedule.check_cache([speed.TIMING_DATASET])
             schedule.sync_environments({unit.row.adapter_dir for unit in pending})
             lane_cores = speed.lanes(topology.physical_cores())
-            results = speed.run_campaign(units, lane_cores, runs, launch=speed.launch_unit, sleep=time.sleep)
+            if wrong := [name for name in machine_record()["governor"] or [] if name != "performance"]:
+                now = f"scaling governor is {', '.join(wrong)}, not performance"
+                print(f"warning: {now}; the units timed now record it and count as finished", file=sys.stderr)
+            try:
+                results = speed.run_campaign(units, lane_cores, runs, launch=speed.launch_unit, sleep=time.sleep)
+            except BaseException:  # a stop: the table shows what is finished; its own failure must not hide the stop
+                with suppress(Exception):
+                    write_table()
+                raise
             failed = [result for result in results if result.returncode != 0]
-            for result in failed:
-                log = result.unit.out_dir / "time.log"
-                print(f"failed: {result.unit.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
-        table = score.write_speed_results(
-            rows,
-            lambda row, chunk: schedule.current_run_id(row, speed.TIMING_DATASET, chunk),
-            list(schedule.CHUNK_SAMPLES.values()),
-            speed.predict_run_ids,
-            [row.name for row in rows],
-        )  # every unit on disk, not only the selection
+            if failed:  # each one was reported when it ended
+                print(f"{len(failed)} of {len(results)} units failed", file=sys.stderr)
+        table = write_table()
     print(table)
     return 1 if failed else 0
 

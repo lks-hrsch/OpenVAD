@@ -115,5 +115,6 @@ def make_scene(
     monkeypatch.setattr(schedule, "run_group", run)
     monkeypatch.setattr(time, "sleep", lambda _: None)
     monkeypatch.setattr(cli, "require_linux", lambda: None)
+    monkeypatch.setattr(cli, "machine_record", lambda: {"governor": ["performance"]})  # no sysfs, no git
     monkeypatch.setattr(cli, "RESAMPLES", 20)
     return scene
