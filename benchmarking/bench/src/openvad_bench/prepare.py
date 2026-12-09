@@ -170,8 +170,9 @@ def source_files(dataset: str) -> list[Path]:
 def source_digest(dataset: str) -> str:
     """One SHA-256 over the names (relative to the share) and SHA-256 of the `source_files` of `dataset`. For
     `librivad-small`, whose sources are 25,380 generated wavs, it is the tree digest of paths and sizes that its fetch
-    recorded in its manifest (the same tree fetched on another day has the same digest): hashing the wavs would list
-    the share again on every refill.
+    recorded in its manifest (the same tree fetched on another day has the same digest). The contents of the wavs are
+    not hashed, as that would list and read the share again on every refill, so a wav replaced by one of the same size
+    under the same name goes unnoticed.
     """
     if dataset == "librivad-small":
         return raw_digest(raw_dir(dataset))
@@ -351,14 +352,22 @@ def prepare(dataset: str, workers: int) -> None:
     digest = source_digest(dataset)
     out = prepared_dir(dataset)
     manifest_path = out / "manifest.parquet"
-    marker = cache_dir() / dataset / MARKER
+    cache = cache_dir() / dataset
+    marker = cache / MARKER
     known = pl.read_parquet(manifest_path) if manifest_path.exists() else None
     recorded = pl.read_parquet_metadata(manifest_path).get(DIGEST_KEY) if known is not None else None
     cached = marker.read_text().strip() if marker.is_file() else None
+    filled = any(cache.glob("*.wav"))
     if {recorded, cached} - {None, digest}:
         raise ValueError(
             f"{dataset}: the share holds other source files than this dataset was prepared from; to rebuild, delete "
-            f"{out} and {cache_dir() / dataset}"
+            f"{out} and {cache}"
+        )
+    if cached is None and filled and known is None:
+        # no marker and no manifest: nothing tells which sources these files were decoded from
+        raise ValueError(
+            f"{dataset}: {cache} holds audio and no source digest file, and there is no manifest to check it "
+            f"against; to rebuild, delete {cache}"
         )
     if known is not None and recorded is None:
         # accepted as it is: the share is not rewritten just to add the key
@@ -380,6 +389,11 @@ def prepare(dataset: str, workers: int) -> None:
                 f"{out} and {cache_dir() / dataset}"
             )
         expected = dict(zip(known["file_id"], known["sha256"], strict=True))
+    if cached is None and not filled:
+        # before the first file, so that a run that dies mid-fill still leaves the sources its files come from
+        cache.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(marker, f"{digest}\n")
+        cached = digest
     found = _fill_cache(dataset, rows, expected, workers)
     if known is None:
         out.mkdir(parents=True, exist_ok=True)
@@ -387,6 +401,7 @@ def prepare(dataset: str, workers: int) -> None:
             _write_labels(out / "labels.parquet", rows)
         _write_parquet_atomic(_manifest(dataset, rows, found), manifest_path, {DIGEST_KEY: digest})
     if cached is None:
+        # a cache that held audio before: its files verified against the manifest above
         write_text_atomic(marker, f"{digest}\n")
 
 

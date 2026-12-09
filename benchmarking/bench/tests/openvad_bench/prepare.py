@@ -760,14 +760,88 @@ def test_a_manifest_without_a_digest_is_accepted_with_a_notice_and_left_alone(pu
     assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
 
 
-def test_a_failed_run_leaves_no_marker(published, monkeypatch):
+def test_a_first_run_writes_the_marker_before_it_fills_an_empty_cache(published, monkeypatch):
+    seen = []
+
     def share_went_away(row, data_root=None):
+        seen.append(marker_of("openvad-medium").read_text().strip())
         raise OSError("the share went away")
 
     monkeypatch.setattr(prep, "load_audio", share_went_away)
     with pytest.raises(RuntimeError, match="the share went away"):
         prepare("openvad-medium", 1)
+    assert seen == [prep.source_digest("openvad-medium")]  # there before the first file was decoded
+    assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
+
+
+def test_an_interrupted_first_run_is_refused_when_the_sources_were_rebuilt_before_the_resume(published, monkeypatch):
+    calls = []
+
+    def fail_on_the_third(row, data_root=None):
+        calls.append(row["file_id"])
+        if len(calls) == 3:
+            raise OSError("the share went away")
+        return synthetic_audio(row["file_id"], round(row["duration"] * 16000))
+
+    monkeypatch.setattr(prep, "load_audio", fail_on_the_third)
+    with pytest.raises(RuntimeError, match="the share went away"):
+        prepare("openvad-medium", 1)
+    assert len(list(cache_dir().rglob("*.wav"))) == 2
+    rebuild_labels(published)
+    calls.clear()
+    with pytest.raises(ValueError, match="other source files") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {prepared_dir('openvad-medium')} and {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert calls == []
+
+
+def test_an_unmarked_cache_is_accepted_when_the_manifest_carries_the_current_digest(published, decoded):
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").unlink()
+    decoded.clear()
+    prepare("openvad-medium", 1)
+    assert decoded == []
+    assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
+
+
+def test_an_unmarked_cache_next_to_a_manifest_of_other_sources_is_refused(published, decoded):
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").unlink()
+    rebuild_labels(published)
+    decoded.clear()
+    with pytest.raises(ValueError, match="other source files"):
+        prepare("openvad-medium", 1)
+    assert decoded == []
     assert not marker_of("openvad-medium").exists()
+
+
+def test_a_legacy_pair_gets_its_marker_only_after_its_files_verify(published, decoded, monkeypatch):
+    # a manifest without the digest and a cache without a marker, as the ones of before it
+    prepare("openvad-medium", 1)
+    legacy_manifest("openvad-medium")
+    marker_of("openvad-medium").unlink()
+    manifest = manifest_of("openvad-medium")
+    (cache_dir() / manifest.filter(pl.col("file_id") == CALL_A)["path"].item()).unlink()
+    monkeypatch.setattr(prep, "load_audio", lambda row, data_root=None: synthetic_audio("another source", 10240))
+    with pytest.raises(ValueError, match="differ from the manifest"):
+        prepare("openvad-medium", 1)
+    assert not marker_of("openvad-medium").exists()
+
+
+def test_an_unmarked_cache_without_a_manifest_is_refused_naming_the_cache(published, decoded):
+    # an earlier cache whose prepared directory was deleted by hand: nothing tells which sources its files came from
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").unlink()
+    shutil.rmtree(prepared_dir("openvad-medium"))
+    cached = sorted(p.name for p in (cache_dir() / "openvad-medium").iterdir())
+    decoded.clear()
+    with pytest.raises(ValueError, match="no source digest file") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
+    assert not prepared_dir("openvad-medium").exists()
+    assert not marker_of("openvad-medium").exists()
+    assert sorted(p.name for p in (cache_dir() / "openvad-medium").iterdir()) == cached
 
 
 def test_librivad_small_takes_its_digest_from_the_tree_digest_of_its_fetch(small_share, decoded, monkeypatch):
@@ -857,6 +931,7 @@ def test_a_first_run_does_not_trust_a_cached_file_of_the_wrong_length(published,
     # what an earlier build of the dataset left under the same name; there is no manifest to check its hash against
     path = cache_dir() / prep.cache_relpath("librivad-medium", LV_PLAIN)
     path.parent.mkdir(parents=True)
+    marker_of("librivad-medium").write_text(prep.source_digest("librivad-medium"))
     sf.write(str(path), synthetic_audio("old build", 5000), 16000, subtype="FLOAT", format="WAV")
     prepare("librivad-medium", 1)
     assert LV_PLAIN in decoded
@@ -864,8 +939,10 @@ def test_a_first_run_does_not_trust_a_cached_file_of_the_wrong_length(published,
 
 
 def test_a_first_run_reuses_a_cached_file_of_the_right_length(published, decoded):
+    # what an interrupted first run of these sources left: its files and its marker
     path = cache_dir() / prep.cache_relpath("librivad-medium", LV_PLAIN)
     path.parent.mkdir(parents=True)
+    marker_of("librivad-medium").write_text(prep.source_digest("librivad-medium"))
     sf.write(str(path), synthetic_audio(LV_PLAIN, 10240), 16000, subtype="FLOAT", format="WAV")
     prepare("librivad-medium", 1)
     assert LV_PLAIN not in decoded
