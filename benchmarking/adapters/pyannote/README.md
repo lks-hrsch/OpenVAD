@@ -44,11 +44,12 @@ it needs.
 
 ## Default threshold
 
-0.5. `VoiceActivityDetection` in `pyannote/audio/pipelines/voice_activity_detection.py` (pyannote.audio 4.2.0) sets
-`onset = offset = 0.5` for a powerset model, and its `default_parameters` name 0.0 for `min_duration_on` and
-`min_duration_off`, so upstream applies no minimum durations either. The score differs: the pipeline takes the hard argmax
-of the powerset, reduces it to "any speaker" with `np.max` and Hamming-averages that over the overlapping windows (a vote
-share), while this adapter averages the soft `1 - P(non-speech)`, as the harness specification asks.
+0.5. `VoiceActivityDetection.__init__` in `pyannote/audio/pipelines/voice_activity_detection.py` (pyannote.audio 4.2.0)
+sets `onset = offset = 0.5` for a powerset model. Its `default_parameters` name `min_duration_on = min_duration_off = 0.0`
+only under the id `pyannote/segmentation-3.0.0` and raise `NotImplementedError` for any other id, so no minimum durations
+are documented for this model and none are applied. The score differs: the pipeline takes the hard argmax of the powerset,
+reduces it to "any speaker" with `np.max` and Hamming-averages that over the overlapping windows (a vote share), while this
+adapter averages the soft `1 - P(non-speech)`, as the harness specification asks.
 
 ## Parity with upstream
 
@@ -120,8 +121,8 @@ Files shorter than 10 s are zero-padded by `Inference`; the adapter accepts any 
 
 ### Dependency licences
 
-All 106 locked packages were listed with their licences; none is GPL, AGPL, evaluation-only or unlicensed, so
-`pyproject.toml` has no `override-dependencies`. uv fetches the packages into this adapter's own environment; nothing is
+All 104 distinct packages of the lock (106 entries: `torch` and `torchaudio` appear once per platform) were listed with
+their licences; none is GPL, AGPL, evaluation-only or unlicensed, so `pyproject.toml` has no `override-dependencies`. uv fetches the packages into this adapter's own environment; nothing is
 redistributed. "Loaded" means imported by `import openvad_adapter_pyannote`.
 
 | Package | Licence | Required by | Loaded |
