@@ -128,9 +128,9 @@ The driver owns everything else:
 - **Chunks.** It reads each cached file once and pushes consecutive chunks of `chunk_samples`; the last chunk may be shorter. The sequence of `(offset, length)` and the file's manifest `sha256` go into `chunk_sha256` in `meta.json`, so "identical chunks" is checkable across systems.
 - **Emission time.** Each returned pair is stamped with `emit_sample`, the number of samples pushed when it was returned; pairs from `flush` get `n_samples`.
 - **Causal hold.** Frame `f` (0 to `n_frames - 1`) ends at `e_f = min((f + 1) * 160, n_samples)` and takes the probability of the most recent pair with `emit_sample <= e_f`; before the first pair it takes 0.0 (proposal: what a real-time caller sees). A pair is never used for a frame that ends before it was emitted.
-- **Latency.** The driver records one value per run, the largest `emit_sample - end_sample` over all pairs of all files (buffering delay). Algorithmic latency per system and chunk size is that buffering delay plus `lookahead_ms`, in ms.
+- **Latency.** For a causal system the driver records one value per run, the largest `emit_sample - end_sample` over all pairs of all files (buffering delay). Algorithmic latency per system and chunk size is that buffering delay plus `lookahead_ms`, in ms.
 - **Threads.** Every adapter process uses one thread (OMP, MKL, PyTorch and ONNX Runtime set to one), for predictions as for timing.
-- **Non-causal systems.** A system with `causal = false` (pyannote, LibriVAD ViT, NeMo MarbleNet) gets the whole file in one `push`. Frame `f` takes the probability of the first pair with `end_sample >= e_f`, and frames past the last `end_sample` take the last pair's (owner, 2026-12-08), and a file without pairs gives 0.0. It runs once per dataset whatever the chunk size, is labelled non-causal in every table, and gets no speed figure.
+- **Non-causal systems.** A system with `causal = false` (pyannote, LibriVAD ViT, NeMo MarbleNet) gets the whole file in one `push`. Frame `f` takes the probability of the first pair with `end_sample >= e_f`, and frames past the last `end_sample` take the last pair's (owner, 2026-12-08); a file without pairs gives 0.0. It runs once per dataset whatever the chunk size, is labelled non-causal in every table, and gets no speed figure.
 
 ## Systems
 
@@ -151,7 +151,7 @@ The driver owns everything else:
 - `marblenet` runs on the whole file, is labelled non-causal and has no speed figure: it has no streaming mode (owner, 2026-12-08).
 - `pyannote` needs a Hugging Face login for the gated model (the owner accepts the model's conditions): `bench-fetch` takes the token that `huggingface_hub` finds, `HF_TOKEN` in the environment (`just` loads it from `.env`) or else the token `hf auth login` stored. `librivad-vit` is one row, the ViT-MFCC `medium` checkpoint trained on LibriSpeech (owner, 2026-12-08), downloaded by `bench-fetch` from the pinned `LibriVAD/LibriVAD` revision (the dataset fetcher leaves `Eval-ViT-MFCC/` out); its weights are CC BY-NC-SA 4.0 and used for benchmarking only. Neither is redistributed. TEN's `system.toml` and README state the Agora conditions.
 - A system whose weights are not fetched is skipped with a message naming `just bench-fetch <system>`; the other systems still run.
-- Pins and licences in this table come from a web survey of 2026-12-04 and are checked again when each adapter is pinned.
+- The table summarises each adapter's `system.toml`, which is the record of the pin, the licences and their upstream sources.
 
 ## Predictions
 
@@ -202,7 +202,7 @@ The run id covers the manifest and not the labels, so the rows scored against ot
 - Each run pins itself with `sched_setaffinity`, checks it, and sets one thread as in [Driver](#driver).
 - Timing runs under the CPU governor `performance`, which the owner sets after each boot on timing evenings (owner, 2026-12-08). A campaign started under another governor prints a warning; the units it times then record that governor and count as finished.
 - All audio is loaded and cut into chunks before the clock starts; only `push` and `flush` are timed; nothing is written until the end. One warm-up pass precedes the runs (10 by default).
-- Reported per system and chunk size: mean RTF over the runs with its standard deviation (owner, 2026-12-04), per-push time p50, p99 and max, peak RSS, the bytes of every file under the weights directory (stray files included; n/a for a row that needs no weights), and algorithmic latency. An empty detector measures the driver's own overhead, reported beside.
+- Reported per system and chunk size: mean RTF over the runs with its standard deviation (owner, 2026-12-04), per-push time p50, p99 and max, peak RSS (the largest of the current prediction runs of that system and chunk size; n/a without one), the bytes of every file under the weights directory (stray files included; n/a for a row that needs no weights; in bytes in `speed.parquet` and in KiB in `speed.md`), and algorithmic latency. An empty detector measures the driver's own overhead, reported beside.
 - The runs (10 by default) must give identical outputs.
 - The unit of timing is one system at one chunk size: its warm-up and runs (10 by default) happen in one go, and its `timing.json` is written as soon as it ends (owner, 2026-12-04). A campaign that does not fit one evening resumes the next evening at the first unit without a `timing.json`; governor and boost are recorded per unit, so one table may mix evenings but one unit never does. The first unit prints its wall time; where the campaign would take more than two evenings, the owner decides from that measured time whether the slow systems drop to 5 runs, and the report says so (owner, 2026-12-08).
   A unit that fails is reported when it ends and does not stop the other lane; the command prints the table of the finished units and exits 1.

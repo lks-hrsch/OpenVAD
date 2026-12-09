@@ -36,7 +36,7 @@ For a non-causal run, `chunk_sha256` takes one chunk per file.
 ## Timing
 
 The speed campaign writes `benchmarks/timing/<system>/<chunk_samples>/<run_id>/timing.json` under `$OPENVAD_DATA_DIR`, one per system and chunk size, when the unit ends.
-Beside it lie `time.log` (the driver's output) and `timing.raw.json`, what the driver wrote, which the front replaces by `timing.json` once it has added `co_running`, `lane` and `load_average_at_start`.
+Beside it lies `time.log` (the driver's output). Until the front has added `co_running`, `lane` and `load_average_at_start` and written `timing.json`, the driver's own result lies there as `timing.raw.json`; the front removes it afterwards.
 Keys: `runs` (one `{core, seconds, wall_seconds, cpu_seconds, rtf, push_ns_p50, push_ns_p99, push_ns_max}` per timed run), `rtf_mean`, `rtf_std`, `push_ns_p50`, `push_ns_p99`, `push_ns_max`, `audio_seconds`, `warmup_core`, `outputs_identical`, `empty_detector_rtf_mean` (the driver's own overhead), `weights_bytes` (the size of every file under `--weights-dir`, stray files included; null when the directory holds none, as for a row that needs no weights), `algorithmic_latency_ms`, `co_running` (the unit the other timing process was running at the start, or null), `lane`, `load_average_at_start`, the detector's `meta()` and the machine record.
 `wall_seconds` is the wall time of the whole pass.
 `seconds` is the time of the timed `push` and `flush` calls, and RTF uses it.
