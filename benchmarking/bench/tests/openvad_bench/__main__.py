@@ -549,7 +549,7 @@ def test_python_m_prepare_runs_a_spawn_pool(tmp_path):
                 "sample_id": f"fleurs/{i}", "source": "fleurs", "speaker": None, "condition": "as_is", "snr_db": None,
                 "in_medium": True, "audio_format": "file", "audio_filepath": str(wav.relative_to(data_dir())),
                 "offset": 0.0, "duration": 1.0, "row_in_file": None, "byte_offset": None, "byte_length": None,
-                "labels": [0] * frame_count(n_samples), "segments": [],
+                "labels": [0] * frame_count(n_samples), "segments": [], "codec_delay_ms": None,
             }
         )  # fmt: skip
     processed = data_dir() / prepare.PROCESSED
