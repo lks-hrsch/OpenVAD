@@ -1,4 +1,4 @@
-Reference VAD adapters of the benchmark harness, one uv project per system and not a workspace member (see docs/project/spec/benchmark-harness.md).
+Reference VAD adapters of the benchmark harness, one uv project per adapter (an adapter may serve several rows) and not a workspace member (see docs/project/spec/benchmark-harness.md).
 
 ## Adding an adapter
 
