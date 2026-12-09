@@ -20,6 +20,7 @@ from openvad_bench.score import (
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
     NOTE_TASK_DIFFERENCE,
+    drop_run_results,
     drop_stale_results,
     load_prepared,
     read_scores,
@@ -427,6 +428,27 @@ def test_results_scored_against_other_labels_are_dropped_with_their_strata():
 
 def test_dropping_stale_results_without_a_results_file_does_nothing():
     assert drop_stale_results("librivad-medium", "new", ()) == 0
+    assert not results_dir().exists()
+
+
+def test_dropping_the_results_of_a_run_takes_every_stratum_of_that_system_and_chunk_only():
+    rows = [
+        rich_row("silero", 512),
+        rich_row("silero", 512, kind="noise", stratum="Babble"),
+        rich_row("silero", 320),
+        rich_row("pyannote", None, causal=False),
+    ]
+    write_results("librivad-medium", [results_frame(rows)], order=["pyannote", "silero"])
+    drop_run_results("librivad-medium", "silero", 512, ["pyannote", "silero"], resamples=50)
+    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run", ("pyannote", None): "pyannote-run"}
+    assert len(pl.read_parquet(results_dir() / "librivad-medium.parquet")) == 2
+    drop_run_results("librivad-medium", "pyannote", None, ["pyannote", "silero"], resamples=50)  # no chunk: null key
+    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run"}
+    assert "pyannote" not in (results_dir() / "librivad-medium.md").read_text()
+
+
+def test_dropping_the_results_of_a_run_without_a_results_file_does_nothing():
+    drop_run_results("librivad-medium", "silero", 512)
     assert not results_dir().exists()
 
 

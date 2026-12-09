@@ -96,7 +96,7 @@ def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order:
     """Drop the results scored against other labels, then score the finished runs that were produced now or are not yet
     in the results under their run id; write after each run, so that a stop keeps what is done. Return how many."""
     total = 0
-    for dataset in datasets:
+    for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
         finished = [job for job in jobs if job.dataset == dataset and job.finished]
         path = prepared_dir(dataset) / "labels.parquet"
         if not path.is_file():  # `prepare` writes labels only along with a new manifest
@@ -137,11 +137,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     chosen = systems.select_rows(rows, args.system)
     datasets: list[str] = args.dataset or list(ACCURACY_DATASETS)
     chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    order = [row.name for row in rows]
     ran: set[Path] = set()
     failed: list[schedule.JobResult] = []
 
     def launch(job: schedule.Job, cpu: int) -> schedule.Proc:
         if args.force:  # only now: sync and memory check have passed, and a job that never starts keeps its run
+            # its rows go first, with the same run id they would otherwise keep: a stop before the rescore leaves it due
+            score.drop_run_results(job.dataset, job.row.name, job.chunk_samples, order, resamples=RESAMPLES)
             schedule.discard_runs([job])
         return schedule.launch_job(job, cpu)
 
@@ -166,7 +169,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     failed.append(result)
                     log = result.job.out_dir / "predict.log"
                     print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
-        scored = _score(datasets, jobs, ran, [row.name for row in rows])  # after the jobs: never next to adapters
+        scored = _score(datasets, jobs, ran, order)  # after the jobs: never next to adapters
     for dataset in dict.fromkeys(datasets):  # also when nothing was due: the table is the result
         table = results_dir() / f"{dataset}.md"
         if table.is_file():

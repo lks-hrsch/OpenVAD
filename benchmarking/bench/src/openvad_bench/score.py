@@ -381,6 +381,25 @@ def drop_stale_results(
     return dropped
 
 
+def drop_run_results(
+    dataset: str,
+    system: str,
+    chunk_samples: int | None,
+    order: Sequence[str] = (),
+    *,
+    resamples: int = bootstrap.RESAMPLES,
+) -> None:
+    """Remove the rows of one system and chunk size from both results files: the run they were scored from is being
+    replaced, and until its successor is scored it must count as not scored."""
+    path = results_dir() / f"{dataset}.parquet"
+    if not path.exists():
+        return
+    old = pl.read_parquet(path)
+    kept = old.filter(~((pl.col("system") == system) & pl.col("chunk_samples").eq_missing(chunk_samples)))
+    if kept.height != old.height:
+        _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
+
+
 # Markdown
 
 

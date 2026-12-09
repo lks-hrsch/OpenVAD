@@ -118,6 +118,25 @@ def test_force_discards_the_old_run_before_launching(monkeypatch, tmp_path):
     assert scene.finished_at_launch == [False, False]
 
 
+def test_a_forced_run_stopped_before_scoring_is_rescored_by_the_next_plain_run(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    counting = score.score_run
+
+    def stopped(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(score, "score_run", stopped)  # the stop comes after the forced runs finished, before any row
+    assert cli.main([*args, "--force"]) == 130
+    monkeypatch.setattr(score, "score_run", counting)
+    scene.scored.clear()
+    assert cli.main(args) == 0
+    names = ["pyannote", "silero", "webrtc-m0", "webrtc-m3"]
+    assert sorted(row for row, _ in scene.scored) == names  # not the pre-force rows kept under the same run id
+    assert set(pl.read_parquet(results_dir() / "librivad-medium.parquet")["system"]) == set(names)
+
+
 def test_selection_flags_narrow_the_jobs(monkeypatch, tmp_path):
     scene = make_scene(monkeypatch, tmp_path)
     assert cli.main(["run", "--system", "silero", "--dataset", "openvad-medium", "--chunk-ms", "20"]) == 0
@@ -358,6 +377,13 @@ def test_a_stop_while_scoring_keeps_the_runs_scored_so_far(monkeypatch, tmp_path
     scene.scored.clear()
     assert cli.main(args) == 0
     assert [row for row, _ in scene.scored] == ["webrtc-m0", "webrtc-m3"]  # only what the stop left undone
+
+
+def test_a_repeated_dataset_flag_scores_each_run_once(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--dataset", "librivad-medium"]
+    assert cli.main(args) == 0
+    assert len(scene.scored) == 2  # silero at 32 and at 20 ms, not four
 
 
 def test_the_results_state_the_resamples_used(monkeypatch, tmp_path):
