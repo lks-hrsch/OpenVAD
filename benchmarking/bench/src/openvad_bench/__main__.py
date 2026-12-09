@@ -22,7 +22,6 @@ from openvad_bench_driver.digest import file_sha256
 DEFAULT_WORKERS = 4  # the share is IOPS-bound (a build is slowed by more readers); raise it with --workers
 VERIFY_DATASET = "librivad-small"  # the smallest prepared dataset; verify reads 10 files of it
 RESAMPLES = 1000  # bootstrap resamples per interval (04); the tests lower it
-SCORED_MARK = "scored-labels.sha256"  # in a run directory: the labels.parquet it was last scored against
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)  # children are in own sessions: Ctrl-\\ too
 
 
@@ -91,37 +90,38 @@ def _cpus(jobs: int | None) -> list[int]:
     return cpus[:jobs] if jobs else cpus
 
 
-def _score(jobs: list[schedule.Job], ran: set[Path], order: list[str]) -> int:
-    """Score the finished runs that were produced now or are not yet scored under their run id and the current labels;
-    return how many."""
+def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order: list[str]) -> int:
+    """Drop the results scored against other labels, then score the finished runs that were produced now or are not yet
+    in the results under their run id; write after each run, so that a stop keeps what is done. Return how many."""
     total = 0
-    for dataset in dict.fromkeys(job.dataset for job in jobs):  # first-seen order
+    for dataset in datasets:
         finished = [job for job in jobs if job.dataset == dataset and job.finished]
-        if not finished:
-            continue
-        scored = score.scored_run_ids(dataset)
         path = prepared_dir(dataset) / "labels.parquet"
         if not path.is_file():  # `prepare` writes labels only along with a new manifest
+            if not finished:
+                continue
             raise SystemExit(
                 f"{dataset}: no labels.parquet; to rebuild, delete {prepared_dir(dataset)} and {cache_dir() / dataset} "
                 f"by hand and run: just bench-prepare {dataset}"
             )
         labels = file_sha256(path)  # the run id covers the manifest only
+        dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES)
+        if dropped:
+            print(
+                f"{dataset}: dropped {dropped} runs scored against other labels; "
+                "those not scored again now come back with the next run that selects them",
+                file=sys.stderr,
+            )
+        scored = score.scored_run_ids(dataset)
         due = [
-            job
-            for job in finished
-            if job.out_dir in ran
-            or scored.get((job.row.name, job.chunk_samples)) != job.run_id
-            or not (mark := job.out_dir / SCORED_MARK).is_file()  # gone with a run that `--force` replaced
-            or mark.read_text() != labels
+            job for job in finished if job.out_dir in ran or scored.get((job.row.name, job.chunk_samples)) != job.run_id
         ]
         if not due:
             continue
         prepared = score.load_prepared(dataset)
-        frames = [score.score_run(job.out_dir, prepared, job.row, resamples=RESAMPLES) for job in due]
-        score.write_results(dataset, frames, order, resamples=RESAMPLES)
         for job in due:
-            (job.out_dir / SCORED_MARK).write_text(labels)
+            frame = score.score_run(job.out_dir, prepared, job.row, resamples=RESAMPLES)
+            score.write_results(dataset, [frame], order, resamples=RESAMPLES)
         print(f"{dataset}: scored {len(due)} runs; {results_dir() / f'{dataset}.md'}")
         total += len(due)
     return total
@@ -163,7 +163,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     failed.append(result)
                     log = result.job.out_dir / "predict.log"
                     print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
-        scored = _score(jobs, ran, [row.name for row in rows])  # after the jobs: never next to running adapters
+        scored = _score(datasets, jobs, ran, [row.name for row in rows])  # after the jobs: never next to adapters
     print(f"ran {len(ran) + len(failed)} jobs, {len(failed)} failed; scored {scored} runs")
     return 1 if failed else 0
 

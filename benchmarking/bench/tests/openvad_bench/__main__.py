@@ -20,9 +20,10 @@ from adapters_support import write_adapter, write_manifest_stub
 from campaign_support import FakeCampaign, two_ccds
 from cli_support import ADAPTERS, make_scene
 from openvad_bench import __main__ as cli
-from openvad_bench import prepare, schedule, speed, systems
+from openvad_bench import prepare, schedule, score, speed, systems
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
+from openvad_bench_driver.digest import file_sha256
 from openvad_train.dataset.labels import frame_count
 from prepared_support import librivad_files
 
@@ -302,6 +303,48 @@ def test_changed_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path):
     assert (len(scene.launched), len(scene.scored)) == (1, 2)
     assert cli.main(args) == 0
     assert len(scene.scored) == 2
+
+
+def test_a_narrowed_rerun_after_a_labels_change_leaves_no_stale_row(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    full = ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(full) == 0
+    path = prepared_dir("librivad-medium") / "labels.parquet"
+    pl.read_parquet(path).with_columns(competing=pl.lit(True)).write_parquet(path)
+    capsys.readouterr()
+    assert cli.main([*full, "--system", "silero"]) == 0
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert set(frame["system"]) == {"silero"}
+    assert set(frame["labels_sha256"]) == {file_sha256(path)}
+    assert "librivad-medium: dropped 4 runs scored against other labels" in capsys.readouterr().err
+    assert "pyannote" not in (results_dir() / "librivad-medium.md").read_text()
+    launched = len(scene.launched)
+    assert cli.main(full) == 0  # the others come back by scoring alone
+    assert len(scene.launched) == launched
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert set(frame["system"]) == {"pyannote", "silero", "webrtc-m0", "webrtc-m3"}
+    assert set(frame["labels_sha256"]) == {file_sha256(path)}
+
+
+def test_a_stop_while_scoring_keeps_the_runs_scored_so_far(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    counting = score.score_run
+    calls = []
+
+    def stopped_on_the_third(*args, **kwargs):
+        calls.append(args[0])
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return counting(*args, **kwargs)
+
+    monkeypatch.setattr(score, "score_run", stopped_on_the_third)
+    args = ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 130
+    assert set(pl.read_parquet(results_dir() / "librivad-medium.parquet")["system"]) == {"pyannote", "silero"}
+    monkeypatch.setattr(score, "score_run", counting)
+    scene.scored.clear()
+    assert cli.main(args) == 0
+    assert [row for row, _ in scene.scored] == ["webrtc-m0", "webrtc-m3"]  # only what the stop left undone
 
 
 def test_the_results_state_the_resamples_used(monkeypatch, tmp_path):

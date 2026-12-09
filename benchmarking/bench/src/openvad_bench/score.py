@@ -19,6 +19,7 @@ import polars as pl
 from openvad_bench import bootstrap, boundaries, metrics
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.systems import Row
+from openvad_bench_driver.digest import file_sha256
 
 
 NAN = float("nan")
@@ -44,6 +45,7 @@ RESULT_SCHEMA: dict[str, Any] = {
     "stratum_kind": pl.String,
     "stratum": pl.String,
     "run_id": pl.String,
+    "labels_sha256": pl.String,  # the labels.parquet the row was scored against (the run id covers the manifest only)
     "n_files": pl.Int64,
     "n_units": pl.Int64,
     "n_frames": pl.Int64,
@@ -104,6 +106,7 @@ NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column.
 @dataclass(frozen=True)
 class Prepared:
     dataset: str
+    labels_sha256: str
     manifest: pl.DataFrame  # sorted by file_id, the file order of everything below
     file_ids: list[str]
     starts: np.ndarray  # n_files + 1 offsets into the frame arrays
@@ -135,6 +138,7 @@ def load_prepared(dataset: str) -> Prepared:
         raise ValueError(f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; {rebuild}")
     return Prepared(
         dataset=dataset,
+        labels_sha256=file_sha256(directory / "labels.parquet"),
         manifest=manifest,
         file_ids=file_ids,
         starts=starts,
@@ -305,7 +309,7 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
             {
                 "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
                 "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind, "stratum": stratum.value,
-                "run_id": run_dir.name, "n_files": int(stratum.files.sum()),
+                "run_id": run_dir.name, "labels_sha256": prepared.labels_sha256, "n_files": int(stratum.files.sum()),
                 "n_units": len(np.unique(unit_of_file[stratum.files])), "n_frames": scored,
                 "threshold": threshold,
                 "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
@@ -360,6 +364,21 @@ def write_results(
         old = old.join(new.select(key).unique(), on=key, how="anti", nulls_equal=True, maintain_order="left")
     merged = pl.concat([old, new]).sort("system", "chunk_samples", nulls_last=True, maintain_order=True)
     return _write_table(dataset, merged, render_markdown(dataset, merged, order, resamples=resamples))
+
+
+def drop_stale_results(
+    dataset: str, labels_sha256: str, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
+) -> int:
+    """Remove the rows scored against other labels from both results files; return how many runs went."""
+    path = results_dir() / f"{dataset}.parquet"
+    if not path.exists():
+        return 0
+    old = pl.read_parquet(path)
+    kept = old.filter(pl.col("labels_sha256") == labels_sha256)
+    dropped = old.filter(pl.col("stratum_kind") == "all").height - kept.filter(pl.col("stratum_kind") == "all").height
+    if kept.height != old.height:
+        _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
+    return dropped
 
 
 # Markdown

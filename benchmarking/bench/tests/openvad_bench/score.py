@@ -20,6 +20,7 @@ from openvad_bench.score import (
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
     NOTE_TASK_DIFFERENCE,
+    drop_stale_results,
     load_prepared,
     read_scores,
     render_markdown,
@@ -31,6 +32,7 @@ from openvad_bench.score import (
     write_results,
     write_speed_results,
 )
+from openvad_bench_driver.digest import file_sha256
 from prepared_support import (
     NOISES,
     SNRS,
@@ -404,6 +406,28 @@ def test_scored_run_ids_let_the_cli_skip_unchanged_runs():
     assert scored_run_ids("librivad-medium")[("silero", 512)] == "r1"
     write_results("librivad-medium", [])  # nothing new: the files are rewritten from what is there
     assert scored_run_ids("librivad-medium") == {("silero", 512): "r1"}
+
+
+def test_a_scored_run_carries_the_hash_of_its_labels(tmp_path):
+    frame = run_and_score(tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"))
+    assert set(frame["labels_sha256"]) == {file_sha256(prepared_dir("librivad-medium") / "labels.parquet")}
+
+
+def test_results_scored_against_other_labels_are_dropped_with_their_strata():
+    stale = [rich_row("silero", 512, labels_sha256="old"), rich_row("silero", 512, kind="noise", stratum="Babble")]
+    stale[1]["labels_sha256"] = "old"
+    current = [rich_row("pyannote", None, causal=False, labels_sha256="new")]
+    write_results("librivad-medium", [results_frame([*stale, *current])], order=["pyannote", "silero"])
+    assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 1  # runs, not strata
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame.select("system", "labels_sha256").rows() == [("pyannote", "new")]
+    assert "silero" not in (results_dir() / "librivad-medium.md").read_text()
+    assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 0
+
+
+def test_dropping_stale_results_without_a_results_file_does_nothing():
+    assert drop_stale_results("librivad-medium", "new", ()) == 0
+    assert not results_dir().exists()
 
 
 THRESHOLD_FREE = "0.988 [0.981, 0.992] | 0.970 [0.963, 0.977] | 0.051 [0.043, 0.059] | 0.101 [0.092, 0.110]"
