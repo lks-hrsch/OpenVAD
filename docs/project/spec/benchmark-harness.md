@@ -91,7 +91,7 @@ Three datasets, all 16 kHz mono (owner, 2026-12-04):
 It writes, under `$OPENVAD_DATA_DIR/benchmarks/prepared/<dataset>/` on the share:
 
 - `manifest.parquet`, one row per file, sorted by `file_id` (all columns with their types are in the [benchmark prediction spec](benchmark-predictions.md#input)): `file_id` (the row's `sample_id`; for `librivad-small` the clip id of `adapter_small.clips`), `path` (relative to the cache), `n_samples`, `n_frames`, `sha256` of the cached float32 samples (never of the file bytes: libsndfile writes a timestamped PEAK chunk into float WAV files), `unit` (the bootstrap unit, below), and the strata the scoring uses (`source`, `condition`, `noise`, `snr_db`, `concat`). For LibriVAD rows the published `snr_db` is null and `condition` is `as_is`, so noise type, SNR and plain or concatenated come from the `sample_id` path (`librivad/<LibriSpeech|LibriSpeechConcat>/test-clean/<Noise>_noise/<snr>/<utt>`); published rows have no clip column, so a clip is the `sample_id` without its `@` suffix;
-- `labels.parquet` (accuracy datasets only): `file_id`, `frame`, `label` (0 non-speech, 1 speech, 2 masked, as published) and `competing` (true where the frame lies inside a segment of a mixed competing talker, from the row's `segments`).
+- `labels.parquet` (accuracy datasets only): `file_id`, `frame`, `label` (0 non-speech, 1 speech, 2 masked, as published) and `competing` (true where the frame lies inside a segment of a mixed competing talker, from the row's `segments`, which are positions before the codec leg and are shifted by the row's `codec_delay_ms` like its labels).
 
 `n_frames` is the length of the row's published `labels`, which the driver's frame count follows.
 For `librivad-small`, `n_frames` is `round(n_samples / 160)`.

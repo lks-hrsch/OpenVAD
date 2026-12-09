@@ -19,7 +19,7 @@ import soundfile as sf
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir
 from openvad_bench_driver import samples_sha256
 from openvad_train.dataset.audio import SHORTFALL_LIMIT, load_audio
-from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME, frame_count
+from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME, SAMPLES_PER_MS, frame_count
 from openvad_train.dataset.schema import Clip
 from openvad_train.raw import raw_dir
 from openvad_train.sources.librivad import adapter_small
@@ -34,7 +34,7 @@ LIBRIVAD_SOURCES = ("librivad", "librivad-small")
 ITEM_ROWS = 256
 PROCESSED = "datasets/processed/openvad-v1"
 POINTER = ("audio_format", "audio_filepath", "offset", "duration", "row_in_file", "byte_offset", "byte_length")
-PUBLISHED = ("sample_id", "source", "speaker", "condition", "snr_db", *POINTER, "labels", "segments")
+PUBLISHED = ("sample_id", "source", "speaker", "condition", "snr_db", *POINTER, "labels", "segments", "codec_delay_ms")
 ROWS_SCHEMA = {
     "file_id": pl.String,
     "source": pl.String,
@@ -50,6 +50,7 @@ ROWS_SCHEMA = {
     "byte_length": pl.Int64,
     "labels": pl.List(pl.UInt8),
     "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
+    "codec_delay_ms": pl.Int64,
 }
 MANIFEST_SCHEMA = {
     "file_id": pl.String,
@@ -100,16 +101,20 @@ def unit_of(row: dict) -> str:
     return f"{source}:{unit}"
 
 
-def competing_frames(segments: list[dict] | None, n_frames: int) -> np.ndarray:
+def competing_frames(segments: list[dict] | None, n_frames: int, delay_ms: int = 0) -> np.ndarray:
+    """The frames that lie mostly inside a segment. `segments` are positions in the mix before the codec leg, whose
+    `delay_ms` the stored audio lags by (as its labels do); a shifted segment past the last frame covers none.
+    """
     edges = np.arange(n_frames + 1, dtype=np.int64) * SAMPLES_PER_FRAME
     covered = np.zeros(n_frames, dtype=np.int64)
+    shift = delay_ms * SAMPLES_PER_MS
     previous_end = 0
     for segment in sorted(segments or [], key=lambda s: s["start_n"]):
         start, end = segment["start_n"], segment["end_n"]
         if not 0 <= start < end or start < previous_end:
             raise ValueError(f"segment {start} to {end} is empty, negative or overlaps another")
         previous_end = end
-        covered += np.clip(np.minimum(edges[1:], end) - np.maximum(edges[:-1], start), 0, None)
+        covered += np.clip(np.minimum(edges[1:], end + shift) - np.maximum(edges[:-1], start + shift), 0, None)
     return covered * 2 > SAMPLES_PER_FRAME
 
 
@@ -265,13 +270,13 @@ def _write_parquet_atomic(frame: pl.DataFrame, path: Path) -> None:
 
 def _write_labels(path: Path, rows: pl.DataFrame) -> None:
     ids, labels, competing = [], [], []
-    for row in rows.select("file_id", "labels", "segments").iter_rows(named=True):
+    for row in rows.select("file_id", "labels", "segments", "codec_delay_ms").iter_rows(named=True):
         values = np.asarray(row["labels"] or [], dtype=np.uint8)
         if not values.size or values.max() > 2:
             raise ValueError(f"{row['file_id']}: labels must be 1 to n values of 0, 1 or 2")
         ids.append(row["file_id"])
         labels.append(values)
-        competing.append(competing_frames(row["segments"], len(values)))
+        competing.append(competing_frames(row["segments"], len(values), row["codec_delay_ms"] or 0))
     lengths = [len(values) for values in labels]
     frame = pl.DataFrame(
         {
