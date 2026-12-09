@@ -27,6 +27,14 @@ A tail shorter than 480 samples is dropped; the causal hold carries the last dec
 
 None: the output is 0 or 1. 0.5 is used, which thresholds it without loss.
 
+## Parity with upstream
+
+Checked on 2026-12-09 with `webrtcvad` 2.0.10 on three real `librivad-small` files (39,760, 258,901 and 273,400 samples).
+The reference is a plain upstream loop: `webrtcvad.Vad(mode).is_speech` over consecutive 480-sample frames of the file's
+16-bit samples. The adapter got each file read-only in chunks of 512, 320 and 97 samples, in each of the four modes: all
+36 streams gave the same 0.0 or 1.0 as the loop at every frame (82, 539 and 569 frames). The cache holds the files as float32 WAV,
+and every sample times 32768 is a whole number, so the adapter's int16 conversion returns the original samples exactly.
+
 ## Setup and checks
 
 Run everything from the repository root. The driver refuses to start unless the single-thread variables are set.

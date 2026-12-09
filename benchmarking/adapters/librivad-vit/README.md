@@ -128,4 +128,4 @@ affected.
 ### Dependency licences
 
 Every package of the locked set is permissively licensed (MIT, BSD, Apache-2.0, PSF-2.0, MIT-0); nothing is excluded.
-The `soundfile` wheel, which the driver needs, bundles `libsndfile` (LGPL-2.1, `_soundfile_data/COPYING`); this adapter does not import `soundfile` itself.
+The bundled runtime libraries of the wheels are listed in [../README.md](../README.md).

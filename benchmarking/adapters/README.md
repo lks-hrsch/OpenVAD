@@ -26,3 +26,12 @@ look-ahead, each with its upstream source.
 set. It needs the fetched weights and is not part of `just check`. It sets `OPENVAD_ADAPTER_REQUIRE_WEIGHTS`, which turns the
 standard tests' skip for a missing weights directory into a failure; the end-sample test of the non-causal adapters is the
 only skip left.
+
+## Bundled runtime libraries
+
+uv fetches each adapter's packages into its own environment and nothing is redistributed. Several wheels bundle native
+libraries under their own licences: `soundfile` (a dependency of the driver) bundles `libsndfile` (LGPL-2.1); the `numpy`
+wheel bundles OpenBLAS (BSD-3-Clause) with `libgfortran`, and the `scipy` wheel bundles OpenBLAS, `libgfortran` and
+`libquadmath` (LGPL-2.1-or-later); `libgfortran` is GPL-3.0 with the GCC Runtime Library Exception, as is `libgomp`, which the
+`torch` and `scikit-learn` wheels ship; `pillow` bundles libjpeg-turbo, libpng and libwebp under permissive licences. An
+adapter's README lists a package of its locked set only where its licence needed a ruling.
