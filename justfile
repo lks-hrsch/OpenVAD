@@ -95,6 +95,22 @@ bench-fetch system:
 bench-verify system *args:
     uv run python -m openvad_bench verify {{system}} {{args}}
 
+# lock-check, lint and test every benchmark adapter in its own environment; needs the fetched weights (not part of `just check`)
+check-adapters:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=""
+    export OPENVAD_ADAPTER_REQUIRE_WEIGHTS=1
+    for project in benchmarking/adapters/*/pyproject.toml; do
+        dir=$(dirname "$project")
+        echo "== $dir"
+        cmp benchmarking/adapters/_template/test_adapter.py.tmpl "$dir"/tests/*/adapter.py
+        uv lock --check --project "$dir"
+        uv run --locked --project "$dir" ruff check "$dir"
+        uv run --locked --project "$dir" ruff format --check "$dir"
+        uv run --locked --project "$dir" pytest -rs "$dir/tests"
+    done
+
 # build Kaldi into tools/kaldi/dist and the MFA environment in tools/mfa (see tools/README.md)
 build-mfa:
     #!/usr/bin/env bash

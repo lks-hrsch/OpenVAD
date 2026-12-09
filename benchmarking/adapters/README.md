@@ -18,3 +18,11 @@ An adapter module offers `SYSTEMS` (row name to keyword arguments), `make_detect
 `fetch(weights_dir)`. Weights live in `$OPENVAD_DATA_DIR/models/<directory>/`, are fetched from a pinned revision, and are
 hash-checked before they are loaded. `system.toml` is the record of the pin, the licences, the default threshold and the
 look-ahead, each with its upstream source.
+
+## Checking all adapters
+
+`just check-adapters` runs, for every adapter, the byte comparison of its standard test with the template, `uv lock --check`,
+`ruff check`, `ruff format --check` and `pytest`, each in the adapter's own environment with the single-thread variables
+set. It needs the fetched weights and is not part of `just check`. It sets `OPENVAD_ADAPTER_REQUIRE_WEIGHTS`, which turns the
+standard tests' skip for a missing weights directory into a failure; the end-sample test of the non-causal adapters is the
+only skip left.
