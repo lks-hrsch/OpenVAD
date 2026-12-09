@@ -27,19 +27,20 @@ width 192, MLP 768, on windows of 100 frames; the last window is zero-padded aft
 as upstream's `auc_Vit.auc_acc` does. `softmax(logits)[1]` is the speech probability (upstream decides by the argmax, the
 same as above 0.5).
 
-Frame i covers samples `[160 i, 160 i + 400)`. Its pair is stamped with the hop end `min(n_samples, 160 (i + 1))`, so the
-driver's non-causal hold puts MFCC frame i on 10 ms grid frame i (upstream numbers its frames by the 10 ms step, and its
-labels are the majority over the 25 ms window). The number of frames is `floor((n - 240) / 160)`, one pair per frame, so
-the last pairs end a few frames before the file does and the hold carries the last probability over the end. Every
-`end_sample` lies inside the file.
+Frame i covers samples `[160 i, 160 i + 400)`, the 25 ms window whose majority label upstream trains and scores the
+frame on. Its pair is stamped with that window's end, `end_sample = min(n_samples, 160 i + 400)` (controller ruling,
+2026-12-09), so the driver's non-causal hold (first pair whose `end_sample` is at least the grid frame's end) puts MFCC frame
+i on 10 ms grid frame i + 1, the grid frame that holds the window's centre (12.5 ms after its start). `end_sample` is then
+exactly the end of the audio the frame's probability describes, so `lookahead_ms = 0`. The number of frames is
+`floor((n - 240) / 160)`, one pair per frame; every window end lies inside the file, the first grid frame takes the first
+pair, and the last grid frames take the last pair.
 
-A frame's label upstream is the majority over its 25 ms window, whose centre (12.5 ms after the window start) lies in grid
-frame i + 1. Measured with upstream's own `mfcc` majority vote on 200 random step-label sequences (1,950 transitions): its
-label of MFCC frame i differs from the 10 ms grid label of frame i in 1,455 of 199,600 frames, from that of frame i + 1 in
-493, of frame i + 2 in 2,443 and of frame i - 1 in 3,401. So the hop-end rule puts each probability about one grid frame
-(10 ms) before the labels the model was trained on. Stamping the window end `160 i + 400` instead (grid frame i + 1, always
-inside the file) would change 28 of the 3,549 decisions at 0.5 on the three parity files below. The hop-end rule is the plan's
-and is kept; the choice is the owner's.
+Derivation, measured with upstream's own `mfcc` majority vote on 200 random step-label sequences (1,950 transitions) and the
+10 ms grid label of the benchmark (speech if more than half of the frame's 160 samples are): upstream's label of MFCC frame i
+differs from the grid label of frame i + 1 in 493 of 199,600 frames, from that of frame i in 1,455, of frame i + 2 in 2,443
+and of frame i - 1 in 3,401. The earlier rule of the plan, the hop end `160 (i + 1)` (grid frame i), would put each
+probability about 10 ms before the labels the model was trained on; the two placements differ in 28 of the 3,549 decisions at
+0.5 on the three parity files below.
 
 The trained model uses `PreNorm`: upstream passes `pre_norm='False'`, a non-empty string, so the switch is truthy. The state
 dictionary loads either way, only the output differs, so `build_model` fixes `PreNorm`.
@@ -68,9 +69,10 @@ extracted with `ast`; upstream's scripts are never imported or run), by a scratc
   file, and a 399-sample file gives none.
 - Scores: on three real `librivad-small` files (166,960, 166,960 and 233,800 samples) all 3,543 probabilities equal the
   scores of upstream's window loop bit for bit, so 0 decisions differ at 0.5.
-- Placement: the driver's hold (`end_sample` rule) puts the 3,549 grid frames of those files exactly where "MFCC frame f is
-  grid frame f" puts them: 0 differing frames and 0 differing decisions. This holds by construction (the reference is the
-  same rule), so it checks the hold arithmetic, not upstream's placement; the label measurement above is that check.
+- Placement: the driver's hold puts the 3,549 grid frames of those files exactly where upstream's label window puts
+  them (MFCC frame f - 1 on grid frame f): 0 differing frames and 0 differing decisions. The script also checks that this
+  reference is upstream's own, by the label count above (shift +1 agrees best, 493 against 1,455 for the hop-end rule); the
+  hop-end placement would differ from the reference in 3,538 grid frames and 28 decisions.
 
 ## Setup and checks
 
