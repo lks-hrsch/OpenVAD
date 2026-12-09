@@ -356,9 +356,10 @@ def prepare(dataset: str, workers: int) -> None:
     marker = cache / MARKER
     known = pl.read_parquet(manifest_path) if manifest_path.exists() else None
     recorded = pl.read_parquet_metadata(manifest_path).get(DIGEST_KEY) if known is not None else None
-    cached = marker.read_text().strip() if marker.is_file() else None
+    # a garbled marker is some other digest, never a crash
+    cached = marker.read_text(errors="replace").strip() if marker.is_file() else None
     filled = any(cache.glob("*.wav"))
-    if {recorded, cached} - {None, digest}:
+    if {recorded, cached} - {None, digest}:  # a stored digest, from the manifest or the marker, other than this one
         raise ValueError(
             f"{dataset}: the share holds other source files than this dataset was prepared from; to rebuild, delete "
             f"{out} and {cache}"
@@ -400,8 +401,9 @@ def prepare(dataset: str, workers: int) -> None:
         if dataset in ACCURACY_DATASETS:
             _write_labels(out / "labels.parquet", rows)
         _write_parquet_atomic(_manifest(dataset, rows, found), manifest_path, {DIGEST_KEY: digest})
-    if cached is None:
-        # a cache that held audio before: its files verified against the manifest above
+    if cached is None and recorded == digest:
+        # a cache that held audio before, checked against a manifest of these sources; a manifest without the digest
+        # vouches for nothing, so that pair stays unmarked until a manifest with the key exists
         write_text_atomic(marker, f"{digest}\n")
 
 

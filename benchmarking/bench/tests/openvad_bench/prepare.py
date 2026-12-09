@@ -757,7 +757,8 @@ def test_a_manifest_without_a_digest_is_accepted_with_a_notice_and_left_alone(pu
     assert str(path) in notices[0].getMessage()
     assert path.read_bytes() == before  # the share is not rewritten just to add the key
     assert decoded == []
-    assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
+    # nothing ties the files to these sources, so no marker vouches for them
+    assert not marker_of("openvad-medium").exists()
 
 
 def test_a_first_run_writes_the_marker_before_it_fills_an_empty_cache(published, monkeypatch):
@@ -815,17 +816,50 @@ def test_an_unmarked_cache_next_to_a_manifest_of_other_sources_is_refused(publis
     assert not marker_of("openvad-medium").exists()
 
 
-def test_a_legacy_pair_gets_its_marker_only_after_its_files_verify(published, decoded, monkeypatch):
+def test_a_legacy_pair_stays_unmarked_so_that_a_rebuild_is_not_vouched_for(published, decoded):
     # a manifest without the digest and a cache without a marker, as the ones of before it
     prepare("openvad-medium", 1)
     legacy_manifest("openvad-medium")
     marker_of("openvad-medium").unlink()
-    manifest = manifest_of("openvad-medium")
-    (cache_dir() / manifest.filter(pl.col("file_id") == CALL_A)["path"].item()).unlink()
-    monkeypatch.setattr(prep, "load_audio", lambda row, data_root=None: synthetic_audio("another source", 10240))
-    with pytest.raises(ValueError, match="differ from the manifest"):
-        prepare("openvad-medium", 1)
+    rebuild_labels(published)  # openvad-v1 rebuilt: the same ids and lengths, other labels
+    decoded.clear()
+    prepare("openvad-medium", 1)  # accepted once, with the notice
     assert not marker_of("openvad-medium").exists()
+    shutil.rmtree(prepared_dir("openvad-medium"))  # the rebuild by hand, half done
+    with pytest.raises(ValueError, match="no source digest file") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
+    assert not prepared_dir("openvad-medium").exists()
+
+
+def test_a_legacy_manifest_beside_an_empty_cache_refills_and_checks_every_file(published, decoded, caplog):
+    # the cache of /tmp gone after a reboot, the manifest on the share from before the digest
+    prepare("openvad-medium", 1)
+    legacy_manifest("openvad-medium")
+    shutil.rmtree(cache_dir() / "openvad-medium")
+    path = prepared_dir("openvad-medium") / "manifest.parquet"
+    before = path.read_bytes()
+    decoded.clear()
+    with caplog.at_level(logging.INFO, logger=prep.log.name):
+        prepare("openvad-medium", 1)
+    assert len(decoded) == 7
+    assert len([r for r in caplog.records if "no source digest" in r.getMessage()]) == 1
+    assert path.read_bytes() == before
+    assert missing_cache("openvad-medium") == []
+    # every file was decoded from these sources and checked against the manifest, so the marker may vouch for them
+    assert marker_of("openvad-medium").read_text().strip() == prep.source_digest("openvad-medium")
+
+
+@pytest.mark.parametrize("content", [b"", b"not a digest\n", b"\xff\xfe\x00"])
+def test_a_corrupt_marker_is_refused_not_a_crash(published, decoded, content):
+    prepare("openvad-medium", 1)
+    marker_of("openvad-medium").write_bytes(content)
+    decoded.clear()
+    with pytest.raises(ValueError, match="other source files") as error:
+        prepare("openvad-medium", 1)
+    assert f"delete {prepared_dir('openvad-medium')} and {cache_dir() / 'openvad-medium'}" in str(error.value)
+    assert decoded == []
 
 
 def test_an_unmarked_cache_without_a_manifest_is_refused_naming_the_cache(published, decoded):
