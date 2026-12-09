@@ -30,11 +30,13 @@ from openvad_bench.schedule import (
     current_run_id,
     discard_runs,
     driver_command,
+    driver_pids,
     launch_job,
     pending_jobs,
     plan_jobs,
     predict_command,
     read_mem_available_mb,
+    require_no_drivers,
     run_group,
     run_id,
     run_jobs,
@@ -209,6 +211,33 @@ def test_a_half_removed_run_is_not_finished(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="share gone"):
         discard_runs([job])
     assert not job.finished
+
+
+def test_a_discard_stopped_after_the_rename_leaves_no_run_to_resume(tmp_path, monkeypatch):
+    (job,) = make_jobs(1, 100, tmp_path)
+    (job.out_dir / "predictions").mkdir(parents=True)
+    (job.out_dir / "predictions" / "part-0000.parquet").write_bytes(b"old")
+
+    def stopped(path):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(shutil, "rmtree", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        discard_runs([job])
+    assert not job.out_dir.exists()  # a rerun without --force starts from nothing, not from the old parts
+    assert (job.out_dir.with_name(f"{job.run_id}.discard") / "predictions" / "part-0000.parquet").is_file()
+
+
+def test_the_leftover_of_a_stopped_discard_does_not_block_the_next_one(tmp_path):
+    (job,) = make_jobs(1, 100, tmp_path)
+    leftover = job.out_dir.with_name(f"{job.run_id}.discard")
+    leftover.mkdir(parents=True)
+    (leftover / "old").write_bytes(b"x")
+    job.out_dir.mkdir()
+    (job.out_dir / "meta.json").write_text("{}")
+    discard_runs([job])
+    assert not job.out_dir.exists()
+    assert not leftover.exists()
 
 
 def test_missing_weights_skip_with_message(tmp_path):
@@ -525,6 +554,48 @@ def test_a_failed_sync_names_the_adapter(tmp_path, monkeypatch):
 
 
 # lock
+
+
+def fake_proc(root: Path, commands: dict[str, list[str] | None]) -> Path:
+    """A /proc with the given command lines (NUL separated, as the kernel shows them); None is a vanished process."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "self").mkdir()  # not a pid
+    for pid, argv in commands.items():
+        (root / pid).mkdir()
+        if argv is not None:
+            (root / pid / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    return root
+
+
+DRIVER = ["python", "-m", "openvad_bench_driver", "predict", "--system", "silero"]
+
+
+def test_driver_pids_finds_the_uv_and_the_driver_of_a_leftover_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        schedule,
+        "PROC",
+        fake_proc(
+            tmp_path / "proc",
+            {
+                "100": ["uv", "run", "--project", "a", "--locked", *DRIVER],
+                "105": DRIVER,
+                "110": ["python", "-m", "openvad_bench", "run"],  # the front itself
+                "111": ["pytest", "benchmarking/driver/tests/openvad_bench_driver/run.py"],  # only the name matches
+                "112": ["nvim", "benchmarking/driver/src/openvad_bench_driver/run.py"],
+                "113": [],  # a kernel thread has no command line
+                "114": None,  # gone between the listing and the read
+            },
+        ),
+    )
+    assert driver_pids() == [100, 105]
+
+
+def test_require_no_drivers_names_the_pids(monkeypatch, tmp_path):
+    monkeypatch.setattr(schedule, "PROC", fake_proc(tmp_path / "proc", {"7": DRIVER, "9": ["uv", "run", *DRIVER]}))
+    with pytest.raises(SystemExit, match=r"still running \(pids 7, 9\).*kill 7 9"):
+        require_no_drivers()
+    monkeypatch.setattr(schedule, "PROC", fake_proc(tmp_path / "quiet", {"7": ["bash"]}))
+    require_no_drivers()
 
 
 def test_bench_lock_refuses_a_second_holder():

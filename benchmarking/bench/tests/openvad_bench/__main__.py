@@ -394,6 +394,7 @@ cpu = min(os.sched_getaffinity(0))
 # `speed` keeps the cores of a group but its first: two entries on this cpu make one lane of it
 topology.physical_cores = lambda: [topology.Core(i, cpu, 0) for i in range(2 if command == "speed" else 1)]
 schedule.sync_environments = lambda dirs: None
+schedule.driver_pids = lambda: []  # a real campaign on this machine must not refuse the test
 schedule.missing_cache = lambda dataset: []
 schedule.read_mem_available_mb = lambda: 14_000
 schedule.driver_command = lambda row, verb, *args: [sys.executable, "-c", child, verb, *args]
@@ -483,6 +484,23 @@ def test_a_held_lock_stops_fetch_and_verify_before_any_work(monkeypatch, tmp_pat
     with schedule.bench_lock("speed"), pytest.raises(SystemExit, match=r"speed \(pid "):
         cli.main([command, "silero"])
     assert (scene.synced, checked, scene.commands) == ([], [], [])
+
+
+def leftover_driver(tmp_path) -> Path:
+    proc = tmp_path / "other-proc"
+    (proc / "4242").mkdir(parents=True)
+    (proc / "4242" / "cmdline").write_bytes(b"python\0-m\0openvad_bench_driver\0time\0")
+    return proc
+
+
+def test_run_refuses_to_start_next_to_a_driver_that_outlived_its_front(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    monkeypatch.setattr(schedule, "PROC", leftover_driver(tmp_path))
+    with pytest.raises(SystemExit, match=r"still running \(pids 4242\)"):
+        cli.main(["run"])
+    assert (scene.launched, scene.synced) == ([], [])
+    with schedule.bench_lock("after"):  # the refusal let the lock go
+        pass
 
 
 def test_missing_labels_name_the_rebuild(monkeypatch, tmp_path):
@@ -673,6 +691,14 @@ def test_speed_never_runs_next_to_prediction_jobs(monkeypatch, tmp_path):
     with schedule.bench_lock("run"), pytest.raises(SystemExit, match=r"run \(pid \d+\) is running"):
         cli.main(["speed"])
     assert (campaign.started, scene.synced, checked) == ([], [], [])  # the lock comes before any other work
+
+
+def test_speed_refuses_to_start_next_to_a_driver_that_outlived_its_front(monkeypatch, tmp_path):
+    scene, campaign = speed_scene(monkeypatch, tmp_path)
+    monkeypatch.setattr(schedule, "PROC", leftover_driver(tmp_path))
+    with pytest.raises(SystemExit, match=r"still running \(pids 4242\)"):
+        cli.main(["speed"])
+    assert (campaign.started, scene.synced) == ([], [])
 
 
 def test_the_speed_table_counts_only_the_current_prediction_runs_for_peak_memory(monkeypatch, tmp_path, capsys):

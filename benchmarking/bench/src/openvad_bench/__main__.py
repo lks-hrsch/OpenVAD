@@ -146,6 +146,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return schedule.launch_job(job, cpu)
 
     with schedule.bench_lock("run"):
+        schedule.require_no_drivers()
         runnable, skipped = schedule.split_missing_weights(chosen)
         for message in skipped:
             print(message, file=sys.stderr)
@@ -192,6 +193,7 @@ def cmd_speed(args: argparse.Namespace) -> int:
         )  # every unit on disk, not only the selection
 
     with schedule.bench_lock("speed"):  # first: nothing else may run meanwhile (spec), predict jobs included
+        schedule.require_no_drivers()
         for row in selected:
             if args.system and not row.causal:  # named by hand: say why nothing happens
                 print(f"skipping {row.name}: not causal, no speed figure", file=sys.stderr)

@@ -114,6 +114,8 @@ def make_scene(
     monkeypatch.setattr(score, "score_run", counting_score)
     monkeypatch.setattr(schedule, "run_group", run)
     monkeypatch.setattr(time, "sleep", lambda _: None)
+    (tmp_path / "proc").mkdir()  # no driver of another lane or campaign on this machine can refuse a test
+    monkeypatch.setattr(schedule, "PROC", tmp_path / "proc")
     monkeypatch.setattr(cli, "require_linux", lambda: None)
     monkeypatch.setattr(cli, "machine_record", lambda: {"governor": ["performance"]})  # no sysfs, no git
     monkeypatch.setattr(cli, "RESAMPLES", 20)

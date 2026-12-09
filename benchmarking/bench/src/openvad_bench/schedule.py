@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Protocol
 
@@ -29,6 +30,7 @@ from openvad_bench_driver.digest import file_sha256
 
 SAMPLE_RATE = 16_000
 CHUNK_SAMPLES = {32: 512, 20: 320}  # chunk length in ms -> samples
+PROC = Path("/proc")  # a test points it elsewhere
 KILL_AFTER_SECONDS = 10.0  # between SIGTERM and SIGKILL when a run is stopped
 DRIVER_ROOT = Path(openvad_bench_driver.__file__).resolve().parents[2]
 
@@ -120,10 +122,13 @@ def pending_jobs(jobs: list[Job], force: bool) -> list[Job]:
 
 def discard_runs(jobs: list[Job]) -> None:
     for job in jobs:
+        trash = job.out_dir.with_name(f"{job.out_dir.name}.discard")
+        if trash.exists():  # left by a discard that was stopped
+            shutil.rmtree(trash)
         if job.out_dir.exists():
-            # first: a removal that is stopped half way must not leave a run that counts as finished
-            (job.out_dir / "meta.json").unlink(missing_ok=True)
-            shutil.rmtree(job.out_dir)
+            # the rename is atomic: a removal stopped half way leaves no run at its name, so nothing resumes old parts
+            job.out_dir.rename(trash)
+            shutil.rmtree(trash)
 
 
 def split_missing_weights(rows: list[Row]) -> tuple[list[Row], list[str]]:
@@ -319,6 +324,29 @@ def run_jobs(
         stop_children([proc for _, _, proc in running])
         raise
     return results
+
+
+def driver_pids() -> list[int]:
+    """The processes running `-m openvad_bench_driver`: the `uv` that started one and the driver below it."""
+    pids = []
+    for entry in PROC.iterdir():
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:  # not a pid directory, or gone since the listing
+            continue
+        if (b"-m", b"openvad_bench_driver") in pairwise(argv):
+            pids.append(int(entry.name))
+    return sorted(pids)
+
+
+def require_no_drivers() -> None:
+    """Refuse while a driver of an earlier run is alive (the lock cannot see one whose front was killed)."""
+    if pids := driver_pids():
+        named = " ".join(map(str, pids))
+        raise SystemExit(
+            f"driver processes of an earlier run are still running (pids {', '.join(map(str, pids))}); "
+            f"a killed front leaves them behind. Stop them (kill {named}) and start again"
+        )
 
 
 @contextmanager
