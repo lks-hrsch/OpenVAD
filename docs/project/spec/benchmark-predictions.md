@@ -12,7 +12,7 @@ The [benchmark harness spec](benchmark-harness.md) says how the harness writes a
 
 ## Input
 
-- `manifest.parquet`, one row per audio file, sorted by `file_id`: `file_id` (string), `path` (string, relative to the audio cache), `n_samples` (int64), `n_frames` (int32), `sha256` (string), `unit` (string), `source` (string), `condition` (string), `noise` (string or null), `snr_db` (int32 or null) and `concat` (bool or null).
+- `manifest.parquet`, one row per audio file, sorted by `file_id`: `file_id` (string), `path` (string, relative to the audio cache), `n_samples` (int64), `n_frames` (int32), `sha256` (string), `unit` (string, the bootstrap unit as `<source>:<id>`), `source` (string), `condition` (string), `noise` (string or null), `snr_db` (int32 or null) and `concat` (bool or null).
   `sha256` is the SHA-256 of the file's float32 little-endian samples, never of the file bytes, because libsndfile writes a timestamped PEAK chunk into float WAV files.
 - The cached audio: one float32 mono 16 kHz WAV per file at `<cache>/<path>`, where the cache is `$OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`).
 - The chunk size, a driver argument (`--chunk-samples N|none`) in samples of the 16 kHz audio: `none` is for a non-causal system, which gets the whole file in one push.
@@ -22,7 +22,8 @@ The [benchmark harness spec](benchmark-harness.md) says how the harness writes a
 One directory per run, `benchmarks/runs/<system>/<run_id>/` under `$OPENVAD_DATA_DIR`; `run_id` is defined in the harness spec.
 
 - `predictions/part-NNNN.parquet`: the rows of a few hundred files per part, with the columns `file_id` (string), `frame` (int32, the 10 ms frame index) and `speech_prob` (float32).
-- `events/part-NNNN.parquet`: the pairs the system emitted, with the columns `file_id` (string), `emit_sample` (int64, the number of samples pushed when the pair was returned), `end_sample` (int64, one past the last input sample the probability depends on; for a non-causal system, the end of the output frame's hop as upstream timestamps it) and `prob` (float32).
+- `events/part-NNNN.parquet`: the pairs the system emitted, with the columns `file_id` (string), `emit_sample` (int64, the number of samples pushed when the pair was returned), `end_sample` (int64, one past the last input sample the probability depends on; for a non-causal system a placement key, chosen so that the driver's hold gives each 10 ms frame the output that upstream itself assigns to that time, with no latency meaning, as the [harness spec](benchmark-harness.md#driver) states with the three keys) and `prob` (float32).
+- `predict.log`: the job's output, appended across resumes.
 - `meta.json`, written last; it marks a finished run.
 
 A part is written under a temporary name and renamed, so a stopped run resumes at the first missing part.
@@ -35,7 +36,8 @@ For a non-causal run, `chunk_sha256` takes one chunk per file.
 ## Timing
 
 The speed campaign writes `benchmarks/timing/<system>/<chunk_samples>/<run_id>/timing.json` under `$OPENVAD_DATA_DIR`, one per system and chunk size, when the unit ends.
+Beside it lies `time.log` (the driver's output). Until the front has added `co_running`, `lane` and `load_average_at_start` and written `timing.json`, the driver's own result lies there as `timing.raw.json`; the front removes it afterwards.
 Keys: `runs` (one `{core, seconds, wall_seconds, cpu_seconds, rtf, push_ns_p50, push_ns_p99, push_ns_max}` per timed run), `rtf_mean`, `rtf_std`, `push_ns_p50`, `push_ns_p99`, `push_ns_max`, `audio_seconds`, `warmup_core`, `outputs_identical`, `empty_detector_rtf_mean` (the driver's own overhead), `weights_bytes` (the size of every file under `--weights-dir`, stray files included; null when the directory holds none, as for a row that needs no weights), `algorithmic_latency_ms`, `co_running` (the unit the other timing process was running at the start, or null), `lane`, `load_average_at_start`, the detector's `meta()` and the machine record.
 `wall_seconds` is the wall time of the whole pass.
 `seconds` is the time of the timed `push` and `flush` calls, and RTF uses it.
-A run whose `cpu_seconds` exceeds 1.05 times its `wall_seconds` fails.
+A run fails when its `cpu_seconds` exceed 1.05 times its `wall_seconds` or 1.05 times the CPU time of the calling thread alone: both mean a second thread worked.

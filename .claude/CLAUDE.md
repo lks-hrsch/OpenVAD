@@ -122,6 +122,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`).
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
+- `just check-adapters`: lock-check, lint and test every benchmark adapter in its own environment, with the weights required; not part of `just check`.
 - `just fixtures`: regenerate the parity fixture (`just check` fails if the committed one is stale).
 - `just lint-py`: lint, format-check and type-check Python.
 - `just test-rs`: run Rust tests.
