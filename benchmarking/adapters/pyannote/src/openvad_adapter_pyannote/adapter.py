@@ -12,6 +12,7 @@ Hamming weight, so every output frame depends on audio on both sides: `push` onl
 
 import os
 import tempfile
+from importlib import metadata
 from pathlib import Path
 
 import numpy as np
@@ -86,7 +87,7 @@ class PyannoteDetector:
             "system": "pyannote",
             "version": VERSION,
             "weights_sha256": WEIGHTS_SHA256,
-            "runtime": f"pyannote.audio {VERSION}, torch {torch.__version__}",
+            "runtime": f"pyannote.audio {metadata.version('pyannote.audio')}, torch {torch.__version__}",
             "causal": False,
             "lookahead_ms": 0.0,
             "default_threshold": 0.5,
