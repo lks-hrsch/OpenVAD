@@ -113,6 +113,7 @@ The decisions:
 ## Consequences
 
 - Results are reported per dataset (owner, 2026-11-03): no macro averages over languages (owner, 2026-11-03), no per-language results and no per-family headline (owner, 2026-11-04).
+  Test-broad is the exception, pooled into one number ([0020](0020-evaluation-benchmarks.md#reporting)) (owner, 2026-12-04).
 - Common Voice dominates the pool with 75.2% of the kept hours; nothing caps it per source or language in the pool, while Small and Medium share each language's target over its sources ([0028](0028-small-tier.md), [0029](0029-medium-tier.md)).
 
 ## Open questions

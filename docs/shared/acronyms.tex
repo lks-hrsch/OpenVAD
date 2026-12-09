@@ -18,8 +18,9 @@
 \DeclareAcronym{avx512}{short = AVX-512, long = Advanced Vector Extensions 512, definition = {512-bit x86 SIMD instruction set.}}
 \DeclareAcronym{bce}{short = BCE, long = binary cross-entropy, definition = {Cross-entropy loss for two-class targets; the VAD loss.}}
 \DeclareAcronym{bf16}{short = BF16, long = bfloat16, definition = {16-bit floating-point format.}}
-\DeclareAcronym{bgfar}{short = BG-FAR, long = background false-alarm rate, definition = {False-alarm rate measured on background audio. Source: Foreground VAD (Yang et al. 2026).}}
+\DeclareAcronym{bgfar}{short = BG-FAR, long = background false-alarm rate, definition = {Share of the frames labelled non-speech inside a competing-talker segment (the background talker speaks, the dominant speaker is silent) that a system calls speech. Source: Foreground VAD (Yang et al. 2026); the variant with a 6\,dB margin is deferred.}}
 \DeclareAcronym{cc}{short = CC, long = Creative Commons, definition = {Family of public copyright licences such as CC BY and CC0.}}
+\DeclareAcronym{ccd}{short = CCD, long = core complex die, definition = {One chiplet of a Ryzen CPU with its own cores and L3 cache; the Ryzen 9 7900X has two of six cores each, and the speed campaign times one process per CCD so that they never share an L3 cache.}}
 \DeclareAcronym{cer}{short = CER, long = character error rate, definition = {Edit distance between a hypothesis and a reference transcript in characters, divided by the reference length.}}
 \DeclareAcronym{chat}{short = CHAT, long = Codes for the Human Analysis of Transcripts, definition = {TalkBank's transcription format, used by the CallHome transcripts.}}
 \DeclareAcronym{ci}{short = CI, long = continuous integration, definition = {Automated builds and tests run on every change.}}
@@ -117,6 +118,7 @@
 \DeclareAcronym{threegpp}{short = 3GPP, long = 3rd Generation Partnership Project, definition = {Standards body for mobile telephony; publishes the AMR, AMR-WB and EVS codecs with their reference code.}}
 \DeclareAcronym{tir}{short = TIR, long = target-to-interference ratio, definition = {Level ratio of the foreground speaker, over its speech-active samples, to a competing talker, over the samples its segments cover. Source: Foreground VAD (Yang et al. 2026), where the ratio is over speech-active frames.}}
 \DeclareAcronym{vad}{short = VAD, long = voice activity detection, definition = {Detecting whether speech is present.}}
+\DeclareAcronym{vit}{short = ViT, long = Vision Transformer, definition = {Transformer over patches of an image; LibriVAD applies it to an MFCC image, and the benchmark runs its published checkpoint as a non-causal upper bound, \texttt{librivad-vit}.}}
 \DeclareAcronym{vnni}{short = VNNI, long = Vector Neural Network Instructions, definition = {AVX-512 INT8 dot-product instructions.}}
 \DeclareAcronym{vnr}{short = VNR, long = voice-to-noise ratio, definition = {Segmental, auditory-weighted ratio of voice to noise; the label is VNR above a threshold. Source: Braun \& Tashev 2021.}}
 \DeclareAcronym{volte}{short = VoLTE, long = Voice over LTE, definition = {Telephony over the 4G mobile data network; carries AMR-WB or EVS.}}

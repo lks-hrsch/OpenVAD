@@ -136,11 +136,19 @@ $OPENVAD_DATA_DIR/
       data/<source>/<split>/<tier>/<n>.tar   constructed audio only
     work/<build>/             stage state, per source: index/, words/, plan/, fragments/; handcheck/{report.json,ready-report.{json,md}} once the hand labels were scored against the build (`handcheck-score`) and `ready-compare` ran, and an optional `key.json`
   models/checkpoints
+  models/<adapter>/           third-party weights of a reference system, fetched by `just bench-fetch <system>`
+  benchmarks/                 the benchmark harness (`just bench-*`)
+    prepared/<dataset>/       manifest.parquet, labels.parquet (accuracy datasets only)
+    runs/<system>/<run_id>/   predictions/part-NNNN.parquet, events/part-NNNN.parquet, meta.json
+    timing/<system>/<chunk_samples>/<run_id>/timing.json
+    results/                  <dataset>.parquet and .md, speed.parquet and .md
   cache/                      partial downloads, deletable
 ```
 
 LibriVAD frame labels are produced by its `setup.py` somewhere under `repo/Files/`; the manifest records the directory as `labels_dir`.
 AVA-Speech audio starts at video time 900 s, so a label time maps to audio time as `t_audio = t_label - 900`.
+
+The benchmark harness keeps its audio off the share: `just bench-prepare <dataset>` fills a local cache of float32 WAV files under `$OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`), about 30 GB for the three benchmark datasets, and refills it after a reboot.
 
 ## Building the dataset
 

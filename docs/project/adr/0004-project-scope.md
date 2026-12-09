@@ -15,9 +15,12 @@ It must show how far a fully open voice activity detector gets on noisy telephon
 - Causal, frame-wise streaming.
 - Training in PyTorch; inference hand-written in Rust (weights as safetensors, no ONNX Runtime, see [0001](0001-no-onnx-in-engine.md) and [0002](0002-safetensors-weights.md)), with parity tests against PyTorch and Python bindings via PyO3; no C API.
 - Optimisation, quantisation and a native 8 kHz model are optional extensions.
-- Headline results use at least 3 seeds and bootstrap confidence intervals over files.
-- Thresholds are chosen on dev only.
-- Every system except pyannote, which is a labelled non-causal upper bound, runs causally through one streaming interface and is fed identical chunks: the harness pushes the same fixed chunk into every system and each adapter buffers internally to its model's native call size.
+- Headline results use at least 3 seeds and bootstrap confidence intervals over bootstrap units (the speaker, call, clip or clean utterance of the [benchmark harness spec](../spec/benchmark-harness.md#datasets)), not over files (owner, 2026-12-04).
+- Thresholds are chosen on dev only. The first baseline, run before the dev split is exported, scores every system at its default threshold instead (owner, 2026-12-04).
+- Every system except the non-causal upper bounds runs causally through one streaming interface and is fed identical chunks: the harness pushes the same fixed chunk into every system and each adapter buffers internally to its model's native call size.
+  Non-causal means needing the whole file; look-ahead is allowed and counts as algorithmic latency (owner, 2026-12-04).
+  The labelled non-causal upper bounds are pyannote, LibriVAD ViT and NeMo MarbleNet; they run once on the whole file and none of them gets a speed figure (owner, 2026-12-04 and 2026-12-08).
+  NeMo MarbleNet is among them because it has no streaming mode (owner, 2026-12-08).
   The OpenVAD resampler is used for every 8 and 16 kHz conversion; other rates in data preparation use ffmpeg ([0009](0009-native-16khz-and-one-resampler.md)) (owner, 2026-11-04) and outputs map onto the 10 ms grid ([spec](../spec/benchmark-predictions.md)).
 - Algorithmic latency is reported per system, state is reset per file, and the speech prior is reported.
 - The production voicebot runs on the company cluster. Machines and compute are listed in [build-and-hardware.md](../notes/build-and-hardware.md).

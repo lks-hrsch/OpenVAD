@@ -29,11 +29,11 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 
 ## Evaluation
 
-- Every system except pyannote runs causally through one common streaming interface. "Identical chunks" means the harness pushes the same fixed chunk into every adapter and each adapter buffers to its model's native call size. Outputs map onto the 10 ms grid by causal hold (the most recent probability already emitted, never a future one).
+- Every system except the non-causal upper bounds runs causally through one common streaming interface. "Identical chunks" means the harness pushes the same fixed chunk into every adapter and each adapter buffers to its model's native call size. Outputs map onto the 10 ms grid by causal hold (the most recent probability already emitted, never a future one). Non-causal means needing the whole file; look-ahead is allowed and counts as algorithmic latency.
 - Two test conditions: 16 kHz, and 8 kHz derived from the same test set with the one OpenVAD resampler, so bandwidth is the only variable.
-- pyannote is a labelled non-causal upper bound.
+- pyannote, LibriVAD ViT and NeMo MarbleNet are labelled non-causal upper bounds.
 - ONNX Runtime is allowed in `benchmarking/` only.
-- See `benchmarking/CLAUDE.md` and the [benchmark prediction spec](../docs/project/spec/benchmark-predictions.md).
+- See `benchmarking/CLAUDE.md`, the [benchmark prediction spec](../docs/project/spec/benchmark-predictions.md) and the [benchmark harness spec](../docs/project/spec/benchmark-harness.md).
 
 ## Licensing
 
@@ -44,7 +44,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 
 ## Environment
 
-- Data paths come from `OPENVAD_DATA_DIR` (default `./data`).
+- Data paths come from `OPENVAD_DATA_DIR` (default `./data`). `OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`) holds the benchmark harness's cached audio: temporary local copies, never on the share.
 - Machines:
   - NixOS x86_64 with CUDA, Ryzen 9 7900X + RTX 4090 (main dev),
   - macOS aarch64 M3 Pro,
@@ -105,7 +105,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `inferencing/fixtures`: parity fixtures.
 - `training/`: the `openvad_train` package: `sources/<name>/` (each data source's fetcher and, for the speech corpora, its adapter), `raw.py` (shared download, manifest and lock helpers), the `dataset/` construction pipeline (`just dataset`), the smoke fixture and docs exports.
 - `tools/`: MFA and Kaldi as shallow submodules, `tools/mfa` (the uv project that builds them), `tools/README.md`.
-- `benchmarking/`: conventions only (`CLAUDE.md`), no adapters yet.
+- `benchmarking/`: the benchmark harness: `bench/` (the front, package `openvad_bench`: preparation, scheduling, scoring), `driver/` (the shared driver, package `openvad_bench_driver`), `adapters/<adapter>/` (one uv project per adapter; an adapter may serve several rows) and `CLAUDE.md`.
 - `docs/`: thesis and shared LaTeX sources; see `docs/README.md`.
 - `docs/project/`: ADRs (`adr/`), specs, some of them historical designs (`spec/`), and notes and research findings (`notes/`); the full layout is in the [repository structure spec](../docs/project/spec/repo-structure.md).
 - `data/`: git-ignored data and weights, only `data/README.md` is committed.
@@ -118,6 +118,10 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just check`: lint and type-check everything, plus the lockfile check, the large-file guard, fixtures, the engine guard and tests.
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
+- `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
+- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`).
+- `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
+- `just bench-verify <system>`: run the causality tests on real audio with the real weights.
 - `just fixtures`: regenerate the parity fixture (`just check` fails if the committed one is stale).
 - `just lint-py`: lint, format-check and type-check Python.
 - `just test-rs`: run Rust tests.
