@@ -302,13 +302,28 @@ def test_time_command_writes_timing_json(calm_cpu, pins, one_thread, monkeypatch
     assert not list(out.parent.glob("*.tmp"))
 
 
-def test_time_command_of_a_system_without_weights_records_zero_bytes(calm_cpu, pins, one_thread, monkeypatch, tmp_path):
+@pytest.mark.parametrize("directory", ["empty", "missing"])
+def test_time_command_of_a_system_without_weights_records_null_bytes(
+    calm_cpu, pins, one_thread, monkeypatch, tmp_path, directory
+):
     data = make_dataset(tmp_path, SPECS)
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512))
     out = tmp_path / "timing.json"
-    (tmp_path / "w").mkdir()
+    if directory == "empty":
+        (tmp_path / "w").mkdir()
     assert cli.main(time_argv(data, out, tmp_path / "w")) == 0
-    assert json.loads(out.read_text())["weights_bytes"] == 0
+    assert json.loads(out.read_text())["weights_bytes"] is None  # not 0: that would read as a result
+
+
+def test_time_command_sums_every_file_under_the_weights_directory(calm_cpu, pins, one_thread, monkeypatch, tmp_path):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", WindowDetector(512))
+    (tmp_path / "w" / "sub").mkdir(parents=True)
+    (tmp_path / "w" / "model.bin").write_bytes(b"abc")
+    (tmp_path / "w" / "sub" / "extra.bin").write_bytes(b"de")  # the driver cannot tell a pinned file from a stray one
+    out = tmp_path / "timing.json"
+    assert cli.main(time_argv(data, out, tmp_path / "w")) == 0
+    assert json.loads(out.read_text())["weights_bytes"] == 5
 
 
 @pytest.mark.parametrize(

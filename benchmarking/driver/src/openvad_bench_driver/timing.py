@@ -185,7 +185,9 @@ def cmd_time(args: argparse.Namespace) -> int:
         args.runs,
     )
     result["system"] = args.system
-    result["weights_bytes"] = sum(p.stat().st_size for p in Path(args.weights_dir).rglob("*") if p.is_file())
+    # every file under --weights-dir (the driver cannot tell a pinned file from a stray one); null when there is none
+    weights = [p for p in Path(args.weights_dir).rglob("*") if p.is_file()]
+    result["weights_bytes"] = sum(p.stat().st_size for p in weights) if weights else None
     result |= machine_record()
     result["pinning"] = sorted({run["core"] for run in result["runs"]})  # machine_record() sees the last pass only
     out = Path(args.out)

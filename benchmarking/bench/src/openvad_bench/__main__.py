@@ -3,10 +3,302 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# shortcut: a stub that exits with a message, until the front's command line is written.
-def main() -> None:
-    raise SystemExit("openvad_bench: not implemented yet")
+"""python -m openvad_bench: prepare, fetch, verify, run and speed."""
+
+import argparse
+import logging
+import signal
+import sys
+import time
+from collections.abc import Sequence
+from contextlib import suppress
+from pathlib import Path
+
+from openvad_bench import prepare, schedule, score, speed, systems, topology
+from openvad_bench.paths import cache_dir, prepared_dir, results_dir
+from openvad_bench.prepare import ACCURACY_DATASETS, DATASETS
+from openvad_bench_driver.digest import file_sha256
+from openvad_bench_driver.machine import machine_record
+
+
+DEFAULT_WORKERS = 4  # the share is IOPS-bound (a build is slowed by more readers); raise it with --workers
+VERIFY_DATASET = "librivad-small"  # the smallest prepared dataset; verify reads 10 files of it
+RESAMPLES = 1000  # bootstrap resamples per interval (04); the tests lower it
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)  # children are in own sessions: Ctrl-\\ too
+
+
+def _stop(signum: int, _frame: object) -> None:
+    for other in STOP_SIGNALS:  # a second one must not cut the cleanup short
+        signal.signal(other, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+def require_linux() -> None:
+    if sys.platform != "linux":
+        raise SystemExit(
+            "needs Linux: children are pinned with sched_setaffinity and free memory is read from /proc/meminfo"
+        )
+
+
+def _manifest(dataset: str) -> Path:
+    path = prepared_dir(dataset) / "manifest.parquet"
+    if not path.is_file():
+        raise SystemExit(f"{dataset}: no manifest; run: just bench-prepare {dataset}")
+    return path
+
+
+def _row(name: str) -> systems.Row:
+    return systems.find_row(systems.load_rows(systems.ADAPTERS_ROOT), name)
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")  # the progress lines of a long prepare
+    with schedule.bench_lock(f"prepare {args.dataset}"):  # it reads the share and the CPU: never next to a timing run
+        prepare.prepare(args.dataset, args.workers)
+    return 0
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    row = _row(args.row)
+    if not row.needs_weights:
+        print(f"{row.name} needs no weights")
+        return 0
+    command = schedule.driver_command(row, "fetch", "--weights-dir", str(systems.weights_dir(row)))
+    with schedule.bench_lock(f"fetch {row.name}"):
+        schedule.sync_environments([row.adapter_dir])
+        return schedule.run_group(command, schedule.child_env(one_thread=False))
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    row = _row(args.row)
+    manifest = _manifest(args.dataset)
+    runnable, skipped = schedule.split_missing_weights([row])
+    if not runnable:
+        raise SystemExit(skipped[0])
+    command = schedule.driver_command(
+        row, "verify", "--system", row.name, "--manifest", str(manifest), "--cache", str(cache_dir()),
+        "--weights-dir", str(systems.weights_dir(row)), "--files", str(args.files),
+    )  # fmt: skip
+    with schedule.bench_lock(f"verify {row.name}"):  # the cache check and the sync load the machine too
+        schedule.check_cache([args.dataset])
+        schedule.sync_environments([row.adapter_dir])
+        return schedule.run_group(command, schedule.child_env())  # exit 2 without the single-thread variables
+
+
+def _cpus(jobs: int | None) -> list[int]:
+    cpus = [core.cpu for core in topology.physical_cores()]  # one thread per core, the SMT siblings stay idle
+    if not cpus:
+        raise SystemExit("no CPUs found under /sys/devices/system/cpu")
+    return cpus[:jobs] if jobs else cpus
+
+
+def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order: list[str]) -> int:
+    """Drop the results scored against other labels, then score the finished runs that were produced now or are not yet
+    in the results under their run id; write after each run, so that a stop keeps what is done. Return how many."""
+    total = 0
+    for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
+        finished = [job for job in jobs if job.dataset == dataset and job.finished]
+        path = prepared_dir(dataset) / "labels.parquet"
+        if not path.is_file():  # `prepare` writes labels only along with a new manifest
+            if not finished:
+                continue
+            raise SystemExit(
+                f"{dataset}: no labels.parquet; to rebuild, delete {prepared_dir(dataset)} and {cache_dir() / dataset} "
+                f"by hand and run: just bench-prepare {dataset}"
+            )
+        labels = file_sha256(path)  # the run id covers the manifest only
+        dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES)
+        if dropped:
+            print(
+                f"{dataset}: dropped {dropped} runs scored against other labels; "
+                "those not scored again now come back with the next run that selects them",
+                file=sys.stderr,
+            )
+        scored = score.scored_run_ids(dataset)
+        due = [
+            job for job in finished if job.out_dir in ran or scored.get((job.row.name, job.chunk_samples)) != job.run_id
+        ]
+        if not due:
+            continue
+        prepared = score.load_prepared(dataset)
+        for job in due:
+            frame = score.score_run(job.out_dir, prepared, job.row, resamples=RESAMPLES)
+            score.write_results(dataset, [frame], order, resamples=RESAMPLES)
+        print(f"{dataset}: scored {len(due)} runs; {results_dir() / f'{dataset}.md'}")
+        total += len(due)
+    return total
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    if args.speed:
+        return cmd_speed(args)
+    require_linux()
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    chosen = systems.select_rows(rows, args.system)
+    datasets: list[str] = args.dataset or list(ACCURACY_DATASETS)
+    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    order = [row.name for row in rows]
+    ran: set[Path] = set()
+    failed: list[schedule.JobResult] = []
+
+    def launch(job: schedule.Job, cpu: int) -> schedule.Proc:
+        if args.force:  # only now: sync and memory check have passed, and a job that never starts keeps its run
+            # its rows go first, with the same run id they would otherwise keep: a stop before the rescore leaves it due
+            score.drop_run_results(job.dataset, job.row.name, job.chunk_samples, order, resamples=RESAMPLES)
+            schedule.discard_runs([job])
+        return schedule.launch_job(job, cpu)
+
+    with schedule.bench_lock("run"):
+        schedule.require_no_drivers()
+        runnable, skipped = schedule.split_missing_weights(chosen)
+        for message in skipped:
+            print(message, file=sys.stderr)
+        jobs = schedule.plan_jobs(runnable, datasets, chunks)
+        todo = schedule.pending_jobs(jobs, args.force)
+        if todo:
+            schedule.check_cache(sorted({job.dataset for job in todo}))  # only datasets that need audio now (Q12)
+            schedule.sync_environments({job.row.adapter_dir for job in todo})
+            results = schedule.run_jobs(
+                todo, _cpus(args.jobs), schedule.read_mem_available_mb(),
+                launch=launch, sleep=time.sleep,
+            )  # fmt: skip
+            for result in results:
+                if result.returncode == 0:
+                    ran.add(result.job.out_dir)
+                else:
+                    failed.append(result)
+                    log = result.job.out_dir / "predict.log"
+                    print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
+        scored = _score(datasets, jobs, ran, order)  # after the jobs: never next to adapters
+    for dataset in dict.fromkeys(datasets):  # also when nothing was due: the table is the result
+        table = results_dir() / f"{dataset}.md"
+        if table.is_file():
+            print(table.read_text(), end="")
+    print(f"ran {len(ran) + len(failed)} jobs, {len(failed)} failed; scored {scored} runs")
+    return 1 if failed else 0
+
+
+def cmd_speed(args: argparse.Namespace) -> int:
+    require_linux()
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    selected = systems.select_rows(rows, args.system)
+    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    runs = speed.DEFAULT_RUNS if args.runs is None else args.runs
+    failed: list[speed.UnitResult] = []
+
+    def write_table() -> str:
+        return score.write_speed_results(
+            rows,
+            lambda row, chunk: schedule.current_run_id(row, speed.TIMING_DATASET, chunk),
+            list(schedule.CHUNK_SAMPLES.values()),
+            speed.predict_run_ids,
+            [row.name for row in rows],
+        )  # every unit on disk, not only the selection
+
+    with schedule.bench_lock("speed"):  # first: nothing else may run meanwhile (spec), predict jobs included
+        schedule.require_no_drivers()
+        for row in selected:
+            if args.system and not row.causal:  # named by hand: say why nothing happens
+                print(f"skipping {row.name}: not causal, no speed figure", file=sys.stderr)
+        runnable, skipped = schedule.split_missing_weights([row for row in selected if row.causal])
+        for message in skipped:
+            print(message, file=sys.stderr)
+        if not runnable:
+            raise SystemExit("no row to time: every selected row is not causal or has no weights")
+        units = speed.plan_units(runnable, chunks)
+        pending = [unit for unit in units if not unit.finished]
+        if pending:
+            schedule.check_cache([speed.TIMING_DATASET])
+            schedule.sync_environments({unit.row.adapter_dir for unit in pending})
+            lane_cores = speed.lanes(topology.physical_cores())
+            if wrong := [name for name in machine_record()["governor"] or [] if name != "performance"]:
+                now = f"scaling governor is {', '.join(wrong)}, not performance"
+                print(f"warning: {now}; the units timed now record it and count as finished", file=sys.stderr)
+            try:
+                results = speed.run_campaign(units, lane_cores, runs, launch=speed.launch_unit, sleep=time.sleep)
+            except BaseException:  # a stop: the table shows what is finished; its own failure must not hide the stop
+                with suppress(Exception):
+                    write_table()
+                raise
+            failed = [result for result in results if result.returncode != 0]
+            if failed:  # each one was reported when it ended
+                print(f"{len(failed)} of {len(results)} units failed", file=sys.stderr)
+        table = write_table()
+    print(table)
+    return 1 if failed else 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m openvad_bench")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def selection(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--system", action="append", metavar="ROW", help="a row name; repeat for several (default: all)")
+        p.add_argument(
+            "--chunk-ms", action="append", type=int, choices=sorted(schedule.CHUNK_SAMPLES), help="default: 32 and 20"
+        )
+        p.add_argument("--runs", type=int, help="timed runs per unit (with --speed; default 10)")
+
+    p = sub.add_parser("prepare", help="write the manifest, labels and audio cache of a dataset")
+    p.add_argument("dataset", choices=DATASETS)
+    p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+
+    p = sub.add_parser("fetch", help="download the pinned weights of a row")
+    p.add_argument("row")
+
+    p = sub.add_parser("verify", help="check that a row's end_sample is honest on real audio")
+    p.add_argument("row")
+    p.add_argument("--files", type=int, default=10)
+    p.add_argument("--dataset", choices=DATASETS, default=VERIFY_DATASET)
+
+    p = sub.add_parser("run", help="predict, then score, every row on the accuracy datasets")
+    selection(p)
+    p.add_argument("--dataset", action="append", choices=ACCURACY_DATASETS, help="default: both accuracy datasets")
+    p.add_argument("--force", action="store_true", help="discard the finished and partial runs of the selection")
+    p.add_argument("--jobs", type=int, help="at most this many jobs at once (default: one per physical core)")
+    p.add_argument("--speed", action="store_true", help="run the speed campaign instead (same as `speed`)")
+
+    p = sub.add_parser("speed", help="time every causal row on librivad-small, two lanes, one per L3 group")
+    selection(p)
+    return parser
+
+
+def _check_flags(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.command in ("run", "speed") and args.runs is not None and args.runs < 1:
+        parser.error("--runs must be at least 1")
+    if args.command != "run":
+        return
+    if args.jobs is not None and args.jobs < 1:
+        parser.error("--jobs must be at least 1")
+    if args.speed:
+        used = [
+            flag
+            for flag, value in (("--dataset", args.dataset), ("--force", args.force), ("--jobs", args.jobs))
+            if value
+        ]
+        if used:
+            parser.error(f"--speed never runs together with {', '.join(used)}")
+    elif args.runs is not None:
+        parser.error("--runs needs --speed")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _check_flags(parser, args)
+    handlers = {"prepare": cmd_prepare, "fetch": cmd_fetch, "verify": cmd_verify, "run": cmd_run, "speed": cmd_speed}
+    previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
+    try:
+        for signum, handler in previous.items():  # as SystemExit, so that the children are taken down
+            if handler != signal.SIG_IGN:  # `nohup` ignores SIGHUP: keep it so
+                signal.signal(signum, _stop)
+        return handlers[args.command](args)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

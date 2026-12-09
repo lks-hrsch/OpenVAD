@@ -34,10 +34,11 @@ class Failure:
 
 @dataclass(frozen=True)
 class Report:
-    """The number of checks run and the failures among them."""
+    """The number of checks run, the failures among them and the poison checks that proved nothing."""
 
     checks: int
     failures: list[Failure] = field(default_factory=list)
+    inconclusive: int = 0  # poison checks after which no later pair changed: a peek would not have shown either
 
 
 def poison(audio: np.ndarray, end_sample: int, rng: np.random.Generator) -> np.ndarray:
@@ -62,7 +63,7 @@ def verify_detector(
     seed: int = 0,
 ) -> Report:
     """Run both checks on every file at every chunk size and return what failed."""
-    checks, failures = 0, []
+    checks, failures, inconclusive = 0, [], 0
     for file_index, samples in enumerate(files):
         audio = samples.view()
         audio.flags.writeable = False  # read-only chunks as in predict, without flipping the caller's flag
@@ -87,14 +88,18 @@ def verify_detector(
         for c in chunk_sizes:
             events = runs[c]
             ends = [e.end_sample for e in events]
-            candidates = [i for i, end in enumerate(ends) if end < len(audio)]
+            last = max(ends, default=0)  # a pair with no pair after it can never be conclusive
+            candidates = [i for i, end in enumerate(ends) if end < min(len(audio), last)]
             picked = rng.choice(candidates, min(pairs_per_file, len(candidates)), replace=False) if candidates else []
             for i in sorted(int(i) for i in picked):
                 end = ends[i]
                 k = bisect.bisect_right(ends, end)
-                got = _pairs(stream_file(detector, poison(audio, end, rng), sample_rate, c, causal=True)[:k])
+                poisoned = stream_file(detector, poison(audio, end, rng), sample_rate, c, causal=True)
+                if _pairs(poisoned[:k]) == _pairs(events[:k]) and _pairs(poisoned[k:]) == _pairs(events[k:]):
+                    inconclusive += 1  # the detector did not react to the noise at all
+                    continue
                 checks += 1
-                if got != _pairs(events[:k]):
+                if _pairs(poisoned[:k]) != _pairs(events[:k]):
                     failures.append(
                         Failure(
                             file_index,
@@ -104,11 +109,19 @@ def verify_detector(
                             f"the pairs up to end_sample {end} changed when the audio after it was noise",
                         )
                     )
-    return Report(checks, failures)
+    return Report(checks, failures, inconclusive)
+
+
+def spread(rows: list[dict], count: int) -> list[dict]:
+    """Return `count` rows evenly spaced over the sorted manifest, whose head is a single condition."""
+    count = min(count, len(rows))
+    if count < 2:
+        return rows[:count]
+    return [rows[round(i * (len(rows) - 1) / (count - 1))] for i in range(count)]
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    """Verify the first `--files` manifest rows; exit 1 on any failure or when no poison check ran."""
+    """Verify `--files` rows spread over the manifest; exit 1 on any failure or when no poison check ran."""
     if args.files < 1:
         print(f"error: --files must be at least 1, got {args.files}", file=sys.stderr)
         return 1
@@ -116,12 +129,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not detector.meta()["causal"]:
         print(f"{args.system} is non-causal: nothing to verify")
         return 0
-    files = [load_audio_checked(args.cache, row) for row in load_manifest(args.manifest)[: args.files]]
+    files = [load_audio_checked(args.cache, row) for row in spread(load_manifest(args.manifest), args.files)]
     report = verify_detector(detector, files, SAMPLE_RATE)
     for failure in report.failures:
         print(f"FAIL file {failure.file_index} chunk {failure.chunk_samples} {failure.check}: {failure.detail}")
-    print(f"{args.system}: {report.checks} checks, {len(report.failures)} failures")
+    summary = f"{args.system}: {report.checks} checks, {len(report.failures)} failures"
+    print(summary + (f", {report.inconclusive} inconclusive" if report.inconclusive else ""))
     if report.checks <= len(files) * (len(CHUNK_SIZES) - 1):  # only the chunk-invariance checks ran
-        print(f"FAIL no poison check ran: no pair of {args.system} ends before the end of its file")
+        if report.inconclusive:
+            print(f"FAIL every poison check is inconclusive: no pair of {args.system} changed with the noise")
+        else:
+            print(f"FAIL no poison check ran: no pair of {args.system} ends before the end of its file")
         return 1
     return 1 if report.failures else 0

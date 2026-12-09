@@ -41,6 +41,47 @@ def test_honest_detector_passes_every_check():
     assert report.failures == []
     # per file: 2 invariance checks, and 5 of the 7 pairs (ends 512 to 3584) poisoned at each of the 3 chunk sizes
     assert report.checks == 2 * (2 + 3 * 5)
+    assert report.inconclusive == 0
+
+
+def test_a_saturated_detector_proves_nothing_and_its_poison_checks_are_inconclusive():
+    """The pairs after the cut do not change when the audio after it is noise, so a peek would not show either."""
+    report = verify_detector(WindowDetector(512, probs=[1.0] * 20), noise_files(1), SR)
+    assert report.failures == []
+    assert report.checks == 2  # the invariance checks only
+    assert report.inconclusive == 3 * 5  # five picks at each of the three chunk sizes
+
+
+def test_a_detector_that_reacts_to_the_poison_only_in_part_keeps_its_conclusive_checks():
+    class SaturatedAfter2048(WindowDetector):
+        def _prob(self, lo, hi):
+            return 1.0 if lo >= 2048 else super()._prob(lo, hi)
+
+    report = verify_detector(SaturatedAfter2048(512), noise_files(1), SR)
+    assert report.failures == []
+    assert report.checks > 2
+    assert report.inconclusive > 0
+    assert report.checks - 2 + report.inconclusive == 3 * 5
+
+
+def test_a_peek_that_changes_the_pairs_up_to_the_cut_fails_whatever_comes_after():
+    report = verify_detector(WindowDetector(512, extra=160, stamp="end"), noise_files(), SR)
+    assert kinds(report) == {"poison"}
+    assert report.checks > 0
+    assert report.inconclusive == 0
+
+
+def test_a_pair_without_a_pair_after_it_is_never_picked_for_a_poison_check():
+    cuts: list[int] = []
+    real = verify.poison
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(verify, "poison", lambda audio, end, rng: cuts.append(end) or real(audio, end, rng))
+    try:
+        report = verify_detector(WindowDetector(512), noise_files(1), SR, pairs_per_file=99)
+    finally:
+        monkey.undo()
+    assert max(cuts) == 3072  # pairs end at 512 to 3584 of 4000 samples: the last one has no pair after it
+    assert report.inconclusive == 0
 
 
 def test_a_detector_with_declared_lookahead_passes():
@@ -203,6 +244,29 @@ def test_verify_command_fails_when_no_poison_check_ran(one_thread, monkeypatch, 
     assert "FAIL no poison check ran" in out
 
 
+def test_verify_command_fails_when_every_poison_check_is_inconclusive(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", WindowDetector(512, probs=[1.0] * 20))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    out = capsys.readouterr().out
+    assert "fake: 2 checks, 0 failures, 15 inconclusive" in out
+    assert "FAIL every poison check is inconclusive" in out
+    assert "no poison check ran" not in out
+
+
+def test_verify_command_passes_with_some_inconclusive_poison_checks_and_says_so(
+    one_thread, monkeypatch, tmp_path, capsys
+):
+    class SaturatedAfter2048(WindowDetector):
+        def _prob(self, lo, hi):
+            return 1.0 if lo >= 2048 else super()._prob(lo, hi)
+
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", SaturatedAfter2048(512))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 0
+    assert " inconclusive" in capsys.readouterr().out.strip().splitlines()[-1]
+
+
 @pytest.mark.parametrize("files", [0, -1])
 def test_verify_command_rejects_files_below_1(one_thread, monkeypatch, tmp_path, capsys, files):
     data = make_dataset(tmp_path, SPECS)
@@ -213,8 +277,8 @@ def test_verify_command_rejects_files_below_1(one_thread, monkeypatch, tmp_path,
     assert captured.out == ""
 
 
-def test_verify_command_takes_the_first_files_by_file_id(one_thread, monkeypatch, tmp_path):
-    data = make_dataset(tmp_path, list(reversed(SPECS)))  # written in the order c, b, a
+def test_verify_command_spreads_its_files_over_the_sorted_manifest(one_thread, monkeypatch, tmp_path):
+    data = make_dataset(tmp_path, [("d", 1600, 10, 0.3), *reversed(SPECS)])  # written in the order d, c, b, a
     seen: list[int] = []
     real = verify.verify_detector
     monkeypatch.setattr(
@@ -222,7 +286,40 @@ def test_verify_command_takes_the_first_files_by_file_id(one_thread, monkeypatch
     )
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512))
     cli.main(verify_argv(data, tmp_path, files=2))
-    assert seen == [4000, 3200]
+    assert seen == [4000, 1600]  # the first and the last (a and d), not the head a and b
+
+
+def test_the_picked_rows_cover_more_than_one_condition():
+    ids = sorted(  # LibriVAD small ids: the head of the manifest is one kind, noise and SNR only
+        f"{kind}/test-clean/{noise}_noise/{snr}/utt{utt:02d}"
+        for kind in ("LibriSpeech", "LibriSpeechConcat")
+        for noise in ("Babble", "Nature", "Office")
+        for snr in (-5, 0, 5, 10)
+        for utt in range(20)
+    )
+    picked = [row["file_id"].split("/") for row in verify.spread([{"file_id": i} for i in ids], 10)]
+    assert len(picked) == 10
+    for part in (0, 2, 3):  # kind, noise, SNR
+        assert len({parts[part] for parts in picked}) > 1
+    assert verify.spread([{"file_id": "a"}], 10) == [{"file_id": "a"}]
+    assert verify.spread([], 10) == []
+
+
+def test_spread_does_not_land_on_the_stratum_boundaries_of_the_real_manifest():
+    """LibriVAD small has 2160 files in strata of 27: a stride of 216 picks the first file of eight strata."""
+    picked = [row["i"] for row in verify.spread([{"i": i} for i in range(2160)], 10)]
+    assert picked == [0, 240, 480, 720, 960, 1199, 1439, 1679, 1919, 2159]
+    assert {i % 27 for i in picked[1:-1]} != {0}
+
+
+@pytest.mark.parametrize(("n", "count"), [(2160, 10), (4, 2), (10, 10), (7, 3), (3, 10), (5, 1), (1, 1)])
+def test_spread_picks_distinct_rows_in_order_from_the_first_to_the_last(n, count):
+    picked = [row["i"] for row in verify.spread([{"i": i} for i in range(n)], count)]
+    assert len(picked) == min(count, n)
+    assert picked == sorted(set(picked))
+    assert picked[0] == 0
+    if len(picked) > 1:
+        assert picked[-1] == n - 1
 
 
 def test_verify_command_refuses_a_process_that_is_not_single_thread(monkeypatch, tmp_path):

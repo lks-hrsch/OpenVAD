@@ -1,0 +1,615 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Scoring of finished prediction runs against the prepared labels, the results tables and the speed table."""
+
+import json
+import math
+import os
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from openvad_bench import bootstrap, boundaries, metrics
+from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
+from openvad_bench.systems import Row
+from openvad_bench_driver.digest import file_sha256
+
+
+NAN = float("nan")
+
+METRICS = ("auc", "ap", "eer", "min_dcf", "p_miss", "p_fa", "f1", "bg_far", "competing_miss")
+
+_BOUNDARY_VALUES = (
+    "onset_median_ms", "onset_p90_ms", "offset_median_ms", "offset_p90_ms", "missed_onset_share",
+    "missed_offset_share",
+)  # fmt: skip
+_BOUNDARY_COUNTS = (
+    "segments", "onsets_scored", "offsets_scored", "missed_onsets", "merged_onsets", "missed_offsets",
+    "premature_offsets",
+)  # fmt: skip
+BOUNDARY_COLUMNS = (*_BOUNDARY_VALUES, *_BOUNDARY_COUNTS)
+
+RESULT_SCHEMA: dict[str, Any] = {
+    "dataset": pl.String,
+    "system": pl.String,
+    "chunk_samples": pl.Int64,
+    "causal": pl.Boolean,
+    "binary": pl.Boolean,
+    "stratum_kind": pl.String,
+    "stratum": pl.String,
+    "run_id": pl.String,
+    "labels_sha256": pl.String,  # the labels.parquet the row was scored against (the run id covers the manifest only)
+    "n_files": pl.Int64,
+    "n_units": pl.Int64,
+    "n_frames": pl.Int64,
+    "threshold": pl.Float64,
+    "prior": pl.Float64,
+    "algorithmic_latency_ms": pl.Float64,
+    **{f"{name}{suffix}": pl.Float64 for name in METRICS for suffix in ("", "_lo", "_hi")},
+    **dict.fromkeys(_BOUNDARY_VALUES, pl.Float64),
+    **dict.fromkeys(_BOUNDARY_COUNTS, pl.Int64),
+}
+
+SPEED_SCHEMA: dict[str, Any] = {
+    "system": pl.String,
+    "chunk_samples": pl.Int64,
+    "run_id": pl.String,
+    "rtf_mean": pl.Float64,
+    "rtf_std": pl.Float64,
+    "push_p50_us": pl.Float64,
+    "push_p99_us": pl.Float64,
+    "push_max_us": pl.Float64,
+    "peak_rss_mb": pl.Float64,
+    "weights_bytes": pl.Int64,
+    "algorithmic_latency_ms": pl.Float64,
+    "empty_detector_rtf_mean": pl.Float64,
+    "n_runs": pl.Int64,
+    "governor": pl.String,
+    "boost": pl.String,
+    "co_running": pl.String,
+    "lane": pl.Int64,
+}
+
+NOTE_NON_CAUSAL = (
+    "(non-causal): the system needs the whole file, runs once whatever the chunk size and has no latency or speed "
+    "figure; it is an upper bound, not a competitor."
+)
+NOTE_TASK_DIFFERENCE = (
+    "Task difference: the labels mark only the dominant speaker as speech, while the reference VADs detect any speech, "
+    "so a system that rightly detects a background talker counts as a false alarm here."
+)
+NOTE_BG_FAR = (
+    "BG-FAR counts the whole talker segment as 'talker speaks': it is the share of the non-speech frames inside a "
+    "competing talker's segment that a system calls speech."
+)
+NOTE_LIBRIVAD_INTERVALS = (
+    "Intervals: the bootstrap unit is the clean utterance, and the concatenated files reuse plain utterances, so these "
+    "intervals are narrower than independent units would give."
+)
+NOTE_BOUNDARIES = (
+    "Boundary delays are in milliseconds, negative when early, pooled over the files of the row. An edge next to a "
+    "masked frame or the end of a file is not scored (CallHome masks the frames around every turn change and so adds "
+    "almost no boundaries). A merged onset (the detector was already on) and a premature offset (it dropped more than "
+    "200 ms early and stayed off before the reference offset) are counted and not timed; other offsets are timed from "
+    "where the detector turns off for good."
+)
+NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
+
+
+@dataclass(frozen=True)
+class Prepared:
+    dataset: str
+    labels_sha256: str
+    manifest: pl.DataFrame  # sorted by file_id, the file order of everything below
+    file_ids: list[str]
+    starts: np.ndarray  # n_files + 1 offsets into the frame arrays
+    label: np.ndarray
+    competing: np.ndarray
+    frame_file: np.ndarray  # the file index of every frame
+
+
+def load_prepared(dataset: str) -> Prepared:
+    directory = prepared_dir(dataset)
+    # prepare writes the labels first and the manifest last
+    if not (directory / "manifest.parquet").is_file():
+        raise FileNotFoundError(
+            f"{directory}: no manifest.parquet (an unfinished prepare); run: just bench-prepare {dataset}"
+        )
+    manifest = pl.read_parquet(directory / "manifest.parquet").sort("file_id")
+    labels = pl.read_parquet(directory / "labels.parquet").sort("file_id", "frame")
+    # prepare keeps the labels while a manifest exists, so running it again alone would change nothing
+    delete = f"{directory} and {cache_dir() / dataset}"
+    rebuild = f"to rebuild, delete {delete} by hand and run: just bench-prepare {dataset}"
+    lengths = labels.group_by("file_id", maintain_order=True).agg(pl.len().alias("n"))
+    file_ids = manifest["file_id"].to_list()
+    n_frames = manifest["n_frames"].to_list()
+    if lengths["file_id"].to_list() != file_ids or lengths["n"].to_list() != n_frames:
+        raise ValueError(f"{dataset}: labels.parquet and manifest.parquet disagree on files or n_frames; {rebuild}")
+    starts = np.concatenate([[0], np.cumsum(n_frames)]).astype(np.int64)
+    frame_file = np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts))
+    if not np.array_equal(labels["frame"].to_numpy(), np.arange(starts[-1]) - starts[frame_file]):
+        raise ValueError(f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; {rebuild}")
+    return Prepared(
+        dataset=dataset,
+        labels_sha256=file_sha256(directory / "labels.parquet"),
+        manifest=manifest,
+        file_ids=file_ids,
+        starts=starts,
+        label=labels["label"].to_numpy(),
+        competing=labels["competing"].to_numpy(),
+        frame_file=frame_file,
+    )
+
+
+def read_scores(run_dir: Path, prepared: Prepared) -> np.ndarray:
+    """One float32 score per label frame, read one prediction part at a time."""
+    scores = np.full(prepared.label.shape[0], np.nan, dtype=np.float32)
+    index = pl.DataFrame({"file_id": prepared.file_ids, "start": prepared.starts[:-1], "n": np.diff(prepared.starts)})
+    seen = 0
+    for part in sorted((run_dir / "predictions").glob("part-*.parquet")):  # a `.tmp` part never matches
+        joined = pl.read_parquet(part).join(index, on="file_id", how="left")
+        if joined["start"].null_count():
+            raise ValueError(f"{part}: a file_id is not in the manifest of {prepared.dataset}")
+        frame = joined["frame"].to_numpy()
+        if (frame < 0).any() or (frame >= joined["n"].to_numpy()).any():
+            raise ValueError(f"{part}: a frame lies outside its file")
+        scores[joined["start"].to_numpy() + frame] = joined["speech_prob"].to_numpy()
+        seen += joined.height
+    missing = int(np.isnan(scores).sum())
+    if seen != scores.size or missing:
+        found = f"{seen} prediction rows for {scores.size} frames, {missing} frames without a score"
+        raise ValueError(f"{run_dir}: {found}")
+    return scores
+
+
+@dataclass(frozen=True)
+class Stratum:
+    kind: str
+    value: str
+    files: np.ndarray  # bool mask over the manifest's files
+
+
+def strata(prepared: Prepared) -> list[Stratum]:
+    n_files = len(prepared.file_ids)
+    out = [Stratum("all", "all", np.ones(n_files, bool))]
+    if prepared.dataset == "librivad-medium":
+        for kind in ("noise", "snr_db"):
+            column = prepared.manifest[kind]
+            out += [Stratum(kind, str(v), (column == v).to_numpy()) for v in column.unique().sort()]
+        concat = prepared.manifest["concat"].to_numpy()
+        out += [Stratum("concat", name, m) for name, m in (("plain", ~concat), ("concat", concat)) if m.any()]
+    elif prepared.dataset == "openvad-medium":
+        talker_frames = np.bincount(prepared.frame_file, weights=prepared.competing, minlength=n_files)
+        if talker_frames.any():
+            out.append(Stratum("competing", "competing", talker_frames > 0))
+    return out
+
+
+# the metric seam: only the code up to `score_run` calls the metric modules
+
+DCF = metrics.LIBRIVAD_DCF
+THRESHOLD_FREE: dict[str, Callable[[np.ndarray, np.ndarray], float]] = {
+    "auc": metrics.auc_from_counts,
+    "ap": metrics.ap_from_counts,
+    "eer": metrics.eer_from_counts,
+    "min_dcf": lambda tp, fp: metrics.min_dcf_from_counts(tp, fp, **DCF),
+}
+RATES: dict[str, Callable[[metrics.Confusion], float]] = {
+    "p_miss": metrics.p_miss,
+    "p_fa": metrics.p_fa,
+    "f1": metrics.f1,
+}
+
+
+def _dense(units: np.ndarray) -> tuple[np.ndarray, int]:
+    unique, codes = np.unique(units, return_inverse=True)  # sorted unit ids: the matrix rows have a fixed order
+    return codes, len(unique)
+
+
+def _on_histogram(from_counts: Callable[..., float]) -> Callable[[np.ndarray], float]:
+    return lambda summed: from_counts(*bootstrap.hist_roc_counts(summed))
+
+
+def _on_confusion(rate: Callable[[metrics.Confusion], float]) -> Callable[[np.ndarray], float]:
+    return lambda summed: rate(metrics.Confusion.from_vector(summed))
+
+
+def _frame_metrics(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    units: np.ndarray,
+    competing: np.ndarray,
+    *,
+    threshold: float,
+    binary: bool,
+    with_competing: bool,
+    resamples: int,
+) -> dict[str, float]:
+    """Point value and 95% unit interval of every metric over the frames of one stratum, masked ones included."""
+    out: dict[str, float] = {}
+
+    def put(name: str, point: float, interval: tuple[float, float]) -> None:
+        out[name], out[f"{name}_lo"], out[f"{name}_hi"] = point, *interval
+
+    codes, n_units = _dense(units)
+    if binary:  # a 0/1 output has no ranking, so there is no AUC, AP, EER or minDCF (spec)
+        for name in THRESHOLD_FREE:
+            put(name, NAN, (NAN, NAN))
+    else:
+        # one `roc_counts` for the four points, freed before the histograms: each costs about 1.2 GB on 23 M frames
+        tp, fp = metrics.roc_counts(scores, labels)
+        points = {name: from_counts(tp, fp) for name, from_counts in THRESHOLD_FREE.items()}
+        del tp, fp
+        hists = bootstrap.unit_hists(codes, scores, labels, n_units)
+        for name, from_counts in THRESHOLD_FREE.items():
+            interval = bootstrap.bootstrap(hists, _on_histogram(from_counts), points[name], resamples)
+            # the shift onto the exact value can push a bound past the metric's range
+            put(name, points[name], tuple(np.clip(interval, 0.0, 1.0).tolist()))
+        del hists
+    confusion = metrics.confusion(scores, labels, threshold)
+    cells = bootstrap.unit_confusions(codes, scores, labels, threshold, n_units)
+    for name, rate in RATES.items():
+        point = rate(confusion)
+        put(name, point, bootstrap.bootstrap(cells, _on_confusion(rate), point, resamples))
+    out["prior"] = metrics.prior(confusion)
+    for name in ("bg_far", "competing_miss"):
+        put(name, NAN, (NAN, NAN))
+    if with_competing:
+        # BG-FAR: P_FA over the frames where only the background talker speaks (labelled non-speech);
+        # competing P_miss: P_miss over the frames where both talk (labelled speech)
+        for name, where, rate, count in (
+            ("bg_far", metrics.bg_mask(labels, competing), metrics.p_fa, metrics.bg_far),
+            ("competing_miss", metrics.overlap_mask(labels, competing), metrics.p_miss, metrics.competing_miss),
+        ):
+            point = rate(count(scores, labels, competing, threshold))
+            restricted = bootstrap.unit_confusions(codes, scores, labels, threshold, n_units, where=where)
+            put(name, point, bootstrap.bootstrap(restricted, _on_confusion(rate), point, resamples))
+    return out
+
+
+def _boundary_columns(per_file: list[dict[str, Any]], files: np.ndarray) -> dict[str, float]:
+    """Pool the per-file results of the files of one stratum; boundary statistics get no interval."""
+    wanted = [result for result, in_stratum in zip(per_file, files, strict=True) if in_stratum]
+    summary = boundaries.summarise_boundaries(wanted)
+    return {name: summary[name] for name in BOUNDARY_COLUMNS}
+
+
+def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = bootstrap.RESAMPLES) -> pl.DataFrame:
+    meta = json.loads((run_dir / "meta.json").read_text())
+    if meta["system"] != row.name:
+        raise ValueError(f"{run_dir}: meta.json is for system '{meta['system']}', not '{row.name}'")
+    for key, wanted in (("causal", row.causal), ("default_threshold", row.default_threshold)):
+        if meta[key] != wanted:
+            raise ValueError(f"{run_dir}: meta.json has {key} {meta[key]}, row '{row.name}' has {wanted}")
+    scores = read_scores(run_dir, prepared)
+    threshold = row.default_threshold
+    per_file = [  # whole files, masked frames included: the boundary rules look at the neighbours of label 2
+        boundaries.boundary_delays(scores[a:b], prepared.label[a:b], threshold)
+        for a, b in zip(prepared.starts[:-1], prepared.starts[1:], strict=True)
+    ]
+    unit_of_file = np.unique(prepared.manifest["unit"].to_numpy(), return_inverse=True)[1].astype(np.int32)
+    rows = []
+    for stratum in strata(prepared):
+        keep = stratum.files[prepared.frame_file]  # the frames of the stratum, masked ones included
+        scored = int((prepared.label[keep] != metrics.MASKED).sum())
+        if scored == 0:
+            raise ValueError(f"{run_dir}: stratum {stratum.kind}/{stratum.value} has no scored frames")
+        values = _frame_metrics(
+            scores[keep], prepared.label[keep], unit_of_file[prepared.frame_file[keep]], prepared.competing[keep],
+            threshold=threshold, binary=row.binary, with_competing=stratum.kind == "competing", resamples=resamples,
+        )  # fmt: skip
+        rows.append(
+            {
+                "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
+                "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind, "stratum": stratum.value,
+                "run_id": run_dir.name, "labels_sha256": prepared.labels_sha256, "n_files": int(stratum.files.sum()),
+                "n_units": len(np.unique(unit_of_file[stratum.files])), "n_frames": scored,
+                "threshold": threshold,
+                "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
+                **values, **_boundary_columns(per_file, stratum.files),
+            }
+        )  # fmt: skip
+    return results_frame(rows)
+
+
+# results files
+
+
+def results_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            name: [row.get(name, NAN if dtype == pl.Float64 else None) for row in rows]
+            for name, dtype in RESULT_SCHEMA.items()
+        },
+        schema=RESULT_SCHEMA,
+    )
+
+
+def _write_atomic(path: Path, write: Callable[[Path], object]) -> None:
+    tmp = path.with_name(f"{path.name}.tmp")
+    write(tmp)
+    os.replace(tmp, path)
+
+
+def _write_table(name: str, frame: pl.DataFrame, markdown: str) -> str:
+    results_dir().mkdir(parents=True, exist_ok=True)
+    _write_atomic(results_dir() / f"{name}.parquet", frame.write_parquet)
+    _write_atomic(results_dir() / f"{name}.md", lambda tmp: tmp.write_text(markdown, encoding="utf-8"))
+    return markdown
+
+
+def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], str]:
+    path = results_dir() / f"{dataset}.parquet"
+    if not path.exists():
+        return {}
+    done = pl.read_parquet(path).filter(pl.col("stratum_kind") == "all")
+    return {(system, chunk): run for system, chunk, run in done.select("system", "chunk_samples", "run_id").iter_rows()}
+
+
+def write_results(
+    dataset: str, frames: list[pl.DataFrame], order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
+) -> str:
+    path = results_dir() / f"{dataset}.parquet"
+    old = pl.read_parquet(path) if path.exists() else results_frame([])
+    new = pl.concat(frames) if frames else results_frame([])
+    if new.height:  # replace the rows of the systems and chunk sizes just scored, every stratum of them
+        key = ["system", "chunk_samples"]
+        old = old.join(new.select(key).unique(), on=key, how="anti", nulls_equal=True, maintain_order="left")
+    merged = pl.concat([old, new]).sort("system", "chunk_samples", nulls_last=True, maintain_order=True)
+    return _write_table(dataset, merged, render_markdown(dataset, merged, order, resamples=resamples))
+
+
+def drop_stale_results(
+    dataset: str, labels_sha256: str, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
+) -> int:
+    """Remove the rows scored against other labels from both results files; return how many runs went."""
+    path = results_dir() / f"{dataset}.parquet"
+    if not path.exists():
+        return 0
+    old = pl.read_parquet(path)
+    kept = old.filter(pl.col("labels_sha256") == labels_sha256)
+    dropped = old.filter(pl.col("stratum_kind") == "all").height - kept.filter(pl.col("stratum_kind") == "all").height
+    if kept.height != old.height:
+        _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
+    return dropped
+
+
+def drop_run_results(
+    dataset: str,
+    system: str,
+    chunk_samples: int | None,
+    order: Sequence[str] = (),
+    *,
+    resamples: int = bootstrap.RESAMPLES,
+) -> None:
+    """Remove the rows of one system and chunk size from both results files: the run they were scored from is being
+    replaced, and until its successor is scored it must count as not scored."""
+    path = results_dir() / f"{dataset}.parquet"
+    if not path.exists():
+        return
+    old = pl.read_parquet(path)
+    kept = old.filter(~((pl.col("system") == system) & pl.col("chunk_samples").eq_missing(chunk_samples)))
+    if kept.height != old.height:
+        _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
+
+
+# Markdown
+
+
+def _cell(value: Any, spec: str = "") -> str:
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return "n/a"
+    return format(value, spec)
+
+
+def _interval(row: dict[str, Any], name: str) -> str:
+    if math.isnan(row[name]):
+        return "n/a"
+    return f"{row[name]:.3f} [{row[f'{name}_lo']:.3f}, {row[f'{name}_hi']:.3f}]"
+
+
+def _sorted_rows(frame: pl.DataFrame, order: Sequence[str]) -> list[dict[str, Any]]:
+    """Systems in `order` (others after, alphabetical), then the non-causal row, then chunk size descending."""
+    position = {name: i for i, name in enumerate(order)}
+
+    def key(row: dict[str, Any]) -> tuple:
+        chunk = row["chunk_samples"]
+        return position.get(row["system"], len(position)), row["system"], chunk is not None, -(chunk or 0)
+
+    return sorted(frame.iter_rows(named=True), key=key)
+
+
+def _system_cells(row: dict[str, Any]) -> list[str]:
+    chunk = row["chunk_samples"]
+    name = row["system"] if row.get("causal", True) else f"{row['system']} (non-causal)"
+    return [name, _cell(None if chunk is None else chunk / 16, "g")]
+
+
+def _table(columns: Sequence[str], body: Iterable[Sequence[str]]) -> list[str]:
+    """A table of `columns` after the two system columns, with a blank line before it."""
+    header = ["System", "Chunk (ms)", *columns]
+    return ["", f"| {' | '.join(header)} |", f"|{'---|' * len(header)}", *(f"| {' | '.join(r)} |" for r in body)]
+
+
+_DELAY_COLUMNS = (
+    ("Onset median (ms)", "onset_median_ms", ".0f"),
+    ("Onset p90 (ms)", "onset_p90_ms", ".0f"),
+    ("Offset median (ms)", "offset_median_ms", ".0f"),
+    ("Offset p90 (ms)", "offset_p90_ms", ".0f"),
+    ("Missed onsets", "missed_onset_share", ".1%"),
+    ("Missed offsets", "missed_offset_share", ".1%"),
+    ("Merged onsets", "merged_onsets", "d"),
+    ("Premature offsets", "premature_offsets", "d"),
+)
+
+# stratum kind, its name in a title, the order of its values (strings in the parquet)
+_STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
+    ("noise", "noise", str),
+    ("snr_db", "SNR (dB)", int),
+    ("concat", "plain or concatenated", ("plain", "concat").index),
+)
+
+
+def render_markdown(
+    dataset: str, frame: pl.DataFrame, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
+) -> str:
+    rows = _sorted_rows(frame, order)
+    overall = [r for r in rows if r["stratum_kind"] == "all"]
+    lines = [
+        f"# {dataset}",
+        "",
+        "Scored at each system's default threshold on the raw speech_prob; intervals are 95% bootstrap intervals over "
+        f"units ({resamples:,} resamples, seed {bootstrap.SEED}).",
+    ]
+    lines += _table(
+        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "Latency (ms)"),
+        (
+            [
+                *_system_cells(r),
+                _cell(r["threshold"], ".2f"),
+                *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
+                _cell(r["prior"], ".3f"),
+                _cell(r["algorithmic_latency_ms"], ".1f"),
+            ]
+            for r in overall
+        ),
+    )
+    lines += ["", "## Onset and offset delays"]
+    lines += _table(
+        [title for title, _, _ in _DELAY_COLUMNS],
+        ([*_system_cells(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)] for r in overall),
+    )
+    lines += ["", NOTE_BOUNDARIES]
+    if dataset == "librivad-medium":
+        for kind, title, value_order in _STRATUM_TABLES:
+            of_kind = [r for r in rows if r["stratum_kind"] == kind]
+            if not of_kind:
+                continue
+            values = sorted({r["stratum"] for r in of_kind}, key=value_order)
+            cells = {(r["system"], r["chunk_samples"], r["stratum"]): r for r in of_kind}
+            units = {(r["system"], r["chunk_samples"]): r for r in of_kind}  # keeps the row order
+            for metric, label in (("auc", "AUC"), ("p_miss", "P_miss")):
+                lines += ["", f"## {label} by {title}"]
+                lines += _table(
+                    values,
+                    (
+                        [
+                            *_system_cells(r),
+                            *(_interval(cells[*unit, v], metric) if (*unit, v) in cells else "n/a" for v in values),
+                        ]
+                        for unit, r in units.items()
+                    ),
+                )
+    competing = [r for r in rows if r["stratum_kind"] == "competing"]
+    if competing:
+        lines += ["", "## Competing talker"]
+        lines += _table(
+            ("BG-FAR", "P_miss on the dominant speaker (overlap)"),
+            ([*_system_cells(r), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
+        )
+    notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
+    if dataset == "openvad-medium":
+        notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
+    if dataset == "librivad-medium":
+        notes.append(NOTE_LIBRIVAD_INTERVALS)
+    if notes:
+        lines += ["", "## Notes", "", *(f"- {note}" for note in notes)]
+    return "\n".join(lines) + "\n"
+
+
+# speed table
+
+
+def _peak_rss_mb(system: str, run_ids: Iterable[str]) -> float | None:
+    """The largest peak of the finished prediction runs `run_ids` of `system`; runs of any other id are old."""
+    metas = (runs_dir() / system / run / "meta.json" for run in run_ids)
+    return max((float(json.loads(path.read_text())["peak_rss_mb"]) for path in metas if path.is_file()), default=None)
+
+
+def speed_frame(
+    rows: list[Row],
+    run_id_for: Callable[[Row, int], str],
+    chunks: Sequence[int],
+    predict_run_ids: Callable[[Row, int], Iterable[str]],
+) -> pl.DataFrame:
+    out = []
+    for row in rows:
+        if not row.causal:
+            continue
+        for chunk in chunks:
+            run_id = run_id_for(row, chunk)
+            path = timing_dir() / row.name / str(chunk) / run_id / "timing.json"
+            if not path.is_file():
+                continue
+            timing = json.loads(path.read_text())
+            governor, boost = timing.get("governor"), timing.get("boost")
+            out.append(
+                {
+                    "system": row.name,
+                    "chunk_samples": chunk,
+                    "run_id": run_id,
+                    "rtf_mean": timing["rtf_mean"],
+                    "rtf_std": timing["rtf_std"],
+                    **{f"push_{q}_us": timing[f"push_ns_{q}"] / 1000 for q in ("p50", "p99", "max")},
+                    "peak_rss_mb": _peak_rss_mb(row.name, predict_run_ids(row, chunk)),
+                    "weights_bytes": timing["weights_bytes"],
+                    "algorithmic_latency_ms": timing["algorithmic_latency_ms"],
+                    "empty_detector_rtf_mean": timing["empty_detector_rtf_mean"],
+                    "n_runs": len(timing["runs"]),
+                    "governor": None if governor is None else ", ".join(sorted(governor)),
+                    "boost": None if boost is None else "on" if boost else "off",
+                    "co_running": timing.get("co_running"),
+                    "lane": timing.get("lane"),
+                }
+            )
+    return pl.DataFrame(out, schema=SPEED_SCHEMA)
+
+
+_SPEED_COLUMNS = (
+    "RTF (mean ± std)", "Push p50 (µs)", "Push p99 (µs)", "Push max (µs)", "Peak RSS (MB)", "Weights (KiB)",
+    "Latency (ms)", "Empty-detector RTF", "Runs", "Governor, boost", "Co-running at start",
+)  # fmt: skip
+
+
+def render_speed_markdown(frame: pl.DataFrame, order: Sequence[str] = ()) -> str:
+    rows = _sorted_rows(frame, order)
+    lines = ["# Speed"]
+    lines += _table(
+        _SPEED_COLUMNS,
+        (
+            [
+                *_system_cells(r),
+                f"{r['rtf_mean']:.4f} ± {r['rtf_std']:.4f}",
+                *(_cell(r[f"push_{q}_us"], ".1f") for q in ("p50", "p99", "max")),
+                _cell(r["peak_rss_mb"], ".0f"),
+                _cell(None if r["weights_bytes"] is None else r["weights_bytes"] / 1024, ".0f"),
+                _cell(r["algorithmic_latency_ms"], ".1f"),
+                _cell(r["empty_detector_rtf_mean"], ".4f"),
+                _cell(r["n_runs"]),
+                f"{_cell(r['governor'])}, boost {_cell(r['boost'])}",
+                r["co_running"] or "none",
+            ]
+            for r in rows
+        ),
+    )
+    if any(r["n_runs"] != 10 for r in rows):
+        lines += ["", "## Notes", "", f"- {NOTE_FEWER_RUNS}"]
+    return "\n".join(lines) + "\n"
+
+
+def write_speed_results(
+    rows: list[Row],
+    run_id_for: Callable[[Row, int], str],
+    chunks: Sequence[int],
+    predict_run_ids: Callable[[Row, int], Iterable[str]],
+    order: Sequence[str] = (),
+) -> str:
+    frame = speed_frame(rows, run_id_for, chunks, predict_run_ids)
+    return _write_table("speed", frame, render_speed_markdown(frame, order))

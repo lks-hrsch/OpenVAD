@@ -1,0 +1,642 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import json
+import math
+from typing import Any
+
+import numpy as np
+import polars as pl
+import pytest
+
+from adapters_support import make_row
+from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
+from openvad_bench.score import (
+    NOTE_BG_FAR,
+    NOTE_BOUNDARIES,
+    NOTE_FEWER_RUNS,
+    NOTE_LIBRIVAD_INTERVALS,
+    NOTE_NON_CAUSAL,
+    NOTE_TASK_DIFFERENCE,
+    drop_run_results,
+    drop_stale_results,
+    load_prepared,
+    read_scores,
+    render_markdown,
+    results_frame,
+    score_run,
+    scored_run_ids,
+    speed_frame,
+    strata,
+    write_results,
+    write_speed_results,
+)
+from openvad_bench_driver.digest import file_sha256
+from prepared_support import (
+    NOISES,
+    SNRS,
+    FakeFile,
+    babble_flipped,
+    delayed,
+    librivad_files,
+    never,
+    openvad_files,
+    perfect,
+    write_prepared,
+    write_run,
+)
+
+
+def run_and_score(tmp_path, dataset, files, prob_of, row, *, chunk_samples: int | None = 512, resamples=50):
+    write_prepared(dataset, files)
+    chunk = chunk_samples if row.causal else None
+    run_dir = write_run(
+        tmp_path / "run", files, prob_of, system=row.name, chunk_samples=chunk, causal=row.causal,
+        threshold=row.default_threshold,
+    )  # fmt: skip
+    return score_run(run_dir, load_prepared(dataset), row, resamples=resamples)
+
+
+def by_stratum(frame: pl.DataFrame) -> dict[tuple[str, str], dict[str, Any]]:
+    return {(r["stratum_kind"], r["stratum"]): r for r in frame.iter_rows(named=True)}
+
+
+# reading predictions
+
+
+def test_incomplete_predictions_are_an_error(tmp_path):
+    files = librivad_files(("Babble",), (0,))  # two files of 40 frames
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512, part_size=1)
+    prepared = load_prepared("librivad-medium")
+    assert read_scores(run_dir, prepared).shape == (80,)
+
+    (run_dir / "predictions" / "part-0001.parquet").unlink()
+    with pytest.raises(ValueError, match=r"40 prediction rows for 80 frames, 40 frames without a score"):
+        read_scores(run_dir, prepared)
+
+
+def test_duplicated_and_unknown_predictions_are_errors(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512, part_size=1)
+    prepared = load_prepared("librivad-medium")
+    part = run_dir / "predictions" / "part-0000.parquet"
+    (run_dir / "predictions" / "part-0002.parquet").write_bytes(part.read_bytes())
+    with pytest.raises(ValueError, match=r"120 prediction rows for 80 frames"):
+        read_scores(run_dir, prepared)
+
+    unknown = FakeFile("not/in/the/manifest", "x:u", files[0].labels, files[0].competing)
+    other = write_run(tmp_path / "other", [*files, unknown], perfect, system="silero", chunk_samples=512, part_size=1)
+    with pytest.raises(ValueError, match="not in the manifest"):
+        read_scores(other, prepared)
+
+
+def test_a_part_under_a_temporary_name_is_ignored(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
+    (run_dir / "predictions" / "part-0009.parquet.tmp").write_bytes(b"half a part")
+    scores = read_scores(run_dir, load_prepared("librivad-medium"))
+    assert not np.isnan(scores).any()
+
+
+def test_labels_and_manifest_must_agree(tmp_path):
+    write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
+    path = prepared_dir("librivad-medium") / "manifest.parquet"
+    pl.read_parquet(path).with_columns(n_frames=pl.col("n_frames") + 1).write_parquet(path)
+    with pytest.raises(ValueError, match="disagree on files or n_frames") as error:
+        load_prepared("librivad-medium")
+    delete = f"delete {prepared_dir('librivad-medium')} and {cache_dir() / 'librivad-medium'} by hand"
+    assert delete in str(error.value)
+
+
+def test_labels_without_a_manifest_are_not_trusted():
+    # prepare writes the manifest last, so a labels file alone is an unfinished prepare
+    (write_prepared("librivad-medium", librivad_files(("Babble",), (0,))) / "manifest.parquet").unlink()
+    with pytest.raises(FileNotFoundError, match=r"unfinished prepare.*just bench-prepare librivad-medium"):
+        load_prepared("librivad-medium")
+
+
+@pytest.mark.parametrize("shift", [1, -1])
+def test_a_frame_outside_its_file_is_an_error(tmp_path, shift):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
+    part = run_dir / "predictions" / "part-0000.parquet"
+    pl.read_parquet(part).with_columns(frame=pl.col("frame") + shift).write_parquet(part)
+    with pytest.raises(ValueError, match="a frame lies outside its file"):
+        read_scores(run_dir, load_prepared("librivad-medium"))
+
+
+def test_label_frames_must_count_up_from_zero_in_every_file():
+    path = write_prepared("librivad-medium", librivad_files(("Babble",), (0,))) / "labels.parquet"
+    pl.read_parquet(path).with_columns(frame=pl.col("frame") + 1).write_parquet(path)  # the counts still agree
+    with pytest.raises(ValueError, match=r"frames do not run 0 to n_frames - 1"):
+        load_prepared("librivad-medium")
+
+
+@pytest.mark.parametrize(
+    ("meta", "message"),
+    [
+        ({"causal": False}, r"run: meta\.json has causal False, row 'silero' has True"),
+        ({"threshold": 0.3}, r"run: meta\.json has default_threshold 0\.3, row 'silero' has 0\.5"),
+    ],
+)
+def test_a_run_made_under_another_row_definition_is_an_error(tmp_path, meta, message):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512, **meta)
+    with pytest.raises(ValueError, match=message):
+        score_run(run_dir, load_prepared("librivad-medium"), make_row("silero"), resamples=10)
+
+
+def test_a_run_of_another_system_is_an_error(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
+    with pytest.raises(ValueError, match=r"meta\.json is for system 'silero', not 'ten'"):
+        score_run(run_dir, load_prepared("librivad-medium"), make_row("ten"), resamples=10)
+
+
+# strata and values (hand counts: see the comments)
+
+
+def test_score_run_strata_for_librivad(tmp_path):
+    # 108 files x 39 scored frames (20 speech, 19 silence, the 40th masked). 12 Babble files (1/9) are inverted,
+    # the rest perfect, so: AUC = 1 - 1/9, P_miss = P_FA = 1/9; counts tp 1920, fn 240, fp 228, tn 1824.
+    frame = run_and_score(tmp_path, "librivad-medium", librivad_files(), babble_flipped, make_row("silero"))
+    rows = by_stratum(frame)
+    assert list(rows) == (
+        [("all", "all")]
+        + [("noise", noise) for noise in NOISES]
+        + [("snr_db", str(snr)) for snr in SNRS]
+        + [("concat", "plain"), ("concat", "concat")]
+    )
+    everything = rows[("all", "all")]
+    assert (everything["n_files"], everything["n_units"], everything["n_frames"]) == (108, 12, 4212)
+    assert (everything["system"], everything["chunk_samples"], everything["threshold"]) == ("silero", 512, 0.5)
+    assert everything["algorithmic_latency_ms"] == 32.0
+    assert everything["causal"]
+    assert not everything["binary"]
+    assert everything["auc"] == pytest.approx(8 / 9)
+    assert (everything["p_miss"], everything["p_fa"]) == pytest.approx((1 / 9, 1 / 9))
+    assert everything["f1"] == pytest.approx(3840 / 4308)
+    assert everything["prior"] == pytest.approx(2160 / 4212)
+    assert math.isnan(everything["bg_far"])
+    assert math.isnan(everything["competing_miss"])
+    # every unit holds exactly one inverted file, so every resample of units gives the same value
+    for name in ("auc", "p_miss", "p_fa", "f1"):
+        assert (everything[f"{name}_lo"], everything[f"{name}_hi"]) == pytest.approx((everything[name],) * 2)
+
+    babble, calm = rows[("noise", "Babble")], rows[("noise", "Noise3")]
+    assert (babble["n_files"], babble["n_units"]) == (12, 12)
+    assert (babble["auc"], babble["p_miss"], babble["p_fa"], babble["f1"]) == pytest.approx((0.0, 1.0, 1.0, 0.0))
+    assert (calm["auc"], calm["p_miss"], calm["p_fa"], calm["f1"]) == pytest.approx((1.0, 0.0, 0.0, 1.0))
+    for key in [("snr_db", "-5"), ("snr_db", "20"), ("concat", "plain"), ("concat", "concat")]:
+        assert rows[key]["auc"] == pytest.approx(8 / 9), key
+    assert (rows[("snr_db", "-5")]["n_files"], rows[("concat", "plain")]["n_files"]) == (18, 54)
+
+
+def errors_by_stratum(file: FakeFile) -> np.ndarray:
+    # silence 0.1 and speech 0.9, but: the -5 dB files score speech frames 10 to 14 only 0.6, and the concatenated
+    # files score silence frames 40 to 43 (too short to be a detection) 0.85
+    probs = np.where(file.labels == 1, 0.9, 0.1).astype(np.float32)
+    if file.snr_db == -5:
+        probs[10:15] = 0.6
+    if file.concat:
+        probs[40:44] = 0.85
+    return probs
+
+
+def test_each_stratum_scores_its_own_frames_at_the_rows_threshold(tmp_path):
+    # 4 files of 60 frames (20 speech, 40 silence), threshold 0.8, prediction rows shuffled inside every part
+    files = librivad_files(("Noise1",), (-5, 10), n_frames=60, masked=False)
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, errors_by_stratum, system="silero", chunk_samples=512, threshold=0.8)
+    for part in (run_dir / "predictions").glob("part-*.parquet"):
+        pl.read_parquet(part).sample(fraction=1.0, shuffle=True, seed=0).write_parquet(part)
+    row = make_row("silero", default_threshold=0.8)
+    rows = by_stratum(score_run(run_dir, load_prepared("librivad-medium"), row, resamples=20))
+
+    # (P_miss, P_FA, onset median): at 0.5 no speech frame would be missed
+    expected = {
+        ("all", "all"): (10 / 80, 8 / 160, 25.0),
+        ("snr_db", "-5"): (10 / 40, 4 / 80, 50.0),
+        ("snr_db", "10"): (0.0, 4 / 80, 0.0),
+        ("concat", "plain"): (5 / 40, 0.0, 25.0),
+        ("concat", "concat"): (5 / 40, 8 / 80, 25.0),
+    }
+    for key, values in expected.items():
+        assert tuple(rows[key][c] for c in ("p_miss", "p_fa", "onset_median_ms")) == pytest.approx(values), key
+        assert rows[key]["threshold"] == 0.8
+    assert (rows[("snr_db", "-5")]["segments"], rows[("snr_db", "-5")]["onsets_scored"]) == (2, 2)
+    # all: 70 speech at 0.9, 8 non-speech at 0.85, 10 speech at 0.6, 152 non-speech at 0.1
+    everything = rows[("all", "all")]
+    assert (everything["auc"], everything["ap"]) == pytest.approx((12720 / 12800, 70 / 80 + 10 / 80 * 80 / 88))
+    assert (everything["eer"], everything["min_dcf"]) == pytest.approx((0.05, 10 * 0.01 * 10 / 80))
+    quiet = rows[("snr_db", "10")]
+    assert (quiet["auc"], quiet["ap"], quiet["eer"], quiet["min_dcf"]) == pytest.approx((1.0, 1.0, 0.0, 0.0))
+
+
+def test_threshold_free_intervals_stay_inside_0_and_1(tmp_path, monkeypatch):
+    monkeypatch.setattr("openvad_bench.score.bootstrap.bootstrap", lambda *args: (-0.1, 1.1))
+    files = librivad_files(("Babble",), (0,))
+    everything = by_stratum(run_and_score(tmp_path, "librivad-medium", files, perfect, make_row("silero")))
+    row = everything[("all", "all")]
+    for name in ("auc", "ap", "eer", "min_dcf"):
+        assert (row[f"{name}_lo"], row[f"{name}_hi"]) == (0.0, 1.0), name
+    assert (row["p_miss_lo"], row["p_miss_hi"]) == (-0.1, 1.1)  # a rate's interval is not shifted, so not clipped
+
+
+def test_a_competing_stratum_without_files_is_left_out():
+    write_prepared("openvad-medium", openvad_files()[:6])
+    assert [s.kind for s in strata(load_prepared("openvad-medium"))] == ["all"]
+
+
+def test_intervals_resample_units(tmp_path):
+    # Two units: an inverted Babble file and a perfect Noise1 file. Pooled AUC and P_miss are 0.5; a resample of
+    # units draws (perfect, perfect) with probability 1/4 (AUC 1, P_miss 0) and (inverted, inverted) with 1/4
+    # (AUC 0, P_miss 1), so the 95% interval is the whole of [0, 1] whatever the seed.
+    both = librivad_files(("Babble", "Noise1"), (0,), masked=False)
+    frame = run_and_score(
+        tmp_path, "librivad-medium", [both[0], both[2]], babble_flipped, make_row("silero"), resamples=400
+    )
+    everything = by_stratum(frame)[("all", "all")]
+    assert everything["n_units"] == 2
+    assert (everything["auc"], everything["auc_lo"], everything["auc_hi"]) == pytest.approx((0.5, 0.0, 1.0))
+    assert (everything["p_miss"], everything["p_miss_lo"], everything["p_miss_hi"]) == pytest.approx((0.5, 0.0, 1.0))
+
+
+def competing_probs(file: FakeFile) -> np.ndarray:
+    # Background talker called speech in swc/A and swc/B only (BG-FAR 20/40); dominant speaker missed during the
+    # overlap in swc/A only (competing P_miss 10/40); everything else perfect.
+    probs = np.full(40, 0.1, np.float32)
+    probs[10:30] = 0.9
+    if file.file_id.startswith("swc/"):
+        probs[0:10] = 0.9 if file.file_id in ("swc/A", "swc/B") else 0.1
+        probs[10:20] = 0.1 if file.file_id == "swc/A" else 0.9
+    return probs
+
+
+def test_competing_stratum_reports_bg_far_and_competing_miss(tmp_path):
+    frame = run_and_score(
+        tmp_path, "openvad-medium", openvad_files(), competing_probs, make_row("silero"), resamples=400
+    )
+    rows = by_stratum(frame)
+    assert list(rows) == [("all", "all"), ("competing", "competing")]
+    everything, competing = rows[("all", "all")], rows[("competing", "competing")]
+    assert everything["n_files"] == 10
+    assert math.isnan(everything["bg_far"])
+    assert competing["n_files"] == 4
+    assert (competing["bg_far"], competing["competing_miss"]) == pytest.approx((0.5, 0.25))
+    assert 0.0 <= competing["bg_far_lo"] <= 0.5 <= competing["bg_far_hi"] <= 1.0
+    assert 0.0 <= competing["competing_miss_lo"] <= 0.25 <= competing["competing_miss_hi"] <= 1.0
+
+
+def test_binary_rows_have_no_threshold_free_metrics(tmp_path):
+    row = make_row("webrtc-m0", binary=True, needs_weights=False)
+    frame = run_and_score(tmp_path, "librivad-medium", librivad_files(("Babble",), (0, 5)), perfect, row, resamples=20)
+    for r in frame.iter_rows(named=True):
+        for name in ("auc", "ap", "eer", "min_dcf"):
+            assert all(math.isnan(r[column]) for column in (name, f"{name}_lo", f"{name}_hi")), (r["stratum"], name)
+        assert (r["p_miss"], r["p_fa"], r["f1"]) == pytest.approx((0.0, 0.0, 1.0))
+
+
+def test_boundary_delays_are_pooled_over_the_files_of_a_stratum(tmp_path):
+    # 4 files of 60 frames, one speech segment each at frames 10 to 29, no masked frame: every edge is scored
+    files = librivad_files(("Noise1",), (0, 5), n_frames=60, masked=False)
+    row = make_row("silero")
+    columns = (
+        "onset_median_ms", "onset_p90_ms", "offset_median_ms", "offset_p90_ms", "missed_onset_share",
+        "missed_offset_share",
+    )  # fmt: skip
+    counts = (
+        "segments", "onsets_scored", "offsets_scored", "missed_onsets", "merged_onsets", "missed_offsets",
+        "premature_offsets",
+    )  # fmt: skip
+    for name, prob_of, delay_ms in [("perfect", perfect, 0.0), ("three-frames-late", delayed(3), 30.0)]:
+        frame = run_and_score(tmp_path / name, "librivad-medium", files, prob_of, row, resamples=20)
+        everything = by_stratum(frame)[("all", "all")]
+        expected = (delay_ms, delay_ms, delay_ms, delay_ms, 0.0, 0.0)
+        assert tuple(everything[c] for c in columns) == pytest.approx(expected), name
+        assert tuple(everything[c] for c in counts) == (4, 4, 4, 0, 0, 0, 0), name
+    frame = run_and_score(tmp_path / "never", "librivad-medium", files, never, row, resamples=20)
+    everything = by_stratum(frame)[("all", "all")]
+    assert everything["missed_onset_share"] == pytest.approx(1.0)
+    assert (everything["segments"], everything["onsets_scored"], everything["missed_onsets"]) == (4, 4, 4)
+    assert everything["offsets_scored"] == 0  # a segment that was never detected has no offset to score
+    for name in ("onset_median_ms", "offset_median_ms", "missed_offset_share"):
+        assert math.isnan(everything[name]), name
+
+
+def test_non_causal_rows_have_no_chunk_and_no_latency(tmp_path):
+    row = make_row("pyannote", causal=False)
+    frame = run_and_score(
+        tmp_path, "librivad-medium", librivad_files(("Babble",), (0, 5)), perfect, row, chunk_samples=None, resamples=20
+    )
+    assert frame["chunk_samples"].null_count() == frame.height
+    assert frame["causal"].to_list() == [False] * frame.height
+    assert frame["algorithmic_latency_ms"].is_nan().all()
+    assert set(frame["run_id"]) == {"run"}  # the run directory name
+
+
+# results files
+
+
+def rich_row(system, chunk_samples, *, causal=True, binary=False, latency=32.04, kind="all", stratum="all", **extra):
+    """A result row with every number fixed (values chosen away from rounding ties)."""
+    values = {
+        "auc": (0.9876, 0.9812, 0.9921),
+        "ap": (0.9701, 0.9633, 0.9772),
+        "eer": (0.0512, 0.0431, 0.0594),
+        "min_dcf": (0.1013, 0.0921, 0.1102),
+        "p_miss": (0.0214, 0.0183, 0.0247),
+        "p_fa": (0.0311, 0.0272, 0.0349),
+        "f1": (0.9342, 0.9288, 0.9391),
+    }
+    row: dict[str, Any] = {
+        "dataset": "librivad-medium",
+        "system": system,
+        "chunk_samples": chunk_samples,
+        "causal": causal,
+        "binary": binary,
+        "stratum_kind": kind,
+        "stratum": stratum,
+        "run_id": f"{system}-run",
+        "threshold": 0.5,
+        "prior": 0.5128,
+        "algorithmic_latency_ms": latency if causal else math.nan,
+    }
+    for name, triple in values.items():
+        missing = binary and name in ("auc", "ap", "eer", "min_dcf")
+        for column, value in zip((name, f"{name}_lo", f"{name}_hi"), triple, strict=True):
+            row[column] = math.nan if missing else value
+    return row | extra
+
+
+def test_write_results_replaces_only_the_scored_rows():
+    both = (("all", "all"), ("noise", "Babble"))
+    first = [
+        rich_row(s, c, kind=k, stratum=v, run_id=run, auc=a, causal=c is not None)
+        for s, c, run, a in [("silero", 512, "r1", 0.90), ("silero", 320, "r2", 0.91), ("pyannote", None, "r3", 0.95)]
+        for k, v in both
+    ]
+    write_results("librivad-medium", [results_frame(first)], order=["pyannote", "silero"])
+    again = [  # one stratum only: the old noise rows must go too
+        rich_row("silero", 512, run_id="r4", auc=0.92),
+        rich_row("pyannote", None, causal=False, run_id="r5", auc=0.96),
+    ]
+    write_results("librivad-medium", [results_frame(again)], order=["pyannote", "silero"])
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame.select("system", "chunk_samples", "stratum_kind", "run_id", "auc").rows() == [
+        ("pyannote", None, "all", "r5", 0.96),
+        ("silero", 320, "all", "r2", 0.91),
+        ("silero", 320, "noise", "r2", 0.91),
+        ("silero", 512, "all", "r4", 0.92),
+    ]
+    assert (results_dir() / "librivad-medium.md").read_text().startswith("# librivad-medium")
+    assert scored_run_ids("librivad-medium") == {("pyannote", None): "r5", ("silero", 320): "r2", ("silero", 512): "r4"}
+    assert scored_run_ids("openvad-medium") == {}
+
+
+def test_scored_run_ids_let_the_cli_skip_unchanged_runs():
+    write_results("librivad-medium", [results_frame([rich_row("silero", 512, run_id="r1")])])
+    assert scored_run_ids("librivad-medium")[("silero", 512)] == "r1"
+    write_results("librivad-medium", [])  # nothing new: the files are rewritten from what is there
+    assert scored_run_ids("librivad-medium") == {("silero", 512): "r1"}
+
+
+def test_a_scored_run_carries_the_hash_of_its_labels(tmp_path):
+    frame = run_and_score(tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"))
+    assert set(frame["labels_sha256"]) == {file_sha256(prepared_dir("librivad-medium") / "labels.parquet")}
+
+
+def test_results_scored_against_other_labels_are_dropped_with_their_strata():
+    stale = [rich_row("silero", 512, labels_sha256="old"), rich_row("silero", 512, kind="noise", stratum="Babble")]
+    stale[1]["labels_sha256"] = "old"
+    current = [rich_row("pyannote", None, causal=False, labels_sha256="new")]
+    write_results("librivad-medium", [results_frame([*stale, *current])], order=["pyannote", "silero"])
+    assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 1  # runs, not strata
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame.select("system", "labels_sha256").rows() == [("pyannote", "new")]
+    assert "silero" not in (results_dir() / "librivad-medium.md").read_text()
+    assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 0
+
+
+def test_dropping_stale_results_without_a_results_file_does_nothing():
+    assert drop_stale_results("librivad-medium", "new", ()) == 0
+    assert not results_dir().exists()
+
+
+def test_dropping_the_results_of_a_run_takes_every_stratum_of_that_system_and_chunk_only():
+    rows = [
+        rich_row("silero", 512),
+        rich_row("silero", 512, kind="noise", stratum="Babble"),
+        rich_row("silero", 320),
+        rich_row("pyannote", None, causal=False),
+    ]
+    write_results("librivad-medium", [results_frame(rows)], order=["pyannote", "silero"])
+    drop_run_results("librivad-medium", "silero", 512, ["pyannote", "silero"], resamples=50)
+    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run", ("pyannote", None): "pyannote-run"}
+    assert len(pl.read_parquet(results_dir() / "librivad-medium.parquet")) == 2
+    drop_run_results("librivad-medium", "pyannote", None, ["pyannote", "silero"], resamples=50)  # no chunk: null key
+    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run"}
+    assert "pyannote" not in (results_dir() / "librivad-medium.md").read_text()
+
+
+def test_dropping_the_results_of_a_run_without_a_results_file_does_nothing():
+    drop_run_results("librivad-medium", "silero", 512)
+    assert not results_dir().exists()
+
+
+THRESHOLD_FREE = "0.988 [0.981, 0.992] | 0.970 [0.963, 0.977] | 0.051 [0.043, 0.059] | 0.101 [0.092, 0.110]"
+RATES = "0.021 [0.018, 0.025] | 0.031 [0.027, 0.035] | 0.934 [0.929, 0.939] | 0.513"
+
+
+def test_markdown_marks_non_causal_and_prints_na():
+    frame = results_frame(
+        [rich_row("pyannote", None, causal=False), rich_row("silero", 512), rich_row("webrtc-m0", 512, binary=True)]
+    )
+    lines = render_markdown("librivad-medium", frame, order=["webrtc-m0", "silero", "pyannote"]).splitlines()
+    header = "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | Latency (ms) |"
+    start = lines.index(header)
+    assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|"
+    assert lines[start + 2] == f"| webrtc-m0 | 32 | 0.50 | n/a | n/a | n/a | n/a | {RATES} | 32.0 |"
+    assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 32.0 |"
+    assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | n/a |"
+    assert "## Onset and offset delays" in lines
+
+
+def test_markdown_boundary_table():
+    boundary = {
+        "onset_median_ms": 30.0, "onset_p90_ms": 80.0, "offset_median_ms": -10.0, "offset_p90_ms": 120.0,
+        "missed_onset_share": 0.05, "missed_offset_share": 0.0132, "merged_onsets": 7, "premature_offsets": 3,
+    }  # fmt: skip
+    frame = results_frame([rich_row("silero", 512, **boundary), rich_row("pyannote", None, causal=False)])
+    lines = render_markdown("librivad-medium", frame, order=["silero", "pyannote"]).splitlines()
+    header = (
+        "| System | Chunk (ms) | Onset median (ms) | Onset p90 (ms) | Offset median (ms) | Offset p90 (ms) "
+        "| Missed onsets | Missed offsets | Merged onsets | Premature offsets |"
+    )
+    start = lines.index(header)
+    assert lines[start + 2] == "| silero | 32 | 30 | 80 | -10 | 120 | 5.0% | 1.3% | 7 | 3 |"
+    assert lines[start + 3] == "| pyannote (non-causal) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |"
+
+
+def test_markdown_has_one_table_per_stratum_kind():
+    frame = results_frame(
+        [
+            rich_row("silero", 512),
+            rich_row("silero", 512, kind="noise", stratum="Babble"),
+            rich_row("silero", 512, kind="noise", stratum="Noise1"),
+            rich_row("silero", 512, kind="snr_db", stratum="-5"),
+        ]
+    )
+    lines = render_markdown("librivad-medium", frame).splitlines()
+    for title in ("## AUC by noise", "## P_miss by noise", "## AUC by SNR (dB)", "## P_miss by SNR (dB)"):
+        assert title in lines
+    assert "| System | Chunk (ms) | Babble | Noise1 |" in lines
+    assert "| silero | 32 | 0.988 [0.981, 0.992] | 0.988 [0.981, 0.992] |" in lines
+    assert "| silero | 32 | 0.021 [0.018, 0.025] | 0.021 [0.018, 0.025] |" in lines
+
+
+def test_markdown_stratum_columns_are_in_their_own_order():
+    # the values are strings, so a plain sort would put 10 before 5 and "concat" before "plain"
+    frame = results_frame(
+        [rich_row("silero", 512, kind="snr_db", stratum=v) for v in ("10", "5", "-5")]
+        + [rich_row("silero", 512, kind="concat", stratum=v) for v in ("concat", "plain")]
+    )
+    lines = render_markdown("librivad-medium", frame).splitlines()
+    assert "| System | Chunk (ms) | -5 | 5 | 10 |" in lines
+    assert "| System | Chunk (ms) | plain | concat |" in lines
+
+
+def test_markdown_reports_the_competing_talker_stratum():
+    competing: dict[str, Any] = {
+        "bg_far": 0.5, "bg_far_lo": 0.4, "bg_far_hi": 0.6,
+        "competing_miss": 0.25, "competing_miss_lo": 0.2, "competing_miss_hi": 0.3,
+    }  # fmt: skip
+    frame = results_frame(
+        [
+            rich_row("silero", 512, dataset="openvad-medium"),
+            rich_row("silero", 512, dataset="openvad-medium", kind="competing", stratum="competing", **competing),
+        ]
+    )
+    lines = render_markdown("openvad-medium", frame).splitlines()
+    assert "## Competing talker" in lines
+    assert "| System | Chunk (ms) | BG-FAR | P_miss on the dominant speaker (overlap) |" in lines
+    assert "| silero | 32 | 0.500 [0.400, 0.600] | 0.250 [0.200, 0.300] |" in lines
+
+
+def test_notes_follow_the_dataset():
+    def both(dataset: str) -> str:
+        rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
+        return render_markdown(dataset, results_frame(rows))
+
+    librivad, openvad = both("librivad-medium"), both("openvad-medium")
+    assert NOTE_LIBRIVAD_INTERVALS in librivad
+    for note in (NOTE_TASK_DIFFERENCE, NOTE_BG_FAR):
+        assert note not in librivad
+        assert note in openvad
+    assert NOTE_LIBRIVAD_INTERVALS not in openvad
+    assert NOTE_NON_CAUSAL in librivad
+    assert NOTE_NON_CAUSAL in openvad
+    assert NOTE_BOUNDARIES in librivad
+    assert NOTE_BOUNDARIES in openvad
+    causal_only = render_markdown("librivad-medium", results_frame([rich_row("silero", 512)]))
+    assert NOTE_NON_CAUSAL not in causal_only
+
+
+def test_markdown_states_the_resamples_it_was_given():
+    frame = results_frame([rich_row("silero", 512)])
+    assert "(1,000 resamples, seed 0)" in render_markdown("librivad-medium", frame)
+    assert "(50 resamples, seed 0)" in render_markdown("librivad-medium", frame, resamples=50)
+    assert "(50 resamples, seed 0)" in write_results("librivad-medium", [frame], resamples=50)
+
+
+# speed table
+
+
+def write_timing(system: str, chunk: int, run: str, runs: int = 10, **extra: Any) -> None:
+    path = timing_dir() / system / str(chunk) / run / "timing.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    timing = {
+        "runs": [
+            {"core": 1 + i % 5, "seconds": 300.0, "wall_seconds": 301.0, "cpu_seconds": 300.0, "rtf": 0.0123,
+             "push_ns_p50": 21000, "push_ns_p99": 40000, "push_ns_max": 900000}
+            for i in range(runs)
+        ],
+        "rtf_mean": 0.0123, "rtf_std": 0.0004,
+        "push_ns_p50": 21000, "push_ns_p99": 40000, "push_ns_max": 900000,
+        "audio_seconds": 24480.0, "warmup_core": 1, "outputs_identical": True,
+        "empty_detector_rtf_mean": 0.0001, "weights_bytes": 2_300_000, "algorithmic_latency_ms": 32.0,
+        "co_running": "firered@512", "lane": 0, "load_average_at_start": [0.5, 0.4, 0.3],
+        "governor": ["performance"], "boost": True, "system": system,
+    }  # fmt: skip
+    path.write_text(json.dumps(timing | extra))
+
+
+def write_meta(system: str, run: str, chunk: int, peak_rss_mb: float) -> None:
+    path = runs_dir() / system / run / "meta.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"chunk_samples": chunk, "peak_rss_mb": peak_rss_mb}))
+
+
+def run_id_for(row, chunk):
+    return f"{row.name}-{chunk}"
+
+
+def predict_run_ids(row, chunk):
+    """The current prediction runs: one per accuracy dataset."""
+    return [f"{row.name}-{chunk}-a", f"{row.name}-{chunk}-b"]
+
+
+def test_speed_frame_reads_timing_and_meta():
+    rows = [make_row("silero"), make_row("pyannote", causal=False)]
+    write_timing("silero", 512, "silero-512")
+    write_timing("pyannote", 512, "pyannote-512")  # a non-causal row gets no speed figure whatever is on disk
+    write_meta("silero", "silero-512-a", 512, 410)
+    write_meta("silero", "silero-512-b", 512, 455.25)
+    write_meta("silero", "stale", 512, 9999)  # a run of an older adapter, driver or manifest
+    write_meta("silero", "silero-320-a", 320, 999)  # the other chunk size
+    frame = speed_frame(rows, run_id_for, [512, 320], predict_run_ids)  # silero at 320 has no timing yet
+    assert frame.height == 1
+    row = frame.row(0, named=True)
+    assert (row["system"], row["chunk_samples"], row["run_id"], row["n_runs"]) == ("silero", 512, "silero-512", 10)
+    assert (row["rtf_mean"], row["rtf_std"]) == pytest.approx((0.0123, 0.0004))
+    assert (row["push_p50_us"], row["push_p99_us"], row["push_max_us"]) == pytest.approx((21.0, 40.0, 900.0))
+    assert (row["peak_rss_mb"], row["weights_bytes"], row["algorithmic_latency_ms"]) == (455.25, 2_300_000, 32.0)
+    assert (row["governor"], row["boost"], row["co_running"], row["lane"]) == ("performance", "on", "firered@512", 0)
+
+
+def test_a_row_without_weights_shows_n_a_not_zero_kib():
+    write_timing("silero", 512, "silero-512", weights_bytes=None)
+    markdown = write_speed_results([make_row("silero")], run_id_for, [512], predict_run_ids, order=["silero"])
+    row = next(line for line in markdown.splitlines() if line.startswith("| silero | 32 |")).split(" | ")
+    assert row[7] == "n/a"
+    assert pl.read_parquet(results_dir() / "speed.parquet")["weights_bytes"].to_list() == [None]
+
+
+def test_speed_markdown_and_files():
+    rows = [make_row("silero")]
+    write_timing("silero", 512, "silero-512")
+    write_timing("silero", 320, "silero-320", runs=5, co_running=None)
+    markdown = write_speed_results(rows, run_id_for, [512, 320], predict_run_ids, order=["silero"])
+    lines = markdown.splitlines()
+    header = (
+        "| System | Chunk (ms) | RTF (mean ± std) | Push p50 (µs) | Push p99 (µs) | Push max (µs) | Peak RSS (MB) "
+        "| Weights (KiB) | Latency (ms) | Empty-detector RTF | Runs | Governor, boost | Co-running at start |"
+    )
+    start = lines.index(header)
+    assert lines[start + 2] == (
+        "| silero | 32 | 0.0123 ± 0.0004 | 21.0 | 40.0 | 900.0 | n/a | 2246 | 32.0 | 0.0001 | 10 "
+        "| performance, boost on | firered@512 |"
+    )
+    assert lines[start + 3].startswith("| silero | 20 | ")
+    assert lines[start + 3].endswith("| 5 | performance, boost on | none |")
+    assert NOTE_FEWER_RUNS in markdown
+    assert (results_dir() / "speed.md").read_text().strip() == markdown.strip()
+    assert pl.read_parquet(results_dir() / "speed.parquet").height == 2
