@@ -31,11 +31,13 @@ from ._download import require_file, sha256_file
 SAMPLE_RATE = 16_000
 WIDTH = 991  # samples one output frame sees (the model's receptive field)
 STEP = 270  # samples between output frames (the receptive field step, 16.875 ms)
-# pyannote stamps frame i at the middle of its receptive field, 270 i + 495.5 (Binarize, closest_frame), so the hop
-# frame i describes runs from the middle minus half a step to the middle plus half a step: [270 i + 360, 270 i + 630)
-# (the half sample is dropped).
-HOP_START = (WIDTH - STEP) // 2
-HOP_END = (WIDTH + STEP) // 2
+GRID_HALF = 80  # half of a 10 ms grid frame
+# Each 10 ms grid frame should get the model frame pyannote itself assigns to its time. pyannote stamps frame i at the
+# middle of its receptive field, 270 i + 495.5 (Binarize, closest_frame), so the frame nearest a grid frame's centre c
+# is the one with the nearest middle, and frames i and i + 1 swap at c = 270 i + 630.5. The driver's non-causal hold
+# keys a grid frame by its end, c + 80, so frame i is stamped 270 i + 630 + 80 = 270 i + 710 (grid centres are whole
+# samples: there is no tie).
+END_OFFSET = (WIDTH + STEP) // 2 + GRID_HALF
 VERSION = "4.2.0"
 REPO = "pyannote/segmentation-3.0"  # on Hugging Face, gated
 REVISION = "e66f3d3b9eb0873085418a7b813d3b369bf160bb"
@@ -56,17 +58,17 @@ def speech_probability(log_probs: np.ndarray) -> np.ndarray:
 
 
 class PyannoteDetector:
-    """Output frame i is stamped with the end of its hop, `270 i + 630` clipped to the file length.
+    """Output frame i is stamped with `270 i + 710`, clipped to the file length (see END_OFFSET).
 
-    Frames whose hop starts after the end of the file describe padding only and are dropped, so no pair lies beyond the
-    file and only the last pair is clipped.
+    Frame i serves the grid ends in (270 i + 440, 270 i + 710]. Frames that serve none inside the file describe padding
+    only and are dropped, so no pair lies beyond the file and only the last pair is clipped.
     """
 
     def __init__(self, model: Model):
         self._inference = Inference(
             model,
             device=torch.device("cpu"),
-            batch_size=8,  # about 520 MB peak at 8 and 650 MB at 32 on a 30 s file; the output does not depend on it
+            batch_size=8,  # peak RSS 557.0 MB on librivad-small files of up to 40 s at this size (README, Measured)
             skip_conversion=True,  # keep the powerset: the hook below reads class 0
             pre_aggregation_hook=speech_probability,
         )
@@ -89,10 +91,10 @@ class PyannoteDetector:
         n = len(audio)
         # a dict avoids pyannote's audio decoding (torchcodec); files shorter than 10 s are zero-padded by Inference
         probs = self._inference({"waveform": torch.from_numpy(audio).unsqueeze(0), "sample_rate": SAMPLE_RATE}).data
-        frames = max(1, -(-(n - HOP_START) // STEP))  # the hops that start inside the file
+        frames = max(1, -(-(n - (END_OFFSET - STEP)) // STEP))  # the frames that serve a grid end inside the file
         if len(probs) < frames:
             raise RuntimeError(f"pyannote returned {len(probs)} frames for {n} samples, expected at least {frames}")
-        return [(min(n, STEP * i + HOP_END), float(probs[i, 0])) for i in range(frames)]
+        return [(min(n, STEP * i + END_OFFSET), float(probs[i, 0])) for i in range(frames)]
 
     def meta(self) -> dict:
         return {
