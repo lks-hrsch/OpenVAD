@@ -58,14 +58,20 @@ class Start:
 
 class FakeCampaign:
     """`launch` for `run_campaign`: each fake child ends after `polls[row name]` polls (default 2) with
-    `codes[row name]` (default 0), writing its `timing.raw.json` unless `write_raw` is false."""
+    `codes[row name]` (default 0), writing its `timing.raw.json` unless `write_raw` is false (a row in `corrupt`
+    leaves a file that is not JSON)."""
 
     def __init__(
-        self, polls: dict[str, int] | None = None, codes: dict[str, int] | None = None, write_raw: bool = True
+        self,
+        polls: dict[str, int] | None = None,
+        codes: dict[str, int] | None = None,
+        write_raw: bool = True,
+        corrupt: Sequence[str] = (),
     ) -> None:
         self.polls = polls or {}
         self.codes = codes or {}
         self.write_raw = write_raw
+        self.corrupt = corrupt
         self.started: list[Start] = []
         self.procs: list[FakeProc] = []
         self._running: list[tuple[Unit, FakeProc]] = []
@@ -77,7 +83,8 @@ class FakeCampaign:
 
         def finish() -> None:
             if code == 0 and self.write_raw:
-                (unit.out_dir / RAW).write_text(json.dumps(raw_timing(unit.row.name, runs)))
+                text = "{not json" if unit.row.name in self.corrupt else json.dumps(raw_timing(unit.row.name, runs))
+                (unit.out_dir / RAW).write_text(text)
 
         unit.out_dir.mkdir(parents=True, exist_ok=True)
         proc = FakeProc(self.polls.get(unit.row.name, 2), code, finish)

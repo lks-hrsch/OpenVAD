@@ -159,6 +159,16 @@ def test_run_speed_never_runs_with_other_flags(monkeypatch, capsys, flags, named
     assert f"--speed never runs together with {named}" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("command", [["speed"], ["run", "--speed"]])
+@pytest.mark.parametrize("runs", ["0", "-3"])
+def test_runs_must_be_positive(monkeypatch, capsys, command, runs):
+    monkeypatch.setattr(cli, "cmd_speed", lambda args: pytest.fail("speed must not start"))
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*command, "--runs", runs])
+    assert stopped.value.code == 2
+    assert "--runs must be at least 1" in capsys.readouterr().err
+
+
 def test_runs_needs_speed(capsys):
     with pytest.raises(SystemExit) as refused:
         cli.main(["run", "--runs", "3"])
@@ -318,6 +328,8 @@ child = (
     "signal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
     f"below = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\\n"
     "time.sleep(1)\\n"
+    "if sys.argv[1] == 'time':\\n"  # a speed unit: its raw file is there, so only a wrong finish makes a timing.json
+    "    pathlib.Path(sys.argv[sys.argv.index('--out') + 1]).write_text('{}')\\n"
     f"pathlib.Path({pids!r}).write_text(f'{{os.getpid()}} {{below.pid}}')\\n"
     "time.sleep(120)\\n"
 )
@@ -328,7 +340,7 @@ topology.physical_cores = lambda: [topology.Core(i, cpu, 0) for i in range(2 if 
 schedule.sync_environments = lambda dirs: None
 schedule.missing_cache = lambda dataset: []
 schedule.read_mem_available_mb = lambda: 14_000
-schedule.driver_command = lambda row, verb, *args: [sys.executable, "-c", child]
+schedule.driver_command = lambda row, verb, *args: [sys.executable, "-c", child, verb, *args]
 schedule.KILL_AFTER_SECONDS = 0.5
 argv = {
     "run": ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"],

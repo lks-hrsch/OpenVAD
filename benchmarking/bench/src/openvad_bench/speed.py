@@ -10,6 +10,7 @@ import os
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,7 +60,7 @@ def plan_units(rows: list[Row], chunks: Sequence[int]) -> list[Unit]:
     for row in rows:
         if not row.causal:  # a whole-file system has no speed figure (spec)
             continue
-        for chunk in chunks:
+        for chunk in dict.fromkeys(chunks):  # as plan_jobs: two units never share a directory
             run = schedule.current_run_id(row, TIMING_DATASET, chunk)
             out_dir = timing_dir() / row.name / str(chunk) / run
             manifest = prepared_dir(TIMING_DATASET) / "manifest.parquet"
@@ -105,7 +106,7 @@ class _Active:
     unit: Unit
     proc: schedule.Proc
     started: float
-    co_running: str | None
+    co_running: str | None  # the other unit running when this one started, and nothing that started later
     load_average: list[float]
 
 
@@ -113,7 +114,10 @@ def finish_unit(unit: Unit, lane: int, co_running: str | None, load_average: Seq
     raw = unit.out_dir / RAW
     if not raw.is_file():
         return 1
-    timing = json.loads(raw.read_text())
+    try:
+        timing = json.loads(raw.read_text())
+    except ValueError:  # the driver writes it atomically, so this is a driver fault: that unit fails, the rest go on
+        return 1
     timing |= {"co_running": co_running, "lane": lane, "load_average_at_start": list(load_average)}
     temporary = unit.timing.with_name("timing.json.tmp")
     temporary.write_text(json.dumps(timing, indent=2, sort_keys=True))
@@ -136,28 +140,35 @@ def run_campaign(
     report: Callable[[str], None] = print,
 ) -> list[UnitResult]:
     pending = deque(unit for unit in units if not unit.finished)  # resume: units with a timing.json are done
-    total = len(pending)
     active: dict[int, _Active] = {}
     results: list[UnitResult] = []
+    estimated = False
+
+    def reap(lane: int, code: int) -> None:
+        nonlocal estimated
+        entry = active.pop(lane)
+        if code == 0:
+            code = finish_unit(entry.unit, lane, entry.co_running, entry.load_average)
+        wall = clock() - entry.started
+        results.append(UnitResult(entry.unit, code, wall))
+        if code != 0:  # now: a stop at the end of the evening must not drop it
+            report(f"failed: {entry.unit.label} (exit {code}); log: {entry.unit.out_dir / 'time.log'}")
+        elif not estimated:
+            estimated = True
+            left = len(pending) + len(active)
+            if left:
+                hours = left * wall / len(lane_cores) / 3600
+                report(
+                    f"first unit {entry.unit.label}: {wall:.0f} s wall; {left} units left, "
+                    f"about {hours:.1f} h at this pace"
+                )
+
     try:
         while pending or active:
             for lane in list(active):  # reap first: a lane that ended takes the next unit in this very round
-                entry = active[lane]
-                code = entry.proc.poll()
-                if code is None:
-                    continue
-                del active[lane]
-                if code == 0:
-                    code = finish_unit(entry.unit, lane, entry.co_running, entry.load_average)
-                wall = clock() - entry.started
-                results.append(UnitResult(entry.unit, code, wall))
-                if len(results) == 1 and code == 0:
-                    left = total - 1
-                    hours = left * wall / len(lane_cores) / 3600
-                    report(
-                        f"first unit {entry.unit.label}: {wall:.0f} s wall; {left} units left, "
-                        f"about {hours:.1f} h at this pace"
-                    )
+                code = active[lane].proc.poll()
+                if code is not None:
+                    reap(lane, code)
             free = [lane for lane in range(len(lane_cores)) if lane not in active]
             assigned = {lane: pending.popleft() for lane in free[: len(pending)]}
             labels = {lane: entry.unit.label for lane, entry in active.items()}
@@ -171,8 +182,12 @@ def run_campaign(
             if pending or active:
                 sleep(poll_seconds)
     except BaseException:
-        # Ctrl-C, a stop signal or an error: no orphans (SIGTERM, then the whole group is killed); the units in flight
-        # stay unfinished
-        schedule._stop_children([entry.proc for entry in active.values()])
+        # Ctrl-C, a stop signal or an error: no orphans (SIGTERM, then the whole group is killed). A child that ended
+        # since the last poll is reaped first, so that its finished unit is kept; the units in flight stay unfinished.
+        with suppress(Exception):  # best effort: an unfinished unit is only done again
+            for lane in list(active):
+                if (code := active[lane].proc.poll()) is not None:
+                    reap(lane, code)
+        schedule.stop_children([entry.proc for entry in active.values()])
         raise
     return results

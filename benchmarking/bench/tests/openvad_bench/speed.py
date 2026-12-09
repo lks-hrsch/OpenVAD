@@ -57,6 +57,13 @@ def test_plan_units_are_the_causal_rows_times_the_chunk_sizes_in_adapter_order(t
     assert not first.finished
 
 
+def test_a_repeated_chunk_size_plans_one_unit(tmp_path):
+    write_adapter(tmp_path / "adapters", "silero")
+    write_manifest_stub(TIMING_DATASET)
+    units = plan_units(load_rows(tmp_path / "adapters"), [512, 512, 320, 512])
+    assert [unit.label for unit in units] == ["silero@512", "silero@320"]  # as plan_jobs: never two on one directory
+
+
 def test_lanes_are_the_timing_cores_of_each_l3_group(tmp_path):
     assert lanes(physical_cores(ryzen_7900x(tmp_path / "cpu"))) == [[1, 2, 3, 4, 5], [7, 8, 9, 10, 11]]
     assert lanes([Core(0, 0, 0), Core(1, 1, 0), Core(2, 2, 0)]) == [[1, 2]]  # one L3 group is one lane
@@ -175,3 +182,69 @@ def test_launch_unit_starts_pinned_inside_the_lanes_group(monkeypatch, tmp_path)
     ]  # fmt: skip
     assert env["OMP_NUM_THREADS"] == "1"  # the driver exits 2 without the single-thread variables (02)
     assert not (unit.out_dir / RAW).exists()
+
+
+def test_a_failed_unit_is_reported_when_it_ends_so_a_stop_cannot_drop_it(tmp_path):
+    units = make_units(tmp_path, ["a", "b", "c"])
+    lines = []
+    sleeps = []
+
+    def interrupt_on_third_sleep(_):
+        sleeps.append(1)
+        if len(sleeps) == 3:
+            raise KeyboardInterrupt
+
+    launcher = FakeCampaign(polls={"a": 2, "b": 9, "c": 9}, codes={"a": 1})
+    with pytest.raises(KeyboardInterrupt):
+        campaign(units, launcher, sleep=interrupt_on_third_sleep, report=lines.append)
+    assert lines == [f"failed: a@512 (exit 1); log: {units[0].out_dir / 'time.log'}"]
+
+
+def test_the_estimate_comes_with_the_first_unit_that_succeeds(tmp_path):
+    units = make_units(tmp_path, ["a", "b", "c", "d"])
+    now = [0.0]
+    lines = []
+
+    def half_an_hour(_):
+        now[0] += 1800.0
+
+    # a fails at 3600 s; c takes its lane at once and ends at 7200 s while b runs on: 3600 s wall, d and b are left
+    campaign(
+        units, FakeCampaign(polls={"a": 2, "b": 6, "c": 2}, codes={"a": 1}),
+        sleep=half_an_hour, clock=lambda: now[0], report=lines.append,
+    )  # fmt: skip
+    assert lines == [
+        f"failed: a@512 (exit 1); log: {units[0].out_dir / 'time.log'}",
+        "first unit c@512: 3600 s wall; 2 units left, about 1.0 h at this pace",
+    ]
+
+
+def test_no_estimate_is_printed_when_nothing_is_left(tmp_path):
+    lines = []
+    campaign(make_units(tmp_path, ["a"]), FakeCampaign(), report=lines.append)
+    assert lines == []
+
+
+def test_a_unit_that_exited_zero_when_the_stop_comes_is_finished_not_discarded(tmp_path):
+    units = make_units(tmp_path, ["a", "b"])
+    sleeps = []
+
+    def interrupt_on_third_sleep(_):
+        sleeps.append(1)
+        if len(sleeps) == 3:
+            raise KeyboardInterrupt
+
+    launcher = FakeCampaign(polls={"a": 3, "b": 99})  # a ends on the poll the stop makes; b is still running
+    with pytest.raises(KeyboardInterrupt):
+        campaign(units, launcher, sleep=interrupt_on_third_sleep)
+    assert [unit.finished for unit in units] == [True, False]
+    assert timing_of(units[0])["co_running"] == "b@512"
+    assert [proc.terminated for proc in launcher.procs] == [False, True]  # only the running child is stopped
+    assert not (units[0].out_dir / RAW).exists()
+
+
+def test_a_corrupt_raw_file_fails_its_unit_and_the_campaign_goes_on(tmp_path):
+    units = make_units(tmp_path, ["a", "b", "c"])
+    results = campaign(units, FakeCampaign(corrupt=["b"]))
+    assert {result.unit.label: result.returncode for result in results} == {"a@512": 0, "b@512": 1, "c@512": 0}
+    assert [unit.finished for unit in units] == [True, False, True]

@@ -536,7 +536,7 @@ def speed_frame(
 
 _SPEED_COLUMNS = (
     "RTF (mean ± std)", "Push p50 (µs)", "Push p99 (µs)", "Push max (µs)", "Peak RSS (MB)", "Weights (KiB)",
-    "Latency (ms)", "Empty-detector RTF", "Runs", "Governor, boost", "Co-running",
+    "Latency (ms)", "Empty-detector RTF", "Runs", "Governor, boost", "Co-running at start",
 )  # fmt: skip
 
 

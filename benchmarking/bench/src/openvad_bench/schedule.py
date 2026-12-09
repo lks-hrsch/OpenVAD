@@ -218,7 +218,7 @@ def spawn(command: Sequence[str], cpu: int, log: Path, env: Mapping[str, str]) -
         os.sched_setaffinity(0, old)
 
 
-def _stop_children(procs: Sequence[Proc]) -> None:
+def stop_children(procs: Sequence[Proc]) -> None:
     """SIGTERM (`uv` forwards it), one grace period for all of them, then kill each group."""
     try:
         for proc in procs:
@@ -240,7 +240,7 @@ def run_group(command: Sequence[str], env: Mapping[str, str]) -> int:
     try:
         return proc.wait()
     except BaseException:
-        _stop_children([proc])
+        stop_children([proc])
         raise
 
 
@@ -316,7 +316,7 @@ def run_jobs(
             if pending or running:
                 sleep(poll_seconds)
     except BaseException:  # Ctrl-C, a stop signal or an error
-        _stop_children([proc for _, _, proc in running])
+        stop_children([proc for _, _, proc in running])
         raise
     return results
 

@@ -574,7 +574,7 @@ def test_speed_markdown_and_files():
     lines = markdown.splitlines()
     header = (
         "| System | Chunk (ms) | RTF (mean ± std) | Push p50 (µs) | Push p99 (µs) | Push max (µs) | Peak RSS (MB) "
-        "| Weights (KiB) | Latency (ms) | Empty-detector RTF | Runs | Governor, boost | Co-running |"
+        "| Weights (KiB) | Latency (ms) | Empty-detector RTF | Runs | Governor, boost | Co-running at start |"
     )
     start = lines.index(header)
     assert lines[start + 2] == (

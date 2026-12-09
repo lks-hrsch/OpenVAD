@@ -242,6 +242,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _check_flags(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.command in ("run", "speed") and args.runs is not None and args.runs < 1:
+        parser.error("--runs must be at least 1")
     if args.command != "run":
         return
     if args.jobs is not None and args.jobs < 1:
