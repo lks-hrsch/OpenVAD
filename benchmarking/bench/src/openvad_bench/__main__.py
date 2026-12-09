@@ -13,7 +13,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from openvad_bench import prepare, schedule, score, systems, topology
+from openvad_bench import prepare, schedule, score, speed, systems, topology
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
 from openvad_bench.prepare import ACCURACY_DATASETS, DATASETS
 from openvad_bench_driver.digest import file_sha256
@@ -169,7 +169,41 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_speed(args: argparse.Namespace) -> int:
-    raise SystemExit("speed is not built yet (plan 05, task F4)")  # F4 replaces this body
+    require_linux()
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    selected = systems.select_rows(rows, args.system)
+    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    runs = speed.DEFAULT_RUNS if args.runs is None else args.runs
+    failed: list[speed.UnitResult] = []
+    with schedule.bench_lock("speed"):  # first: nothing else may run meanwhile (spec), predict jobs included
+        for row in selected:
+            if args.system and not row.causal:  # named by hand: say why nothing happens
+                print(f"skipping {row.name}: not causal, no speed figure", file=sys.stderr)
+        runnable, skipped = schedule.split_missing_weights([row for row in selected if row.causal])
+        for message in skipped:
+            print(message, file=sys.stderr)
+        if not runnable:
+            raise SystemExit("no row to time: every selected row is not causal or has no weights")
+        units = speed.plan_units(runnable, chunks)
+        pending = [unit for unit in units if not unit.finished]
+        if pending:
+            schedule.check_cache([speed.TIMING_DATASET])
+            schedule.sync_environments({unit.row.adapter_dir for unit in pending})
+            lane_cores = speed.lanes(topology.physical_cores())
+            results = speed.run_campaign(units, lane_cores, runs, launch=speed.launch_unit, sleep=time.sleep)
+            failed = [result for result in results if result.returncode != 0]
+            for result in failed:
+                log = result.unit.out_dir / "time.log"
+                print(f"failed: {result.unit.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
+        table = score.write_speed_results(
+            rows,
+            lambda row, chunk: schedule.current_run_id(row, speed.TIMING_DATASET, chunk),
+            list(schedule.CHUNK_SAMPLES.values()),
+            speed.predict_run_ids,
+            [row.name for row in rows],
+        )  # every unit on disk, not only the selection
+    print(table)
+    return 1 if failed else 0
 
 
 def build_parser() -> argparse.ArgumentParser:

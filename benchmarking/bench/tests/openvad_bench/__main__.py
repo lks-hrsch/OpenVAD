@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import json
 import os
 import signal
 import subprocess
@@ -16,10 +17,11 @@ import pytest
 import soundfile as sf
 
 from adapters_support import write_adapter, write_manifest_stub
+from campaign_support import FakeCampaign, two_ccds
 from cli_support import ADAPTERS, make_scene
 from openvad_bench import __main__ as cli
-from openvad_bench import prepare, schedule
-from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir
+from openvad_bench import prepare, schedule, speed, systems
+from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
 from openvad_train.dataset.labels import frame_count
 
@@ -319,13 +321,19 @@ child = (
     "time.sleep(120)\\n"
 )
 systems.ADAPTERS_ROOT = pathlib.Path(root)
-topology.physical_cores = lambda: [topology.Core(0, min(os.sched_getaffinity(0)), 0)]
+cpu = min(os.sched_getaffinity(0))
+# `speed` keeps the cores of a group but its first: two entries on this cpu make one lane of it
+topology.physical_cores = lambda: [topology.Core(i, cpu, 0) for i in range(2 if command == "speed" else 1)]
 schedule.sync_environments = lambda dirs: None
 schedule.missing_cache = lambda dataset: []
 schedule.read_mem_available_mb = lambda: 14_000
 schedule.driver_command = lambda row, verb, *args: [sys.executable, "-c", child]
 schedule.KILL_AFTER_SECONDS = 0.5
-argv = {"run": ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"], "verify": ["verify", "webrtc"]}
+argv = {
+    "run": ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"],
+    "verify": ["verify", "webrtc"],
+    "speed": ["speed", "--chunk-ms", "32"],
+}
 raise SystemExit(cli.main(argv[command]))
 """
 _DEAF = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"
@@ -347,7 +355,7 @@ def _wait_until(done, seconds: float = 30.0) -> bool:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
-@pytest.mark.parametrize("command", ["run", "verify"])
+@pytest.mark.parametrize("command", ["run", "verify", "speed"])
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT])
 def test_a_stopped_command_takes_its_children_with_it(tmp_path, command, signum):
     write_adapter(tmp_path / "adapters", "webrtc", needs_weights=False)
@@ -363,6 +371,9 @@ def test_a_stopped_command_takes_its_children_with_it(tmp_path, command, signum)
         assert front.wait(timeout=30) == 128 + signum
         assert _wait_until(lambda: not any(map(_alive, pids)), 10)
         assert not list(runs_dir().rglob("meta.json"))
+        assert not list(timing_dir().rglob("timing.json"))  # a half unit never counts as finished
+        with schedule.bench_lock("after"):  # the front let go of the campaign lock
+            pass
     finally:
         front.kill()
         front.wait()
@@ -445,3 +456,111 @@ def test_python_m_prepare_runs_a_spawn_pool(tmp_path):
     imports = [line for line in done.stderr.splitlines() if line.endswith(" openvad_bench.prepare")]
     assert len(imports) >= 2
     assert "openvad-medium: 4 of 4 work items done" in done.stderr
+
+
+# speed
+
+
+def speed_scene(monkeypatch, tmp_path, adapters=None, **fake):
+    scene = make_scene(monkeypatch, tmp_path, adapters=adapters)
+    campaign = FakeCampaign(**fake)
+    monkeypatch.setattr(speed, "launch_unit", campaign)
+    two_ccds(monkeypatch)
+    return scene, campaign
+
+
+def test_speed_runs_the_campaign_and_prints_the_table(monkeypatch, tmp_path, capsys):
+    scene, campaign = speed_scene(monkeypatch, tmp_path)
+    assert cli.main(["speed"]) == 0
+    # silero and the two webrtc rows at both chunk sizes; pyannote is not causal and has no unit
+    assert [start.label for start in campaign.started] == [
+        "silero@512", "silero@320", "webrtc-m0@512", "webrtc-m0@320", "webrtc-m3@512", "webrtc-m3@320",
+    ]  # fmt: skip
+    assert {tuple(start.cores) for start in campaign.started} == {(1, 2, 3, 4, 5), (7, 8, 9, 10, 11)}
+    assert all(start.runs == 10 for start in campaign.started)
+    assert scene.synced == [[scene.adapters / "silero", scene.adapters / "webrtc"]]
+    out = capsys.readouterr().out
+    assert "| System | Chunk (ms) | RTF (mean ± std) |" in out
+    assert "| silero | 32 | 0.0123 ± 0.0004 |" in out
+    assert "| webrtc-m3 | 20 | 0.0123 ± 0.0004 |" in out
+    assert "pyannote" not in out
+    assert (results_dir() / "speed.md").read_text().strip() in out
+
+
+def test_run_speed_is_the_speed_command(monkeypatch, tmp_path):
+    _, campaign = speed_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--speed", "--system", "silero", "--chunk-ms", "32", "--runs", "4"]) == 0
+    assert [(start.label, start.runs) for start in campaign.started] == [("silero@512", 4)]
+
+
+def test_a_second_speed_run_launches_nothing_and_prints_the_table(monkeypatch, tmp_path, capsys):
+    _, campaign = speed_scene(monkeypatch, tmp_path)
+    assert cli.main(["speed"]) == 0
+    capsys.readouterr()
+    assert cli.main(["speed"]) == 0
+    assert len(campaign.started) == 6
+    assert "| silero | 32 |" in capsys.readouterr().out
+
+
+def test_speed_skips_rows_without_weights_and_rows_that_are_not_causal(monkeypatch, tmp_path, capsys):
+    _, campaign = speed_scene(monkeypatch, tmp_path, adapters={**ADAPTERS, "silero": {"weights": False}})
+    assert cli.main(["speed", "--system", "silero", "--system", "pyannote", "--system", "webrtc-m0"]) == 0
+    err = capsys.readouterr().err
+    assert "skipping silero: no weights in" in err
+    assert "skipping pyannote: not causal, no speed figure" in err
+    assert {start.label for start in campaign.started} == {"webrtc-m0@512", "webrtc-m0@320"}
+
+
+@pytest.mark.parametrize(
+    ("flags", "adapters"),
+    [
+        (["--system", "pyannote"], None),  # named by hand, but needs the whole file
+        (["--system", "silero"], {**ADAPTERS, "silero": {"weights": False}}),  # nothing fetched
+        ([], {"pyannote": {"causal": False}}),  # no causal row at all
+    ],
+)
+def test_speed_with_no_row_to_time_is_an_error_not_an_empty_table(monkeypatch, tmp_path, capsys, flags, adapters):
+    _, campaign = speed_scene(monkeypatch, tmp_path, adapters=adapters)
+    with pytest.raises(SystemExit, match="no row to time"):
+        cli.main(["speed", *flags])
+    assert campaign.started == []
+    assert not (results_dir() / "speed.md").exists()
+
+
+def test_speed_refuses_without_the_audio_cache(monkeypatch, tmp_path):
+    scene, campaign = speed_scene(monkeypatch, tmp_path)
+    scene.missing = ["a.wav"]
+    with pytest.raises(SystemExit, match="just bench-prepare librivad-small"):
+        cli.main(["speed"])
+    assert campaign.started == []
+    assert scene.synced == []
+
+
+def test_speed_exits_1_after_a_failed_unit_and_still_prints_the_table(monkeypatch, tmp_path, capsys):
+    speed_scene(monkeypatch, tmp_path, codes={"silero": 1})
+    assert cli.main(["speed", "--chunk-ms", "32"]) == 1
+    captured = capsys.readouterr()
+    assert "failed: silero@512 (exit 1)" in captured.err
+    assert "| webrtc-m0 | 32 |" in captured.out
+    assert "| silero | 32 |" not in captured.out
+
+
+def test_speed_never_runs_next_to_prediction_jobs(monkeypatch, tmp_path):
+    scene, campaign = speed_scene(monkeypatch, tmp_path)
+    checked: list[str] = []
+    monkeypatch.setattr(schedule, "missing_cache", lambda dataset: checked.append(dataset) or [])
+    with schedule.bench_lock("run"), pytest.raises(SystemExit, match=r"run \(pid \d+\) is running"):
+        cli.main(["speed"])
+    assert (campaign.started, scene.synced, checked) == ([], [], [])  # the lock comes before any other work
+
+
+def test_the_speed_table_counts_only_the_current_prediction_runs_for_peak_memory(monkeypatch, tmp_path, capsys):
+    speed_scene(monkeypatch, tmp_path)
+    row = next(row for row in systems.load_rows(systems.ADAPTERS_ROOT) if row.name == "silero")
+    current = schedule.current_run_id(row, "librivad-medium", 512)
+    for run, peak in ((current, 410), ("stale-run-of-an-older-driver", 9999)):
+        (runs_dir() / "silero" / run).mkdir(parents=True)
+        (runs_dir() / "silero" / run / "meta.json").write_text(json.dumps({"chunk_samples": 512, "peak_rss_mb": peak}))
+    assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
+    assert line.split(" | ")[6] == "410"

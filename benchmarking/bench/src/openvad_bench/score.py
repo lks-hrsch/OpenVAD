@@ -489,13 +489,18 @@ def render_markdown(
 # speed table
 
 
-def _peak_rss_mb(system: str, chunk: int) -> float | None:
-    """The largest peak of the finished prediction runs of `system` at `chunk`."""
-    metas = (json.loads(path.read_text()) for path in (runs_dir() / system).glob("*/meta.json"))
-    return max((float(m["peak_rss_mb"]) for m in metas if m["chunk_samples"] == chunk), default=None)
+def _peak_rss_mb(system: str, run_ids: Iterable[str]) -> float | None:
+    """The largest peak of the finished prediction runs `run_ids` of `system`; runs of any other id are old."""
+    metas = (runs_dir() / system / run / "meta.json" for run in run_ids)
+    return max((float(json.loads(path.read_text())["peak_rss_mb"]) for path in metas if path.is_file()), default=None)
 
 
-def speed_frame(rows: list[Row], run_id_for: Callable[[Row, int], str], chunks: Sequence[int]) -> pl.DataFrame:
+def speed_frame(
+    rows: list[Row],
+    run_id_for: Callable[[Row, int], str],
+    chunks: Sequence[int],
+    predict_run_ids: Callable[[Row, int], Iterable[str]],
+) -> pl.DataFrame:
     out = []
     for row in rows:
         if not row.causal:
@@ -515,7 +520,7 @@ def speed_frame(rows: list[Row], run_id_for: Callable[[Row, int], str], chunks: 
                     "rtf_mean": timing["rtf_mean"],
                     "rtf_std": timing["rtf_std"],
                     **{f"push_{q}_us": timing[f"push_ns_{q}"] / 1000 for q in ("p50", "p99", "max")},
-                    "peak_rss_mb": _peak_rss_mb(row.name, chunk),
+                    "peak_rss_mb": _peak_rss_mb(row.name, predict_run_ids(row, chunk)),
                     "weights_bytes": timing["weights_bytes"],
                     "algorithmic_latency_ms": timing["algorithmic_latency_ms"],
                     "empty_detector_rtf_mean": timing["empty_detector_rtf_mean"],
@@ -562,7 +567,11 @@ def render_speed_markdown(frame: pl.DataFrame, order: Sequence[str] = ()) -> str
 
 
 def write_speed_results(
-    rows: list[Row], run_id_for: Callable[[Row, int], str], chunks: Sequence[int], order: Sequence[str] = ()
+    rows: list[Row],
+    run_id_for: Callable[[Row, int], str],
+    chunks: Sequence[int],
+    predict_run_ids: Callable[[Row, int], Iterable[str]],
+    order: Sequence[str] = (),
 ) -> str:
-    frame = speed_frame(rows, run_id_for, chunks)
+    frame = speed_frame(rows, run_id_for, chunks, predict_run_ids)
     return _write_table("speed", frame, render_speed_markdown(frame, order))

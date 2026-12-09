@@ -543,14 +543,20 @@ def run_id_for(row, chunk):
     return f"{row.name}-{chunk}"
 
 
+def predict_run_ids(row, chunk):
+    """The current prediction runs: one per accuracy dataset."""
+    return [f"{row.name}-{chunk}-a", f"{row.name}-{chunk}-b"]
+
+
 def test_speed_frame_reads_timing_and_meta():
     rows = [make_row("silero"), make_row("pyannote", causal=False)]
     write_timing("silero", 512, "silero-512")
     write_timing("pyannote", 512, "pyannote-512")  # a non-causal row gets no speed figure whatever is on disk
-    write_meta("silero", "r1", 512, 410)
-    write_meta("silero", "r2", 512, 455.25)
-    write_meta("silero", "r3", 320, 999)
-    frame = speed_frame(rows, run_id_for, [512, 320])  # silero at 320 has no timing yet
+    write_meta("silero", "silero-512-a", 512, 410)
+    write_meta("silero", "silero-512-b", 512, 455.25)
+    write_meta("silero", "stale", 512, 9999)  # a run of an older adapter, driver or manifest
+    write_meta("silero", "silero-320-a", 320, 999)  # the other chunk size
+    frame = speed_frame(rows, run_id_for, [512, 320], predict_run_ids)  # silero at 320 has no timing yet
     assert frame.height == 1
     row = frame.row(0, named=True)
     assert (row["system"], row["chunk_samples"], row["run_id"], row["n_runs"]) == ("silero", 512, "silero-512", 10)
@@ -564,7 +570,7 @@ def test_speed_markdown_and_files():
     rows = [make_row("silero")]
     write_timing("silero", 512, "silero-512")
     write_timing("silero", 320, "silero-320", runs=5, co_running=None)
-    markdown = write_speed_results(rows, run_id_for, [512, 320], order=["silero"])
+    markdown = write_speed_results(rows, run_id_for, [512, 320], predict_run_ids, order=["silero"])
     lines = markdown.splitlines()
     header = (
         "| System | Chunk (ms) | RTF (mean ± std) | Push p50 (µs) | Push p99 (µs) | Push max (µs) | Peak RSS (MB) "
