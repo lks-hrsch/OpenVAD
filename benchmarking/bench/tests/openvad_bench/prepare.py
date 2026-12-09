@@ -230,6 +230,18 @@ def test_two_segments_in_one_frame_add_up():
     assert true_frames(competing_frames(segs((0, 40), (60, 100)), 2)) == []
 
 
+def test_a_codec_delay_moves_the_mask_with_the_audio():
+    # 9 ms = 144 samples: 1600 to 5600 becomes 1744 to 5744, so frame 10 keeps 16 samples (out) and frame 35 gains 144
+    assert true_frames(competing_frames(segs((1600, 5600)), 50, delay_ms=9)) == list(range(11, 36))
+    assert true_frames(competing_frames(segs((1600, 5600)), 50, delay_ms=0)) == list(range(10, 35))
+
+
+def test_a_segment_shifted_past_the_end_of_the_file_is_clipped():
+    # 10100 to 10200 is frame 63 of 64 (10240 samples); 9 ms later it starts after the last sample
+    assert true_frames(competing_frames(segs((10100, 10200)), 64)) == [63]
+    assert true_frames(competing_frames(segs((10100, 10200)), 64, delay_ms=9)) == []
+
+
 def test_segments_may_come_unsorted():
     assert true_frames(competing_frames(segs((1600, 1760), (0, 160)), 12)) == [0, 10]
 
@@ -346,6 +358,7 @@ SCHEMA = {
     "byte_length": pl.Int64,
     "labels": pl.List(pl.UInt8),
     "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
+    "codec_delay_ms": pl.Int64,
 }
 OGG_2020 = "datasets/raw/voxpopuli/raw_audios/original/2020/20200115-0900-PLENARY_original.ogg"
 OGG_2016 = "datasets/raw/voxpopuli/raw_audios/original/2016/20160915-0900-PLENARY-3_original.ogg"
@@ -383,6 +396,7 @@ def published_row(file_id, source, *, duration=0.64, in_medium=True, **fields):
         "byte_length": None,
         "labels": [0] * 10 + [1] * (n_frames - 12) + [2] * 2,
         "segments": [],
+        "codec_delay_ms": None,
     }
     return row | fields
 
@@ -787,6 +801,29 @@ def test_sources_may_differ_in_other_columns_and_segment_fields(published, decod
     assert labels.filter(pl.col("file_id") == file_id)["competing"].arg_true().to_list() == list(range(10, 20))
 
 
+def test_the_competing_mask_is_shifted_by_the_codec_delay_of_its_row(published, decoded):
+    def competing(file_id, **fields):
+        return published_row(file_id, "swc", speaker="viscountsj", condition="competing", **fields)
+
+    rows = [
+        competing("swc/german/a@0", segments=segs((1600, 5600)), codec_delay_ms=9),
+        competing("swc/german/b@0", segments=segs((1600, 5600)), codec_delay_ms=None),
+        competing("swc/german/c@0", segments=segs((10100, 10200)), codec_delay_ms=9),
+        competing("swc/german/d@0", segments=segs((10100, 10200)), codec_delay_ms=0),
+    ]
+    write_published(published, "swc", rows)
+    prepare("openvad-medium", 1)
+    labels = pl.read_parquet(prepared_dir("openvad-medium") / "labels.parquet")
+
+    def mask(file_id):
+        return labels.filter(pl.col("file_id") == file_id)["competing"].arg_true().to_list()
+
+    assert mask("swc/german/a@0") == list(range(11, 36))
+    assert mask("swc/german/b@0") == list(range(10, 35))
+    assert mask("swc/german/c@0") == []
+    assert mask("swc/german/d@0") == [63]
+
+
 def test_duplicate_file_ids_are_refused(share, decoded):
     write_published(share, "librivad", [published_row(LV_PLAIN, "librivad"), published_row(LV_PLAIN, "librivad")])
     with pytest.raises(ValueError, match="duplicate file_id"):
@@ -948,10 +985,10 @@ def test_published_competing_frames(real_share):
     assert rows.height == 2360
     frames = Counter()
     for row in rows.iter_rows(named=True):
-        competing = prep.competing_frames(row["segments"], len(row["labels"]))
+        competing = prep.competing_frames(row["segments"], len(row["labels"]), row["codec_delay_ms"] or 0)
         frames.update(np.asarray(row["labels"])[competing].tolist())
-    assert dict(frames) == {0: 481868, 1: 321185, 2: 1167}
-    assert sum(frames.values()) == 804220
+    assert dict(frames) == {0: 481909, 1: 321178, 2: 1167}
+    assert sum(frames.values()) == 804254
 
 
 @needs_share
