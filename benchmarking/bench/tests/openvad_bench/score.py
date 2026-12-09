@@ -590,6 +590,14 @@ def test_speed_frame_reads_timing_and_meta():
     assert (row["governor"], row["boost"], row["co_running"], row["lane"]) == ("performance", "on", "firered@512", 0)
 
 
+def test_a_row_without_weights_shows_n_a_not_zero_kib():
+    write_timing("silero", 512, "silero-512", weights_bytes=None)
+    markdown = write_speed_results([make_row("silero")], run_id_for, [512], predict_run_ids, order=["silero"])
+    row = next(line for line in markdown.splitlines() if line.startswith("| silero | 32 |")).split(" | ")
+    assert row[7] == "n/a"
+    assert pl.read_parquet(results_dir() / "speed.parquet")["weights_bytes"].to_list() == [None]
+
+
 def test_speed_markdown_and_files():
     rows = [make_row("silero")]
     write_timing("silero", 512, "silero-512")

@@ -570,7 +570,7 @@ def render_speed_markdown(frame: pl.DataFrame, order: Sequence[str] = ()) -> str
                 f"{r['rtf_mean']:.4f} ± {r['rtf_std']:.4f}",
                 *(_cell(r[f"push_{q}_us"], ".1f") for q in ("p50", "p99", "max")),
                 _cell(r["peak_rss_mb"], ".0f"),
-                _cell(r["weights_bytes"] / 1024, ".0f"),
+                _cell(None if r["weights_bytes"] is None else r["weights_bytes"] / 1024, ".0f"),
                 _cell(r["algorithmic_latency_ms"], ".1f"),
                 _cell(r["empty_detector_rtf_mean"], ".4f"),
                 _cell(r["n_runs"]),
