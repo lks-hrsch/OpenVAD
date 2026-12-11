@@ -94,7 +94,7 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
 
 def complete_runs(jobs: Sequence[Job], ran: set[Path]) -> None:
     """add_static_fields for every job whose out_dir is in `ran` (the runs this command produced), with the manifest
-    the run id covers. Nothing is caught: a lock that does not parse means the run itself could not have synced."""
+    the run id covers. Nothing is caught: any failure means the run is not what its id says."""
     for job in jobs:
         if job.out_dir in ran:
             add_static_fields(job.out_dir, job.row, job.manifest)
