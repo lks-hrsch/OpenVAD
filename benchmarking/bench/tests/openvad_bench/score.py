@@ -869,6 +869,16 @@ def test_results_scored_against_other_labels_are_dropped_with_their_strata():
     assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 0
 
 
+def test_a_run_scored_at_two_thresholds_is_dropped_as_one_run():
+    stale = [
+        rich_row("silero", 512, labels_sha256="old"),
+        rich_row("silero", 512, threshold=0.3, threshold_source="dev", labels_sha256="old"),  # its own threshold
+        rich_row("pyannote", None, causal=False, labels_sha256="old"),
+    ]
+    write_results("librivad-medium", [results_frame(stale)], order=["pyannote", "silero"])
+    assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 2
+
+
 def test_dropping_stale_results_without_a_results_file_does_nothing():
     assert drop_stale_results("librivad-medium", "new", ()) == 0
     assert not results_dir().exists()

@@ -485,11 +485,14 @@ def drop_stale_results(
     if not path.exists():
         return 0
     old = pl.read_parquet(path)
-    runs = old.filter(pl.col("stratum_kind") == "all").height
     kept = old.filter(pl.col("labels_sha256") == labels_sha256) if _is_current(old) else results_frame([])
     if kept.height != old.height:
         _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
-    return runs - kept.filter(pl.col("stratum_kind") == "all").height
+
+    def runs(frame: pl.DataFrame) -> int:  # a run scored at two thresholds has two `all` rows
+        return frame.filter(pl.col("stratum_kind") == "all").select("system", "chunk_samples").unique().height
+
+    return runs(old) - runs(kept)
 
 
 def drop_run_results(
