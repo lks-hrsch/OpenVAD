@@ -698,6 +698,7 @@ source = { editable = "benchmarking/bench" }
 dependencies = [
     { name = "numpy", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "openvad-bench-driver", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
+    { name = "openvad-rs", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "openvad-train", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "polars", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
     { name = "soundfile", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
@@ -707,6 +708,7 @@ dependencies = [
 requires-dist = [
     { name = "numpy" },
     { name = "openvad-bench-driver", editable = "benchmarking/driver" },
+    { name = "openvad-rs", editable = "inferencing/openvad-rs" },
     { name = "openvad-train", editable = "training" },
     { name = "polars" },
     { name = "soundfile" },
