@@ -32,9 +32,12 @@ module = "openvad_adapter_{name}"
 """
 
 
-def write_adapter(root: Path, name: str, rows: list[tuple[str, str]] | None = None, **fields: Any) -> Path:
+def write_adapter(
+    root: Path, name: str, rows: list[tuple[str, str] | tuple[str, str, bool]] | None = None, **fields: Any
+) -> Path:
     """`root/<name>` with `system.toml`, `uv.lock` ("lock of <name>") and one source file. `rows` are (row name,
-    inline variant table) pairs, default one row called like the adapter with an empty variant."""
+    inline variant table) or (row name, inline variant table, default) tuples, default one row called like the
+    adapter with an empty variant; a third element is written as the row's `default` key."""
     values: dict[str, Any] = {
         "version": "1.0",
         "weights_sha256": "ab" * 32,
@@ -47,8 +50,10 @@ def write_adapter(root: Path, name: str, rows: list[tuple[str, str]] | None = No
     } | fields
     shown = {key: str(value).lower() if isinstance(value, bool) else value for key, value in values.items()}
     text = _SYSTEM_TOML.format(name=name, **shown)
-    for row_name, variant in rows or [(name, "{}")]:
+    for row_name, variant, *default in rows or [(name, "{}")]:
         text += f'\n[[row]]\nname = "{row_name}"\nvariant = {variant}\n'
+        if default:
+            text += f"default = {str(default[0]).lower()}\n"
     directory = root / name
     source = directory / "src" / f"openvad_adapter_{name}"
     source.mkdir(parents=True)
@@ -73,6 +78,8 @@ def make_row(name: str = "silero", **changes: Any) -> Row:
         peak_rss_mb=400,
         version="1.0",
         weights_sha256="ab" * 32,
+        upstream=f"https://example.invalid/{name}",
+        pin="1.0",
     )
     return replace(row, **changes)
 

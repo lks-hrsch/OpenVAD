@@ -42,6 +42,8 @@ _FIELDS = {
     "default_threshold": (lambda value: _within(value, 1.0), "a number in [0, 1]"),
     "peak_rss_mb": (lambda value: type(value) is int and value > 0, "an integer > 0"),
     "module": (_text, "a non-empty string"),
+    "upstream": (_text, "a non-empty string"),
+    "pin": (_text, "a non-empty string"),
 }
 
 
@@ -59,6 +61,9 @@ class Row:
     peak_rss_mb: int
     version: str
     weights_sha256: str
+    upstream: str
+    pin: str
+    default: bool = True  # false: selected only by --system
 
 
 def load_rows(adapters_root: Path) -> list[Row]:
@@ -81,11 +86,14 @@ def load_rows(adapters_root: Path) -> list[Row]:
             if not _text(name):
                 raise ValueError(f"{where}: a [[row]] table needs a non-empty string 'name', got {name!r}")
             for key in table:
-                if key not in ("name", "variant"):
+                if key not in ("name", "variant", "default"):
                     raise ValueError(f"{where}: row '{name}' may not set '{key}'")
             variant = table.get("variant", {})
             if not isinstance(variant, dict):
                 raise ValueError(f"{where}: row '{name}': variant must be a table, got {variant!r}")
+            default = table.get("default", True)
+            if not _flag(default):
+                raise ValueError(f"{where}: row '{name}': default must be true or false, got {default!r}")
             for key, (valid, wanted) in _FIELDS.items():
                 if key not in system:
                     raise ValueError(f"{where}: missing key '{key}' (row '{name}')")
@@ -109,6 +117,9 @@ def load_rows(adapters_root: Path) -> list[Row]:
                 peak_rss_mb=system["peak_rss_mb"],
                 version=system["version"],
                 weights_sha256=system["weights_sha256"],
+                upstream=system["upstream"],
+                pin=system["pin"],
+                default=default,
             )
     if not rows:
         raise SystemExit(f"no rows: no */system.toml under {adapters_root}")
@@ -124,7 +135,7 @@ def find_row(rows: list[Row], name: str) -> Row:
 
 def select_rows(rows: list[Row], names: list[str] | None) -> list[Row]:
     if not names:
-        return rows
+        return [row for row in rows if row.default]
     wanted = {find_row(rows, name).name for name in names}
     return [row for row in rows if row.name in wanted]
 
