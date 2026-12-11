@@ -145,9 +145,20 @@ def wiring_only(monkeypatch):
 def test_system_name_follows_the_whole_variant(wiring_only, tmp_path):
     assert list(adapter.SYSTEMS) == ["librivad-vit", "librivad-vit-concat", "librivad-vit-logit"]
     for name, variant in adapter.SYSTEMS.items():
-        assert adapter.make_detector(tmp_path, **variant).meta()["system"] == name
+        detector = adapter.make_detector(tmp_path, **variant)
+        assert detector.meta()["system"] == name
+        # the row's score reaches the detector, so a dropped argument cannot turn the logit row into softmax
+        assert detector._score is score_function(variant.get("score", "softmax")), name
     # the score defaults to softmax: a variant without one is the NonConcat softmax row, not the logit row
     assert adapter.make_detector(tmp_path, checkpoint="medium-LibriSpeech").meta()["system"] == "librivad-vit"
+
+
+@pytest.mark.parametrize(
+    "variant", [{"checkpoint": CONCAT, "score": "logit"}, {"checkpoint": "medium-LibriSpeech", "score": "sigmoid"}]
+)
+def test_a_variant_without_a_row_is_refused_by_name(tmp_path, variant):
+    with pytest.raises(ValueError, match=f"{variant['checkpoint']}.*{variant['score']}"):
+        adapter.make_detector(tmp_path, **variant)
 
 
 def test_fetch_downloads_each_checkpoint_once(monkeypatch, tmp_path):
@@ -215,6 +226,7 @@ def test_real_logits_stay_below_the_saturation_range():
             pytest.fail(message)
         pytest.skip(message)
     detector = adapter.make_detector(weights, **variant)
-    logits = detector._class_logits(synthetic_audio())
-    assert logits.shape[1] == 2
-    assert logits.abs().max() < 100, "the logit row's sigmoid(l1 / 8) loses its ranking near 100 (see _score.py)"
+    got = detector._class_logits(synthetic_audio())
+    assert got.shape[1] == 2
+    # A synthetic burst, not speech: the real evidence is the one-off range check on real speech in Task 8.5.
+    assert got[:, 1].abs().max() < 100, "the logit row's sigmoid(l1 / 8) loses its ranking near 100 (see _score.py)"

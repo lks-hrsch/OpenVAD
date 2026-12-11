@@ -113,7 +113,9 @@ class ViTDetector:
 def make_detector(weights_dir: Path, *, checkpoint: str, score: str = "softmax") -> ViTDetector:
     sha256 = CHECKPOINTS[checkpoint][1]
     wanted = {"checkpoint": checkpoint, "score": score}
-    system = next(name for name, variant in SYSTEMS.items() if {"score": "softmax", **variant} == wanted)
+    system = next((name for name, variant in SYSTEMS.items() if {"score": "softmax", **variant} == wanted), None)
+    if system is None:
+        raise ValueError(f"no row runs checkpoint {checkpoint!r} with score {score!r}; the rows are {list(SYSTEMS)}")
     path = weights_dir / local_name(checkpoint)
     require_file(path, sha256, system)
     one_thread()
