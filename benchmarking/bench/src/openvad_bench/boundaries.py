@@ -42,6 +42,9 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
     starting before e ends; without one the offset is missed. The offset is premature instead when the last drop
     starting earlier (after the detection) is not followed by a detection that starts before e. A boundary is scored
     only when the frame outside the segment is label 0 and at least SUSTAIN_FRAMES frames remain after it.
+    A false speech-off is a drop inside a detected segment that a detection starting before e recovers; only a drop
+    starting at or after the end of the detection that settled the onset counts. `detected_speech_s` is the seconds of
+    the detected (found or merged) segments, the denominator of the rate.
     """
     _scored(scores, labels)  # checks only: the runs below need every frame, masked ones included
     n = labels.size
@@ -65,6 +68,8 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
         "segments": int(ref_start.size),
         "onsets_scored": 0,
         "offsets_scored": 0,
+        "false_speech_offs": 0,
+        "detected_speech_s": 0.0,
     }
     for i in range(ref_start.size):
         s, e = int(ref_start[i]), int(ref_end[i])
@@ -76,6 +81,12 @@ def boundary_delays(scores: np.ndarray, labels: np.ndarray, threshold: float) ->
             outcome = "merged" if detection_start < window_start else "found"
         else:
             detection_start, detection_end, outcome = -1, -1, "missed"
+        if outcome != "missed":
+            out["detected_speech_s"] += (e - s) * FRAME_MS / 1000
+            for d in down_start[(down_start >= detection_end) & (down_start < e)]:
+                k = np.searchsorted(up_start, d, side="right")  # the first detection that starts after the drop
+                if k < up_start.size and up_start[k] < e:  # and starts before the reference offset
+                    out["false_speech_offs"] += 1
         if s > 0 and labels[s - 1] == 0 and n - s >= SUSTAIN_FRAMES:
             out["onsets_scored"] += 1
             if outcome == "found":
@@ -105,13 +116,15 @@ _COUNTS = (
     "segments",
     "onsets_scored",
     "offsets_scored",
+    "false_speech_offs",
 )
 
 
 def summarise_boundaries(results: list[dict]) -> dict:
-    """Pool the `boundary_delays` of many files: median and p90 of the delays, summed counts and missed shares.
+    """Pool the `boundary_delays` of many files: median and p90 of the delays, summed counts and missed shares, and the
+    false speech-offs per second of detected speech.
 
-    A percentile of no delays and a share of no scored boundaries are NaN.
+    A percentile of no delays, a share of no scored boundaries and a rate over no detected speech are NaN.
     """
     out: dict = {}
     for edge in ("onset", "offset"):
@@ -120,6 +133,8 @@ def summarise_boundaries(results: list[dict]) -> dict:
             out[f"{edge}_{name}_ms"] = float(np.percentile(delays, q)) if delays else float("nan")
     for key in _COUNTS:
         out[key] = sum(r[key] for r in results)
+    seconds = out["detected_speech_s"] = float(sum(r["detected_speech_s"] for r in results))
+    out["false_off_rate"] = out["false_speech_offs"] / seconds if seconds else float("nan")
     for edge in ("onset", "offset"):
         scored = out[f"{edge}s_scored"]
         out[f"missed_{edge}_share"] = out[f"missed_{edge}s"] / scored if scored else float("nan")

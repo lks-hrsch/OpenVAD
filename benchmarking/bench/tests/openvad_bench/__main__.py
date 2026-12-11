@@ -25,7 +25,7 @@ from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, 
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
 from openvad_train.dataset.labels import frame_count
-from prepared_support import librivad_files
+from prepared_support import librivad_files, write_g0_labels
 
 
 # run
@@ -42,7 +42,7 @@ def test_run_scores_every_runnable_row_and_writes_the_results(monkeypatch, tmp_p
     expected = {("pyannote", None), ("silero", 512), ("webrtc-m0", 512), ("webrtc-m3", 512)}
     assert set(librivad.select("system", "chunk_samples").rows()) == expected
     openvad = pl.read_parquet(results_dir() / "openvad-medium.parquet")
-    assert set(openvad["stratum_kind"]) == {"all", "competing"}
+    assert set(openvad["stratum_kind"]) == {"all", "competing", "style"}
     lines = (results_dir() / "librivad-medium.md").read_text().splitlines()
     first_cells = [line.split(" | ")[0].removeprefix("| ") for line in lines if line.startswith("| ")]
     systems_in_order = [
@@ -155,6 +155,18 @@ def test_selection_flags_narrow_the_jobs(monkeypatch, tmp_path):
     ]
 
 
+def test_default_chunks_exclude_ten_ms(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero"]) == 0
+    assert {job.chunk_samples for job, _ in scene.launched} == {512, 320}
+
+
+def test_chunk_ms_10_is_accepted_and_runs_160_samples(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero", "--chunk-ms", "10", "--dataset", "librivad-medium"]) == 0
+    assert {job.chunk_samples for job, _ in scene.launched} == {160}
+
+
 def test_an_unknown_system_lists_the_known_ones(monkeypatch, tmp_path):
     make_scene(monkeypatch, tmp_path)
     with pytest.raises(SystemExit, match="unknown system 'nope'; known: pyannote, silero, webrtc-m0, webrtc-m3"):
@@ -200,6 +212,14 @@ def test_run_speed_never_runs_with_other_flags(monkeypatch, capsys, flags, named
         cli.main(["run", "--speed", *flags])
     assert refused.value.code == 2
     assert f"--speed never runs together with {named}" in capsys.readouterr().err
+
+
+def test_speed_never_runs_with_thresholds(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "cmd_speed", lambda args: pytest.fail("speed must not start"))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["run", "--speed", "--thresholds", "thresholds.toml"])
+    assert refused.value.code == 2
+    assert "--speed never runs together with --thresholds" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", [["speed"], ["run", "--speed"]])
@@ -345,6 +365,227 @@ def test_changed_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path):
     assert (len(scene.launched), len(scene.scored)) == (1, 2)
     assert cli.main(args) == 0
     assert len(scene.scored) == 2
+
+
+G0_ARGS = ["run", "--system", "silero", "--dataset", "openvad-medium", "--chunk-ms", "32"]
+
+
+def test_adding_g0_labels_rescores_without_a_new_run(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(G0_ARGS) == 0
+    path = results_dir() / "openvad-medium.parquet"
+    before = pl.read_parquet(path)
+    assert set(before["reference"]) == {"g200"}
+    assert "Secondary reference" not in path.with_suffix(".md").read_text()
+    g0 = write_g0_labels("openvad-medium")
+    assert cli.main(G0_ARGS) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)  # the run is the same; the G = 200 rows are redone too
+    after = pl.read_parquet(path)
+    assert after.filter(pl.col("reference") == "g200").equals(before)
+    second = after.filter(pl.col("reference") == "g0")
+    assert second.select("stratum_kind", "threshold", "threshold_source").rows() == [("all", 0.5, "default")]
+    assert second["labels_sha256"].to_list() == [file_sha256(g0)]
+    assert second["p_fa"].item() > 0  # the perfect predictions of the G = 200 labels call the G = 0 pauses speech
+    assert "## Secondary reference: G = 0 (the word union)" in path.with_suffix(".md").read_text()
+    assert cli.main(G0_ARGS) == 0  # nothing differs now
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)
+
+
+def test_g0_is_scored_at_the_primary_threshold_and_the_all_stratum_only(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    write_g0_labels("openvad-medium")
+    file = write_thresholds(tmp_path, (0.42, None), (0.35, "openvad-medium"))
+    assert cli.main([*G0_ARGS, "--thresholds", str(file)]) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)  # two settings at G = 200, the first one at G = 0
+    frame = pl.read_parquet(results_dir() / "openvad-medium.parquet")
+    g0 = frame.filter(pl.col("reference") == "g0")
+    assert g0.select("stratum_kind", "threshold", "threshold_source").rows() == [("all", 0.42, "dev")]
+    assert sorted(frame.filter((pl.col("reference") == "g200") & (pl.col("stratum_kind") == "all"))["threshold"]) == [
+        0.35, 0.42
+    ]  # fmt: skip
+    assert cli.main([*G0_ARGS, "--thresholds", str(file)]) == 0
+    assert len(scene.scored) == 3
+
+
+def test_removing_the_g0_file_drops_the_g0_rows_and_rescores(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    path = results_dir() / "openvad-medium.parquet"
+    assert cli.main(G0_ARGS) == 0
+    only_g200 = pl.read_parquet(path)
+    g0 = write_g0_labels("openvad-medium")
+    assert cli.main(G0_ARGS) == 0
+    assert set(pl.read_parquet(path)["reference"]) == {"g200", "g0"}
+    g0.unlink()
+    capsys.readouterr()
+    assert cli.main(G0_ARGS) == 0
+    assert (
+        "openvad-medium: dropped 1 runs scored against other labels or under an older results schema"
+        in capsys.readouterr().err
+    )
+    assert pl.read_parquet(path).equals(only_g200)  # the G = 200 rows stand: nothing to score
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)
+    assert "Secondary reference" not in path.with_suffix(".md").read_text()
+    write_g0_labels("openvad-medium", range(20, 24))  # a file again: its rows come back by scoring alone
+    assert cli.main(G0_ARGS) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 5)
+    assert set(pl.read_parquet(path)["reference"]) == {"g200", "g0"}
+
+
+def test_changed_g0_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    write_g0_labels("openvad-medium")
+    assert cli.main(G0_ARGS) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    path = results_dir() / "openvad-medium.parquet"
+    first = pl.read_parquet(path)
+    g0 = write_g0_labels("openvad-medium", range(20, 24))
+    capsys.readouterr()
+    assert cli.main(G0_ARGS) == 0
+    assert "openvad-medium: dropped 1 runs" in capsys.readouterr().err
+    assert (len(scene.launched), len(scene.scored)) == (1, 4)
+    second = pl.read_parquet(path)
+    assert second.filter(pl.col("reference") == "g200").equals(first.filter(pl.col("reference") == "g200"))
+    assert second.filter(pl.col("reference") == "g0")["labels_sha256"].to_list() == [file_sha256(g0)]
+
+
+def write_thresholds(tmp_path, *entries: tuple[float, str | None]) -> Path:
+    """A thresholds file with one silero entry per (value, dataset); None is an entry for every dataset."""
+    blocks = []
+    for value, dataset in entries:
+        lines = ["[[threshold]]", 'system = "silero"', 'version = "1.0"', f"value = {value}"]
+        blocks.append("\n".join(lines if dataset is None else [*lines, f'dataset = "{dataset}"']))
+    path = tmp_path / "thresholds.toml"
+    path.write_text("\n\n".join(blocks) + "\n")
+    return path
+
+
+def silero_all_rows(dataset: str) -> pl.DataFrame:
+    frame = pl.read_parquet(results_dir() / f"{dataset}.parquet")
+    return frame.filter((pl.col("system") == "silero") & (pl.col("stratum_kind") == "all"))
+
+
+def test_new_thresholds_rescore_without_a_new_run(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+    with_file = [*args, "--thresholds", str(write_thresholds(tmp_path, (0.3, None)))]
+    assert cli.main(with_file) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)  # the same run id: only the threshold differs
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame["threshold"].unique().to_list() == [0.3]
+    assert frame["threshold_source"].unique().to_list() == ["dev"]
+    assert cli.main(with_file) == 0  # nothing differs now
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    changed = [*args, "--thresholds", str(write_thresholds(tmp_path, (0.31, None)))]
+    assert cli.main(changed) == 0  # only the threshold differs again
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)
+    assert silero_all_rows("librivad-medium")["threshold"].to_list() == [0.31]
+
+
+def test_a_run_without_the_thresholds_file_goes_back_to_the_default_threshold(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main([*args, "--thresholds", str(write_thresholds(tmp_path, (0.3, None)))]) == 0
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+
+
+def test_a_second_threshold_for_a_dataset_adds_an_all_row_only(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = write_thresholds(tmp_path, (0.42, None), (0.35, "librivad-medium"))
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds", str(file)]
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)  # two scorings of the one run
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert sorted(silero_all_rows("librivad-medium")["threshold"]) == [0.35, 0.42]
+    strata = frame.filter(pl.col("stratum_kind") != "all")
+    assert strata.height > 0
+    assert strata["threshold"].unique().to_list() == [0.42]
+    assert cli.main(args) == 0  # both thresholds are there: nothing to do
+    assert len(scene.scored) == 2
+
+
+def test_swapping_the_transferred_and_own_values_rescores_the_strata(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    base = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds"]
+    first = write_thresholds(tmp_path, (0.42, None), (0.35, "librivad-medium"))
+    assert cli.main([*base, str(first)]) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    swapped = tmp_path / "swapped.toml"
+    swapped.write_text(write_thresholds(tmp_path, (0.35, None), (0.42, "librivad-medium")).read_text())
+    assert cli.main([*base, str(swapped)]) == 0  # the `all` rows hold the same two thresholds, the strata do not
+    assert (len(scene.launched), len(scene.scored)) == (1, 4)
+    assert sorted(silero_all_rows("librivad-medium")["threshold"]) == [0.35, 0.42]
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    strata = frame.filter(pl.col("stratum_kind") != "all")
+    assert strata.height > 0
+    assert strata["threshold"].unique().to_list() == [0.35]
+    assert cli.main([*base, str(swapped)]) == 0
+    assert len(scene.scored) == 4
+
+
+def test_an_own_threshold_alone_is_scored_once(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = write_thresholds(tmp_path, (0.35, "librivad-medium"))
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds", str(file)]
+    assert cli.main(args) == 0
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 1)
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame["threshold"].unique().to_list() == [0.35]  # every stratum, the `all` one too
+    assert frame["threshold_source"].unique().to_list() == ["dev"]
+
+
+def test_a_threshold_equal_to_the_default_is_rescored_once_as_a_dev_threshold(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+    with_file = [*args, "--thresholds", str(write_thresholds(tmp_path, (0.5, None)))]
+    assert cli.main(with_file) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "dev")]
+    assert cli.main(with_file) == 0
+    assert len(scene.scored) == 2
+
+
+def test_an_entry_for_a_row_that_is_not_selected_is_checked_and_not_applied(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = tmp_path / "thresholds.toml"
+    file.write_text('[[threshold]]\nsystem = "pyannote"\nversion = "9.9"\nvalue = 0.3\n')
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds", str(file)]
+    with pytest.raises(SystemExit, match="tune again"):  # stale, though pyannote is not selected
+        cli.main(args)
+    assert scene.launched == []
+    file.write_text('[[threshold]]\nsystem = "pyannote"\nversion = "1.0"\nvalue = 0.3\n')
+    assert cli.main(args) == 0
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert set(frame["system"]) == {"silero"}
+    assert frame["threshold"].unique().to_list() == [0.5]
+    assert frame["threshold_source"].unique().to_list() == ["default"]
+
+
+def test_a_thresholds_file_for_a_dataset_leaves_the_other_one_at_the_default(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = write_thresholds(tmp_path, (0.35, "librivad-medium"))
+    assert cli.main(["run", "--system", "silero", "--chunk-ms", "32", "--thresholds", str(file)]) == 0
+    assert silero_all_rows("librivad-medium")["threshold"].to_list() == [0.35]
+    assert silero_all_rows("openvad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+    assert len(scene.scored) == 2
+
+
+def test_a_bad_thresholds_file_stops_before_any_job(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    absent = tmp_path / "absent.toml"
+    with pytest.raises(SystemExit, match="No such file"):
+        cli.main(["run", "--thresholds", str(absent)])
+    other_version = tmp_path / "other-version.toml"
+    other_version.write_text('[[threshold]]\nsystem = "silero"\nversion = "9.9"\nvalue = 0.3\n')
+    with pytest.raises(SystemExit, match="tune again"):
+        cli.main(["run", "--thresholds", str(other_version)])
+    assert scene.launched == []
 
 
 def test_a_results_file_of_the_old_schema_is_scored_again_without_a_new_run(monkeypatch, tmp_path, capsys):

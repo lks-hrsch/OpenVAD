@@ -1233,6 +1233,138 @@ def test_a_non_integral_snr_is_refused(share, decoded):
         prepare("openvad-medium", 1)
 
 
+# the G = 0 sidecars
+
+
+def g0_labels(labels: list[int], *, first: int = 10) -> list[int]:
+    """The labels at G = 0: four frames of speech from `first` on are silence."""
+    return [0 if first <= i < first + 4 else v for i, v in enumerate(labels)]
+
+
+def write_g0(share: Path, sources: list[str] | None = None, *, first: int = 10, **metadata: str) -> None:
+    """A sidecar `processed/g0/<source>-test.parquet` for each published source file (or for `sources`)."""
+    for path in sorted((share / PROCESSED).glob("*-test.parquet")):
+        if sources is not None and path.name.removesuffix("-test.parquet") not in sources:
+            continue
+        published = pl.read_parquet(path, columns=["sample_id", "labels"])
+        sidecar = pl.DataFrame(
+            {
+                "sample_id": published["sample_id"],
+                "labels_g0": [g0_labels(x, first=first) for x in published["labels"]],
+            },
+            schema={"sample_id": pl.String, "labels_g0": pl.List(pl.UInt8)},
+        )
+        sidecar_path = path.parent / "g0" / path.name
+        sidecar_path.parent.mkdir(exist_ok=True)
+        sidecar.write_parquet(
+            sidecar_path, metadata={"test_sha256": hashlib.sha256(path.read_bytes()).hexdigest()} | metadata
+        )
+
+
+def g0_path(dataset: str = "openvad-medium") -> Path:
+    return prepared_dir(dataset) / "labels-g0.parquet"
+
+
+def test_g0_sidecars_are_not_source_files(published):
+    before = (prep.source_files("openvad-medium"), prep.source_digest("openvad-medium"))
+    write_g0(published)
+    assert (prep.source_files("openvad-medium"), prep.source_digest("openvad-medium")) == before
+    assert [p.name for p in prep.g0_files("openvad-medium")] == [
+        "ami-test.parquet", "callhome-test.parquet", "fleurs-test.parquet", "librivad-test.parquet",
+        "voxpopuli-test.parquet",
+    ]  # fmt: skip
+    assert prep.g0_digest("openvad-medium") is not None
+
+
+def test_the_g0_labels_are_written_beside_the_labels_and_the_manifest_is_untouched(published, decoded):
+    prepare("openvad-medium", 1)
+    out = prepared_dir("openvad-medium")
+    before = {name: (out / name).read_bytes() for name in ("manifest.parquet", "labels.parquet")}
+    marker = marker_of("openvad-medium").read_bytes()
+    assert not g0_path().exists()
+    write_g0(published)
+    decoded.clear()
+    prepare("openvad-medium", 1)  # the sidecars are no source files: the digest of the manifest still matches
+    assert {name: (out / name).read_bytes() for name in before} == before
+    assert marker_of("openvad-medium").read_bytes() == marker
+    assert decoded == []
+    labels, g0 = pl.read_parquet(out / "labels.parquet"), pl.read_parquet(g0_path())
+    assert g0.schema == labels.schema
+    assert g0.select("file_id", "frame").equals(labels.select("file_id", "frame"))
+    assert g0["competing"].equals(labels["competing"])
+    assert g0["label"].to_list() != labels["label"].to_list()
+    clip = g0.filter(pl.col("file_id") == CLIP)["label"].to_list()
+    assert clip == [0] * 14 + [1] * 184 + [2] * 2  # the sidecar's labels: frames 10 to 13 are silence
+    assert pl.read_parquet_metadata(g0_path())["g0_source_digest"] == prep.g0_digest("openvad-medium")
+
+
+def test_a_changed_sidecar_rewrites_only_the_g0_file(published, decoded):
+    write_g0(published)
+    prepare("openvad-medium", 1)
+    out = prepared_dir("openvad-medium")
+    before = {name: (out / name).read_bytes() for name in ("manifest.parquet", "labels.parquet", "labels-g0.parquet")}
+    stamp = g0_path().stat().st_mtime_ns
+    prepare("openvad-medium", 1)
+    assert g0_path().stat().st_mtime_ns == stamp  # the same sidecars: the file is not written again
+    write_g0(published, first=20)
+    prepare("openvad-medium", 1)
+    after = {name: (out / name).read_bytes() for name in before}
+    assert after["labels-g0.parquet"] != before["labels-g0.parquet"]
+    assert {name: after[name] for name in ("manifest.parquet", "labels.parquet")} == {
+        name: before[name] for name in ("manifest.parquet", "labels.parquet")
+    }
+    assert pl.read_parquet(g0_path()).filter(pl.col("file_id") == CLIP)["label"].to_list() == (
+        [0] * 10 + [1] * 10 + [0] * 4 + [1] * 174 + [2] * 2
+    )
+    assert pl.read_parquet_metadata(g0_path())["g0_source_digest"] == prep.g0_digest("openvad-medium")
+
+
+def test_nothing_is_written_without_a_sidecar(published, decoded):
+    prepare("openvad-medium", 1)
+    assert prep.g0_files("openvad-medium") == []
+    assert prep.g0_digest("openvad-medium") is None
+    assert not g0_path().exists()
+    g0_path().write_bytes(b"an earlier file")
+    prepare("openvad-medium", 1)
+    assert g0_path().read_bytes() == b"an earlier file"
+
+
+def test_a_sidecar_of_another_test_parquet_is_refused(published, decoded):
+    write_g0(published, sources=["callhome"], test_sha256="0" * 64)
+    write_g0(published, sources=["fleurs", "voxpopuli", "librivad", "ami"])
+    with pytest.raises(ValueError, match=r"callhome-test\.parquet.*test_sha256"):
+        prepare("openvad-medium", 1)
+    assert not g0_path().exists()
+
+
+def test_g0_labels_must_have_the_length_of_the_labels(published, decoded):
+    write_g0(published)
+    sidecar = published / PROCESSED / "g0" / "fleurs-test.parquet"
+    frame = pl.read_parquet(sidecar).with_columns(labels_g0=pl.col("labels_g0").list.head(199))
+    frame.write_parquet(sidecar, metadata=pl.read_parquet_metadata(sidecar))
+    with pytest.raises(ValueError, match=rf"{CLIP}.*199.*200"):
+        prepare("openvad-medium", 1)
+    assert not g0_path().exists()
+
+
+def test_a_published_row_missing_from_the_sidecars_is_an_error(published, decoded):
+    write_g0(published)
+    sidecar = published / PROCESSED / "g0" / "voxpopuli-test.parquet"
+    frame = pl.read_parquet(sidecar).filter(pl.col("sample_id") != VOX_A)
+    frame.write_parquet(sidecar, metadata=pl.read_parquet_metadata(sidecar))
+    with pytest.raises(ValueError, match=VOX_A):
+        prepare("openvad-medium", 1)
+    assert not g0_path().exists()
+
+
+def test_librivad_medium_never_gets_g0_labels(published, decoded):
+    write_g0(published)
+    assert prep.g0_files("librivad-medium") == []
+    assert prep.g0_digest("librivad-medium") is None
+    prepare("librivad-medium", 1)
+    assert not g0_path("librivad-medium").exists()
+
+
 def small_clip(clip_id: str, duration_s: float, split: Split = "test") -> Clip:
     return Clip(
         clip_id=clip_id,

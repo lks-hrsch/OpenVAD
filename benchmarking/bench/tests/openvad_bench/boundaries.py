@@ -302,6 +302,56 @@ def test_a_boundary_closer_than_five_frames_to_the_file_end_cannot_be_confirmed_
     assert r["offset_ms"] == [0.0]
 
 
+# A false speech-off: a drop inside a segment that the output recovers before the segment ends.
+ONE_DROP_REF = "0" * 20 + "1" * 40 + "0" * 100  # one segment, frames 20 to 59
+ONE_DROP_CALLED = "." * 20 + "#" * 10 + "." * 10 + "#" * 20 + "." * 100  # detected 20 to 29, drop 30 to 39, back at 40
+
+
+def test_a_recovered_drop_inside_a_segment_is_one_false_speech_off():
+    r = delays(ONE_DROP_CALLED, ONE_DROP_REF)
+    assert r["false_speech_offs"] == 1
+    assert r["detected_speech_s"] == pytest.approx(0.4)
+    called = "." * 20 + "#" * 10 + "." * 10 + "#" * 10 + "." * 10 + "#" * 20 + "." * 100
+    r = delays(called, "0" * 20 + "1" * 60 + "0" * 100)
+    assert (r["false_speech_offs"], r["detected_speech_s"]) == (2, pytest.approx(0.6))
+
+
+def test_a_drop_before_the_onset_is_detected_is_not_a_false_speech_off():
+    # a false alarm at 10 to 14, a drop across the onset (15 to 34), the late detection at 35 to 49
+    r = delays("." * 10 + "#" * 5 + "." * 20 + "#" * 15 + "." * 30, REF)
+    assert r["false_speech_offs"] == 0
+    assert r["onset_ms"] == [50.0]
+
+
+@pytest.mark.parametrize(
+    "called",
+    [
+        "." * 20 + "#" * 10 + "." * 40 + "#" * 10 + "." * 80,  # the drop starts at 30 and is recovered only at 70
+        "." * 20 + "#" * 30 + "." * 110,  # the drop starts at 50 and never recovers
+    ],
+)
+def test_a_drop_cut_at_the_segment_end_is_not_a_false_speech_off(called):
+    r = delays(called, ONE_DROP_REF)
+    assert r["false_speech_offs"] == 0
+    assert r["detected_speech_s"] == pytest.approx(0.4)
+
+
+def test_a_drop_across_masked_frames_belongs_to_no_segment():
+    # the drop starts at 50, the end of segment A, and the detection that settles B's onset ends only at 110
+    r = delays("." * 20 + "#" * 30 + "." * 8 + "#" * 52, "0" * 20 + "1" * 30 + "2" * 10 + "1" * 30 + "0" * 20)
+    assert r["segments"] == 2
+    assert r["false_speech_offs"] == 0
+
+
+def test_the_denominator_counts_only_detected_segments():
+    # the second segment (frames 100 to 139) is silent: it is missed and adds no seconds
+    reference = "0" * 20 + "1" * 40 + "0" * 40 + "1" * 40 + "0" * 20
+    r = delays(ONE_DROP_CALLED, reference)
+    assert (r["segments"], r["missed_onsets"]) == (2, 1)
+    assert (r["false_speech_offs"], r["detected_speech_s"]) == (1, pytest.approx(0.4))
+    assert summarise_boundaries([r])["false_off_rate"] == pytest.approx(2.5)
+
+
 def test_a_file_without_speech_has_no_segments():
     r = delays("#" * 40 + "." * 40, "0" * 80)
     assert r["segments"] == 0
@@ -313,7 +363,10 @@ def test_a_file_without_speech_has_no_segments():
 def test_counts_add_up_on_random_runs():
     # Runs of geometric length (labels about 15 frames, calls about 6), so that every outcome occurs.
     rng = np.random.default_rng(4)
-    outcomes = ["onset_ms", "merged_onsets", "missed_onsets", "offset_ms", "missed_offsets", "premature_offsets"]
+    outcomes = [
+        "onset_ms", "merged_onsets", "missed_onsets", "offset_ms", "missed_offsets", "premature_offsets",
+        "false_speech_offs",
+    ]  # fmt: skip
     seen = dict.fromkeys(outcomes, 0)
     for _ in range(200):
         n = int(rng.integers(20, 300))
@@ -325,6 +378,8 @@ def test_counts_add_up_on_random_runs():
         assert len(r["offset_ms"]) + r["missed_offsets"] + r["premature_offsets"] == r["offsets_scored"]
         assert r["onsets_scored"] <= r["segments"]
         assert r["offsets_scored"] <= r["segments"]
+        assert r["false_speech_offs"] >= 0
+        assert r["detected_speech_s"] <= (labels == 1).sum() * boundaries.FRAME_MS / 1000 + 1e-9  # float sums
         for key in outcomes:
             seen[key] += len(r[key]) if key.endswith("_ms") else r[key]
     assert all(seen.values()), seen
@@ -341,6 +396,8 @@ def test_summarise_pools_files():
         "segments": 5,
         "onsets_scored": 4,
         "offsets_scored": 1,
+        "false_speech_offs": 2,
+        "detected_speech_s": 1.5,
     }
     second = {
         "onset_ms": [40.0, 50.0],
@@ -352,12 +409,16 @@ def test_summarise_pools_files():
         "segments": 4,
         "onsets_scored": 3,
         "offsets_scored": 2,
+        "false_speech_offs": 1,
+        "detected_speech_s": 0.5,
     }
     s = summarise_boundaries([first, second])
     assert (s["onset_median_ms"], s["onset_p90_ms"]) == (30.0, 46.0)  # the 90th percentile of 10..50 is 40 + 0.6 * 10
     assert (s["offset_median_ms"], s["offset_p90_ms"]) == (0.0, 0.0)
     assert (s["missed_onsets"], s["merged_onsets"], s["missed_offsets"], s["premature_offsets"]) == (1, 1, 1, 1)
     assert (s["segments"], s["onsets_scored"], s["offsets_scored"]) == (9, 7, 3)
+    assert (s["false_speech_offs"], s["detected_speech_s"]) == (3, 2.0)
+    assert s["false_off_rate"] == pytest.approx(1.5)
     assert s["missed_onset_share"] == pytest.approx(1 / 7)
     assert s["missed_offset_share"] == pytest.approx(1 / 3)
 
@@ -366,6 +427,7 @@ def test_summarise_of_nothing_is_nan():
     s = summarise_boundaries([])
     assert math.isnan(s["onset_median_ms"])
     assert math.isnan(s["missed_onset_share"])
+    assert math.isnan(s["false_off_rate"])
     assert s["segments"] == 0
 
 

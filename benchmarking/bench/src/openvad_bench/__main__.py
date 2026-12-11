@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
-from openvad_bench import paper_check, prepare, schedule, score, speed, systems, topology
+from openvad_bench import paper_check, prepare, schedule, score, speed, systems, thresholds, topology
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
 from openvad_bench_driver.digest import file_sha256
@@ -92,15 +92,19 @@ def _cpus(jobs: int | None) -> list[int]:
     return cpus[:jobs] if jobs else cpus
 
 
-def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order: list[str]) -> int:
+def _score(
+    datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order: list[str], entries: Sequence[thresholds.Entry]
+) -> int:
     """Drop the results scored against other labels or under an older results schema, then score the finished runs
-    that were produced now or are not yet in the results under their run id and threshold; write after each run, so
-    that a stop keeps what is done. Return how many."""
+    that were produced now or are not yet in the results under their run id and thresholds (`entries` say which);
+    write after each run, so that a stop keeps what is done. A run is scored against each labels file there is: G = 200
+    at every setting, G = 0 (a file only some datasets have) at the first, `all` stratum only. Return how many."""
     total = 0
     for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
         finished = [job for job in jobs if job.dataset == dataset and job.finished]
-        path = prepared_dir(dataset) / "labels.parquet"
-        if not path.is_file():  # `prepare` repairs missing labels of `librivad-small` only, else with a new manifest
+        files = {reference: prepared_dir(dataset) / score.LABELS_FILES[reference] for reference in score.REFERENCES}
+        # `prepare` repairs missing labels of `librivad-small` only, else with a new manifest
+        if not files["g200"].is_file():
             if not finished:
                 continue
             if dataset == "librivad-small":  # its manifest stays: `prepare` writes only the labels
@@ -109,7 +113,9 @@ def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order:
                 f"{dataset}: no labels.parquet; to rebuild, delete {prepared_dir(dataset)} and {cache_dir() / dataset} "
                 f"by hand and run: just bench-prepare {dataset}"
             )
-        labels = file_sha256(path)  # the run id covers the manifest only
+        # the run id covers the manifest only; the G = 0 file is optional, and without it its rows go
+        labels = {reference: file_sha256(file) for reference, file in files.items() if file.is_file()}
+        references = tuple(labels)
         dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES)
         if dropped:
             print(
@@ -117,19 +123,34 @@ def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order:
                 "those not scored again now come back with the next run that selects them",
                 file=sys.stderr,
             )
-        scored = score.scored_run_ids(dataset)
-        due = [
-            job
-            for job in finished
-            if job.out_dir in ran
-            or scored.get((job.row.name, job.chunk_samples)) != (job.run_id, job.row.default_threshold)
-        ]
+        run_ids = score.scored_run_ids(dataset)
+        stored = score.scored_settings(dataset)
+        strata_at = score.scored_strata_thresholds(dataset)
+        due = []
+        for job in finished:
+            key = (job.row.name, job.chunk_samples)
+            todo = thresholds.settings_for(entries, job.row, dataset)
+            strata_wanted = job.row.default_threshold if todo[0].threshold is None else todo[0].threshold
+            if (
+                job.out_dir in ran
+                or run_ids.get(key, (None, None))[0] != job.run_id
+                or stored.get(key) != thresholds.wanted(job.row, todo, references)
+                or strata_at.get(key, strata_wanted) != strata_wanted  # the strata hold the first setting's threshold
+            ):
+                due.append((job, todo))
         if not due:
             continue
-        prepared = score.load_prepared(dataset)
-        for job in due:
-            frame = score.score_run(job.out_dir, prepared, job.row, resamples=RESAMPLES)
-            score.write_results(dataset, [frame], order, resamples=RESAMPLES)
+        prepared = {reference: score.load_prepared(dataset, reference) for reference in references}
+        for job, todo in due:
+            frames = [
+                score.score_run(
+                    job.out_dir, prepared[reference], job.row,
+                    resamples=RESAMPLES, threshold=s.threshold, only_all=s.only_all or reference != "g200",
+                )
+                for reference in references
+                for s in (todo if reference == "g200" else todo[:1])
+            ]  # fmt: skip
+            score.write_results(dataset, frames, order, resamples=RESAMPLES)  # one call: the key is system and chunk
         print(f"{dataset}: scored {len(due)} runs; {results_dir() / f'{dataset}.md'}")
         total += len(due)
     return total
@@ -141,8 +162,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     require_linux()
     rows = systems.load_rows(systems.ADAPTERS_ROOT)
     chosen = systems.select_rows(rows, args.system)
+    entries = thresholds.load_thresholds(args.thresholds, rows) if args.thresholds else []
     datasets: list[str] = args.dataset or list(ACCURACY_DATASETS)
-    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or schedule.DEFAULT_CHUNK_MS]
     order = [row.name for row in rows]
     ran: set[Path] = set()
     failed: list[schedule.JobResult] = []
@@ -175,7 +197,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     failed.append(result)
                     log = result.job.out_dir / "predict.log"
                     print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
-        scored = _score(datasets, jobs, ran, order)  # after the jobs: never next to adapters
+        scored = _score(datasets, jobs, ran, order, entries)  # after the jobs: never next to adapters
     for dataset in dict.fromkeys(datasets):  # also when nothing was due: the table is the result
         table = results_dir() / f"{dataset}.md"
         if table.is_file():
@@ -188,7 +210,7 @@ def cmd_speed(args: argparse.Namespace) -> int:
     require_linux()
     rows = systems.load_rows(systems.ADAPTERS_ROOT)
     selected = systems.select_rows(rows, args.system)
-    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or schedule.DEFAULT_CHUNK_MS]
     runs = speed.DEFAULT_RUNS if args.runs is None else args.runs
     failed: list[speed.UnitResult] = []
 
@@ -245,7 +267,11 @@ def build_parser() -> argparse.ArgumentParser:
     def selection(p: argparse.ArgumentParser) -> None:
         p.add_argument("--system", action="append", metavar="ROW", help="a row name; repeat for several (default: all)")
         p.add_argument(
-            "--chunk-ms", action="append", type=int, choices=sorted(schedule.CHUNK_SAMPLES), help="default: 32 and 20"
+            "--chunk-ms",
+            action="append",
+            type=int,
+            choices=sorted(schedule.CHUNK_SAMPLES),
+            help="default: 32 and 20; 10 is opt-in (for the latency comparison)",
         )
         p.add_argument("--runs", type=int, help="timed runs per unit (with --speed; default 10)")
 
@@ -267,6 +293,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="discard the finished and partial runs of the selection")
     p.add_argument("--jobs", type=int, help="at most this many jobs at once (default: one per physical core)")
     p.add_argument("--speed", action="store_true", help="run the speed campaign instead (same as `speed`)")
+    p.add_argument(
+        "--thresholds", type=Path, metavar="FILE", help="score at the thresholds of this TOML file, not the defaults"
+    )
 
     p = sub.add_parser("speed", help="time every causal row on librivad-small, two lanes, one per L3 group")
     selection(p)
@@ -288,7 +317,12 @@ def _check_flags(parser: argparse.ArgumentParser, args: argparse.Namespace) -> N
     if args.speed:
         used = [
             flag
-            for flag, value in (("--dataset", args.dataset), ("--force", args.force), ("--jobs", args.jobs))
+            for flag, value in (
+                ("--dataset", args.dataset),
+                ("--force", args.force),
+                ("--jobs", args.jobs),
+                ("--thresholds", args.thresholds),
+            )
             if value
         ]
         if used:

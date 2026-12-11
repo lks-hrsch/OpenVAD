@@ -132,6 +132,17 @@ def write_prepared(dataset: str, files: Sequence[FakeFile]) -> Path:
     return directory
 
 
+def write_g0_labels(dataset: str, frames: range = range(10, 14)) -> Path:
+    """`labels-g0.parquet` beside the labels of `dataset`: the same labels, with the speech `frames` of every file
+    turned to silence."""
+    directory = prepared_dir(dataset)
+    labels = pl.read_parquet(directory / "labels.parquet")
+    silent = pl.col("frame").is_in(list(frames))
+    path = directory / "labels-g0.parquet"
+    labels.with_columns(label=pl.when(silent).then(pl.lit(0, pl.UInt8)).otherwise(pl.col("label"))).write_parquet(path)
+    return path
+
+
 def write_run(
     run_dir: Path,
     files: Sequence[FakeFile],
