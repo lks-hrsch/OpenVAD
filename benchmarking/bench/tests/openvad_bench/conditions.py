@@ -8,12 +8,17 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 import pytest
 
 from adapters_support import write_manifest_stub
 from openvad_bench import conditions
-from openvad_bench.conditions import STOPBAND_EDGE_HZ, condition_digest, render
+from openvad_bench.conditions import CONDITIONS, STOPBAND_EDGE_HZ, condition_digest, render
+from openvad_bench.paths import cache_dir, prepared_dir
+from openvad_bench.prepare import DIGEST_KEY, _read_cached, _write_cached, cache_relpath, missing_cache
+from openvad_bench_driver import samples_sha256
 from openvad_train.dataset import g711, narrowband
+from prepared_support import librivad_files, openvad_files, write_audio, write_prepared
 
 
 def band_limited_noise(seconds: float = 2.0, top_hz: float = 3000.0, seed: int = 0) -> np.ndarray:
@@ -291,3 +296,139 @@ def test_digest_of_an_unknown_law_setting_is_an_error(monkeypatch, tmp_path):
     monkeypatch.setattr(conditions, "TEL_LAW", "x")
     with pytest.raises(ValueError, match="law"):
         condition_digest("base", "tel")
+
+
+BASES = {
+    "openvad-medium": openvad_files,
+    "librivad-medium": lambda: librivad_files(("Babble", "Noise1"), (0, 5)),
+}
+
+
+def prepare_base(name: str = "openvad-medium") -> pl.DataFrame:
+    """A fake prepared dataset with real cached audio; its manifest."""
+    write_prepared(name, BASES[name]())
+    write_audio(name)
+    return pl.read_parquet(prepared_dir(name) / "manifest.parquet")
+
+
+def cached(relpath: str) -> np.ndarray:
+    audio = _read_cached(cache_dir() / relpath)
+    assert audio is not None, f"{relpath} is not cached"
+    return audio
+
+
+def manifest_of(dataset: str) -> pl.DataFrame:
+    return pl.read_parquet(prepared_dir(dataset) / "manifest.parquet")
+
+
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("base", BASES)
+def test_prepare_renders_every_file_and_keeps_the_labels(base, condition):
+    base_manifest = prepare_base(base)
+    dataset = f"{base}-{condition}"
+    conditions.prepare(dataset, 1)
+    built = manifest_of(dataset)
+    assert built["file_id"].to_list() == base_manifest["file_id"].to_list() == sorted(base_manifest["file_id"])
+    assert built.drop("path", "sha256", "law").equals(base_manifest.drop("path", "sha256"))  # unit, n_frames, strata
+    labels, base_labels = (prepared_dir(name) / "labels.parquet" for name in (dataset, base))
+    assert labels.read_bytes() == base_labels.read_bytes()
+    for row, base_path in zip(built.iter_rows(named=True), base_manifest["path"], strict=True):
+        rendered = cached(row["path"])
+        assert row["path"] == cache_relpath(dataset, row["file_id"])
+        assert np.array_equal(rendered, render(cached(base_path), condition, row["file_id"]))
+        assert row["sha256"] == samples_sha256(rendered)
+
+
+@pytest.mark.parametrize(
+    ("condition", "setting", "law"), [("8k", "A", "none"), ("tel", "A", "A"), ("tel", "mu", "mu")], ids=str
+)
+def test_the_manifest_records_law_upsampling_and_delay(monkeypatch, condition, setting, law):
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    prepare_base()
+    dataset = f"openvad-medium-{condition}"
+    conditions.prepare(dataset, 1)
+    metadata = pl.read_parquet_metadata(prepared_dir(dataset) / "manifest.parquet")
+    assert metadata["upsampling"] == "interpolate_2x"
+    assert metadata["resampler_delay_ms"] == "2.0625"
+    assert metadata[DIGEST_KEY] == condition_digest("openvad-medium", condition)
+    assert set(manifest_of(dataset)["law"]) == {law}
+    assert set(manifest_of(dataset)["condition"]) == {"as_is"}  # the base's own column, not the render
+
+
+def test_a_base_manifest_out_of_order_is_built_in_file_id_order():
+    base_manifest = prepare_base()
+    base_manifest.reverse().write_parquet(prepared_dir("openvad-medium") / "manifest.parquet")
+    conditions.prepare("openvad-medium-8k", 1)
+    assert manifest_of("openvad-medium-8k")["file_id"].to_list() == sorted(base_manifest["file_id"])
+
+
+def test_prepare_refuses_an_unprepared_base():
+    with pytest.raises(FileNotFoundError, match="just bench-prepare openvad-medium"):
+        conditions.prepare("openvad-medium-8k", 1)
+
+
+def test_prepare_refuses_a_base_whose_audio_is_missing():
+    (cache_dir() / prepare_base()["path"][3]).unlink()
+    with pytest.raises(FileNotFoundError, match="run: just bench-prepare openvad-medium"):
+        conditions.prepare("openvad-medium-8k", 1)
+
+
+def test_prepare_refuses_a_base_whose_audio_changed():
+    relpath = prepare_base()["path"][3]
+    _write_cached(cache_dir() / relpath, np.zeros(len(cached(relpath)), np.float32))
+    with pytest.raises(ValueError, match="differs from the manifest; run: just bench-prepare openvad-medium"):
+        conditions.prepare("openvad-medium-8k", 1)
+    assert not (prepared_dir("openvad-medium-8k") / "manifest.parquet").exists()
+
+
+def test_a_changed_law_is_a_refused_rebuild(monkeypatch):
+    prepare_base()
+    conditions.prepare("openvad-medium-tel", 1)
+    monkeypatch.setattr(conditions, "TEL_LAW", "mu")
+    with pytest.raises(ValueError, match="other source files"):
+        conditions.prepare("openvad-medium-tel", 1)
+
+
+def test_a_rebuilt_cache_has_the_same_samples():
+    prepare_base()
+    dataset = "openvad-medium-tel"
+    conditions.prepare(dataset, 1)
+    before = (prepared_dir(dataset) / "manifest.parquet").read_bytes()
+    for wav in (cache_dir() / dataset).glob("*.wav"):
+        wav.unlink()
+    assert len(missing_cache(dataset)) == 10
+    conditions.prepare(dataset, 1)
+    assert missing_cache(dataset) == []
+    assert (prepared_dir(dataset) / "manifest.parquet").read_bytes() == before
+
+
+def test_a_two_worker_build_equals_a_one_worker_build(monkeypatch, tmp_path):
+    built = {}
+    for workers in (1, 2):
+        monkeypatch.setenv("OPENVAD_DATA_DIR", str(tmp_path / f"w{workers}" / "data"))
+        monkeypatch.setenv("OPENVAD_BENCH_CACHE", str(tmp_path / f"w{workers}" / "cache"))
+        prepare_base()
+        conditions.prepare("openvad-medium-tel", workers)
+        manifest = prepared_dir("openvad-medium-tel") / "manifest.parquet"
+        hashes = {p: samples_sha256(cached(p)) for p in manifest_of("openvad-medium-tel")["path"]}
+        built[workers] = (manifest.read_bytes(), hashes)
+    assert built[1] == built[2]
+    assert len(built[2][1]) == 10
+
+
+@pytest.mark.parametrize(
+    ("name", "condition"), [("openvad-medium-tel", "tel"), ("openvad-medium-8k", "8k"), ("librivad-small-tel", "tel")]
+)
+def test_split_parses_the_suffix(name, condition):
+    assert conditions.split(name) == (name.rsplit("-", 1)[0], condition)
+
+
+@pytest.mark.parametrize("name", ["openvad-medium", "openvad-medium-16k", "-8k", "tel"])
+def test_split_refuses_a_name_without_a_condition_suffix(name):
+    with pytest.raises(ValueError, match=re.escape(repr(name))):
+        conditions.split(name)
+
+
+def test_prepare_refuses_no_workers():
+    with pytest.raises(ValueError, match="workers must be at least 1, got 0"):
+        conditions.prepare("openvad-medium-8k", 0)

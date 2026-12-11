@@ -16,8 +16,12 @@ from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 
-from openvad_bench.paths import prepared_dir
+from openvad_bench.derived import FILLED, Built, build
+from openvad_bench.paths import cache_dir, prepared_dir
+from openvad_bench.prepare import _read_cached
+from openvad_bench_driver import samples_sha256
 from openvad_bench_driver.digest import file_sha256
 from openvad_rs import GROUP_DELAY_16K, half_band_taps
 from openvad_train.dataset import g711, narrowband
@@ -96,3 +100,53 @@ def condition_digest(base: str, condition: str) -> str:
         f"taps={taps_sha256()}",
     ]
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def split(dataset: str) -> tuple[str, str]:
+    """The base dataset and the condition of a condition dataset: `openvad-medium-8k` is `("openvad-medium", "8k")`."""
+    base, _, condition = dataset.rpartition("-")
+    if not base or condition not in CONDITIONS:
+        raise ValueError(
+            f"{dataset!r} is not a condition dataset: expected <base>-<condition>, condition in {CONDITIONS}"
+        )
+    return base, condition
+
+
+def _render_item(job: tuple[str, str, dict]) -> Built:
+    """Render one base file (`job` is the base, the condition and the base manifest row); module level for the pool."""
+    base, condition, row = job
+    path = cache_dir() / row["path"]
+    audio = _read_cached(path)
+    if audio is None:
+        raise FileNotFoundError(f"{path}: the base audio is missing or unreadable; run: just bench-prepare {base}")
+    if samples_sha256(audio) != row["sha256"]:
+        raise ValueError(f"{path}: the base audio differs from the manifest; run: just bench-prepare {base}")
+    file_id = row["file_id"]
+    record = {k: v for k, v in row.items() if k not in FILLED} | {"law": law_of(condition, file_id)}
+    return Built(audio=render(audio, condition, file_id), record=record)  # the labels are copied, not made
+
+
+def prepare(dataset: str, workers: int) -> None:
+    """Build the condition dataset `dataset` (`<base>-8k` or `<base>-tel`) from the cached audio of its prepared base.
+
+    Every manifest column of the base is kept, `path` and `sha256` are the render's and `law` is new. The labels are
+    the base's bytes: `render` keeps the length and the alignment.
+    """
+    base, condition = split(dataset)
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}")
+    manifest_path = prepared_dir(base) / "manifest.parquet"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"{manifest_path} is missing: run `just bench-prepare {base}` first")
+    # ascending file_id: the positional contract of `derived.build`
+    rows = pl.read_parquet(manifest_path).sort("file_id").iter_rows(named=True)
+    build(
+        dataset,
+        condition_digest(base, condition),
+        [(base, condition, row) for row in rows],
+        _render_item,
+        workers,
+        metadata={"upsampling": "interpolate_2x", "resampler_delay_ms": repr(RESAMPLER_DELAY_MS)},
+        extra_schema={"law": pl.String},
+        labels_from=prepared_dir(base) / "labels.parquet",
+    )
