@@ -22,5 +22,6 @@ EPS = 1e-9  # floor of the RMS before the logarithm
 def probability(window: np.ndarray) -> float:
     """clip((L + 60) / 40, 0, 1) with L = 20 * log10(max(rms, 1e-9)) in dBFS; the mean square is taken in float64."""
     rms = np.sqrt(np.mean(np.square(window, dtype=np.float64)))
+    # a NaN sample stays NaN through max(rms, EPS) (keep the argument order); the driver refuses it with a PairError
     level = 20.0 * np.log10(max(rms, EPS))
     return float(np.clip((level - FLOOR_DB) / SPAN_DB, 0.0, 1.0))

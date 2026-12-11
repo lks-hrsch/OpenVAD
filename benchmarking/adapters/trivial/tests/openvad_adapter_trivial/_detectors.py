@@ -12,10 +12,12 @@ from openvad_bench_driver import hold, stream_file
 from openvad_bench_driver.run import REQUIRED_META
 
 from openvad_adapter_trivial._detectors import AllSpeech, RmsEnergy
+from openvad_adapter_trivial._rms import WINDOW
 
 
 SAMPLE_RATE = 16_000
 CHUNKS = [512, 320, 97]
+DETECTORS = {"all-speech": AllSpeech, "rms-energy": RmsEnergy}
 
 
 def events(det, x: np.ndarray, chunk: int):
@@ -80,3 +82,22 @@ def test_reset_restores_the_initial_state_and_a_wrong_rate_is_refused(det):
     assert events(det, x, 512) == first
     with pytest.raises(ValueError, match="16 kHz"):
         det.reset(8_000)
+
+
+@pytest.mark.parametrize("chunk", CHUNKS)
+@pytest.mark.parametrize("name", DETECTORS)
+def test_a_tail_shorter_than_a_hop_is_dropped(name, chunk):
+    x = np.zeros(4100, np.float32)
+    det = DETECTORS[name](name)
+    assert events(det, x, chunk)[-1].end_sample == 4000
+    det.reset(SAMPLE_RATE)
+    det.push(x)
+    assert det.flush() == []
+
+
+@pytest.mark.parametrize("chunk", CHUNKS)
+def test_rms_energy_keeps_only_the_samples_the_next_pair_needs(chunk):
+    x = (0.05 * np.random.default_rng(2).standard_normal(4100)).astype(np.float32)
+    det = RmsEnergy("rms-energy")
+    events(det, x, chunk)
+    assert len(det._buffer) <= WINDOW  # the private buffer is what the bound is about

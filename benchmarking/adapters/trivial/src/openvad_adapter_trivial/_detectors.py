@@ -42,7 +42,7 @@ def _meta(system: str) -> dict:
 
 
 class AllSpeech:
-    """A constant 1.0 per hop: the floor of P_FA and the ceiling of P_miss."""
+    """A constant 1.0 per hop: the ceiling of P_FA and the floor of P_miss."""
 
     def __init__(self, system: str) -> None:
         self._system = system
@@ -83,7 +83,7 @@ class RmsEnergy:
             (end, probability(self._buffer[max(end - WINDOW, 0) - self._start : end - self._start]))
             for end in _ends(before, self._seen)
         ]
-        keep_from = max((self._seen // HOP - 1) * HOP, 0)  # the window start of the next pair
+        keep_from = max((self._seen // HOP + 1) * HOP - WINDOW, 0)  # the window start of the next pair
         self._buffer, self._start = self._buffer[keep_from - self._start :], keep_from
         return pairs
 
