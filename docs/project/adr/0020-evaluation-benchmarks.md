@@ -21,8 +21,8 @@ Five benchmarks, each measuring something the others do not:
 | AVA-Speech (151 of the 160 labelled videos, each cut to its labelled 15-minute span) | real-world generalisation: film audio with music and noise, never trained on | 44.1 or 48 kHz stereo, downmixed and resampled offline to 16 kHz with ffmpeg, version recorded in the manifest (owner, 2026-11-04) | human, segments in 4 classes; frame speech if any speech class covers most of it | frame AUC and AP, F1 at the dev threshold, miss and false-alarm rates, per class |
 | Fearless Steps SAD (Phase 4 corpus) | real narrowband telephone-like channels with human labels | 8 kHz; upsampled 2:1 with the OpenVAD interpolator, so it exists only in the 8 kHz condition | human speech segments | official DCF = 0.75 P_miss + 0.25 P_FA with the official collar, plus the frame metrics above |
 | LibriVAD `medium` test, and `small` test as an independent benchmark row (owner, 2026-12-01); neither is trained on (owner, 2026-11-04), and `small` train is unused (owner, 2026-12-01) | controlled noise type and SNR, seen and unseen noise | 16 kHz | forced alignment, per sample, mapped to 10 ms by majority | frame AUC, EER and minDCF as in the LibriVAD paper, per noise, SNR and form (concatenated or not) |
-| Picovoice voice-activity-benchmark | comparison with published ROC curves at 0 dB | 16 kHz, rebuilt with the pinned upstream mixer | energy-based on the clean speech, 32 ms frames, unknown frames ignored | ROC (true and false positive rate per threshold) on the upstream 32 ms frames, AUC |
-| Simsamu (61 simulated French emergency calls, [0018](0018-datasets.md)) | real telephone channel in the target domain: French conversations with natural turn-taking | 8 kHz AAC, decoded and upsampled 2:1 with the OpenVAD interpolator, so it exists only in the 8 kHz condition | RTTM speaker turns, pauses inside a turn count as speech | frame metrics above with a ±0.25 s collar around every turn boundary (not scored), and without a collar (owner, 2026-11-01); per role, since only the caller side is a telephone channel |
+| Picovoice voice-activity-benchmark | comparison with published ROC curves at 0 dB | 16 kHz, rebuilt with the pinned upstream mixer | energy-based on the clean speech, 32 ms frames; each 10 ms output frame takes the label of the label frame nearest its start, as upstream does for engine frames of any length, and unknown frames are masked (owner, 2026-12-11) | ROC (true and false positive rate per threshold) on the 10 ms output frames, AUC; no confidence interval, since the benchmark is one recording (owner, 2026-12-11) |
+| Simsamu (61 simulated French emergency calls, [0018](0018-datasets.md)) | real telephone channel in the target domain: French conversations with natural turn-taking | 8 kHz AAC, decoded and upsampled 2:1 with the OpenVAD interpolator, so it exists only in the 8 kHz condition | RTTM speaker turns, pauses inside a turn count as speech | frame metrics above with a ±0.25 s collar around every turn boundary (not scored), and without a collar (owner, 2026-11-01); the pass with a collar reports the frame metrics only, and the boundary delays of both passes come from the labels without the collar (owner, 2026-12-11); per role, since only the caller side is a telephone channel |
 
 Published Picovoice curves are cited only; Cobra is commercial and is not run.
 
@@ -44,15 +44,24 @@ Three conditions over validation and test (owner, 2026-11-06):
 - Telephone: decimate, G.711, interpolate, a labelled third condition for the target domain.
   Nothing is stored at 8 kHz, so the condition is rendered to files before prediction, since prediction and scoring are separate steps ([0021](0021-telephone-channel-simulation.md)).
 
+The harness renders the 8 kHz and telephone conditions for the LibriVAD `medium` and `openvad-medium` test sets, each as its own dataset (owner, 2026-12-11); the rules are in the [harness spec](../spec/benchmark-harness.md). The telephone condition uses A-law for every file until the gateway query of [0021](0021-telephone-channel-simulation.md) has run (owner, 2026-12-11).
+
 Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition and are reported through `band`.
 
 ### Scoring
 
 - Every system, reference VADs included, is scored on its raw `speech_prob` against the threshold from dev. Post-processing is not part of the benchmark (owner, 2026-11-04). Where post-processing runs is open in [0005](0005-pipeline-stages.md).
-- Thresholds (owner, 2026-11-01): one threshold for all benchmarks, chosen on our own dev split ([0018](0018-datasets.md#splits), never trained on); headline F1, miss and false-alarm rates use it. Fearless Steps additionally reports a labelled second operating point tuned on its official Dev split and applied to Eval. AUC, ROC and the official DCF need no threshold.
-- [The first baseline](0004-project-scope.md) scores every system at its default threshold, never tuned (owner, 2026-12-04); the dev threshold above stays the rule for the thesis results.
+- Thresholds (owner, 2026-11-01): one threshold for all benchmarks, chosen on our own dev split ([0018](0018-datasets.md#splits), never trained on); headline F1, miss and false-alarm rates use it. It is one threshold per system and version, chosen by maximising F1 on dev (owner, 2026-12-11); Silero VAD's is tuned for its pinned version 6.3 ([0003](0003-isolated-benchmark-adapters.md)) (owner, 2026-12-10). For the 8 kHz and telephone conditions the tables report both the transferred 16 kHz threshold and the condition's own dev threshold, chosen on the dev split rendered the same way as the test set (owner, 2026-12-11). Fearless Steps additionally reports a labelled second operating point tuned on its official Dev split and applied to Eval. AUC, ROC and the official DCF need no threshold.
+- [The first baseline](0004-project-scope.md) scores every system at its default threshold, never tuned (owner, 2026-12-04). Its numbers are labelled untuned, each carries the source of its threshold (default or dev), and the threshold-free metrics are reported beside them (owner, 2026-12-11). The dev threshold above stays the rule for the thesis results.
 - OpenVAD labels only the dominant speaker as speech, while the reference VADs and AVA-Speech count any speech ([0022](0022-frame-labels.md)). The task difference is stated wherever results are compared.
 - Bootstrap confidence intervals over bootstrap units (speakers, calls, clips or clean utterances, not files) and the speech prior are reported for every benchmark ([0004](0004-project-scope.md), [harness spec](../spec/benchmark-harness.md#datasets)) (owner, 2026-12-04).
+
+### Boundary metrics
+
+- Onset delay and offset (end-of-speech) delay are reported side by side; the rules and the columns are in the [harness spec](../spec/benchmark-harness.md#scoring). Offset delay alone rewards a system that signals speech-off early. The counts of scored onsets and offsets are printed beside each median (owner, 2026-12-11), because an offset is scored only where the segment was detected, so each system's scored set differs.
+- False speech-off rate, reported beside offset delay (owner, 2026-12-11): the drops of the output (5 consecutive frames below the threshold) inside a reference speech segment that are recovered before the segment ends, per second of reference speech in the detected segments. A drop that starts before the segment's onset is detected does not count, and a drop is cut at the segment end (a masked frame ends a segment, harness spec). The delays and the premature-offset count of the harness spec do not count these drops. Motivation: RealtimeVAD wraps Silero with a rule that compares the audio level with the room's noise every 10 ms and emits an early `pause` event. Its README (CHANGELOG head 0.1.1, read 2026-12-11) reports, on 3,153 turns of one speaker, a `pause` a median 92 ms before Silero's probability falls below 0.5, and 1.8 `pause` events followed by more speech per second of speech against 0.16 for Silero (self-reported; the README's headline median has changed twice, and an earlier revision said 110 ms). Pauses shorter than G = 200 ms ([0022](0022-frame-labels.md#gap-rule)) are labelled speech, so the rate depends on G.
+- DetER, a derived column on every table (owner, 2026-12-11): (misses + false alarms) divided by the reference speech, as in pyannote.metrics and as ClusterVAD reports it. It follows from the reported P_miss, P_FA and speech prior as P_miss + P_FA (1 - prior) / prior, so it needs no new counts. Papers that report it add their own collar or merging, so a number is comparable only under the same rules.
+- Event-level hygiene after Skantze 2026, who shows that the event-based scoring of TurnBench v1 can be saturated by causal rules on Silero's voice activity without predicting turn-taking. His recommendations: filter both classes the same way, read a system's output before the outcome is known, and, where event-based scoring is kept alongside, report high latency percentiles and the number of predictions per event, with every false positive counted. His rules run on Silero VAD v5. The harness spec meets most of this: one detected run per reference segment settles an onset, its reference-side filters are the same for every system, probabilities are held causally and both delays are reported. Two gaps, both closed by the decisions above: the counts of scored onsets and offsets (`onsets_scored` and `offsets_scored`, which the results file already carries) are printed beside each median, and predictions per event are counted by the false speech-off rate.
 
 ### Reporting
 
@@ -60,6 +69,9 @@ Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition 
   Test-broad is the exception: one pooled number (owner, 2026-12-04).
 - There is no macro average over English, German and French (owner, 2026-11-03).
 - There is no unseen-language test; the thesis claims nothing about unseen languages (owner, 2026-11-04).
+- The reference granularity is stated beside every number: aligned sources are pause-level after G = 200 ms, CallHome and Simsamu are turn-level ([0022](0022-frame-labels.md)), and the pooled Test-broad number mixes them. ClusterVAD (El Hajal and Magimai.-Doss 2026) has the lowest error on its pause-level references and the second-lowest on the turn-level ones, where pyannote is strongest and in domain (it is trained on those corpora). Its Figure 5 (Buckeye) isolates the granularity: ClusterVAD is ahead of every baseline while the reference keeps short pauses, and the neural systems converge as pauses shorter than a growing threshold are labelled speech. So the granularity can change a ranking.
+- Aligned sources of `openvad-medium` are also reported at a second reference granularity, G = 0 (the word union),  as a secondary table ([0022](0022-frame-labels.md#gap-rule)) (owner, 2026-12-11). Labels are rasterised separately and predictions do not depend on them, so no prediction is rerun. CallHome and Simsamu stay turn-level.
+- Test-broad also gets a breakdown into read sources (MLS, Common Voice, FLEURS, SWC, LibriVAD) and spontaneous sources (AMI, CallHome, VoxPopuli), beside the pooled number and not as a headline (owner, 2026-12-11). By kept hours ([0018](0018-datasets.md)) the read group is about 91 % and the spontaneous group about 9 %, so the pooled number is mostly read speech. VOiCES and Speech Commands are in neither group, and VoxPopuli's place in the spontaneous group is an assumption. Motivation: Sharon et al. 2026 train one end-of-turn detector on conversational and on single-turn data and get up to +0.45 F1 from the conversational data, with fewer false alarms at mid-turn pauses (on a private in-domain test set; the authors name domain and synthetic-speech confounds).
 
 ### Noise in the test audio
 
@@ -73,25 +85,30 @@ Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition 
 - Fearless Steps and Simsamu add a third kind of condition: native narrowband audio, not derived from the 16 kHz test set.
 - Simsamu is small (61 recordings, 14 speakers) and simulated, so its bootstrap confidence intervals are wide; its turn labels favour systems that bridge short pauses.
 - AVA-Speech results use 151 videos and cannot be compared one to one with papers that used all 160.
-- LibriVAD paper numbers use the `small` test set, which is generated as well; `medium` test-clean is a superset of its speech files but mixes different noise segments.
+- LibriVAD paper numbers (the medium-model table is Table 11(a) in arXiv v2, Table 8(a) in v1) use the `small` test set, which is generated as well; `medium` test-clean is a superset of its speech files but mixes different noise segments.
+- A comparison with Silero is only as fair as its protocol. Saidzoda et al. 2026 report F1 99.8 against 97.2 for Silero VAD 6.2.1 on isolated 630 ms segments, with labels from a pipeline that itself used Silero VAD, and say that this does not show a better detector on real calls. The harness feeds whole streams with the state reset per file and the same chunks to every system, and no label is made with Silero VAD ([forced-alignment note](../notes/forced-alignment.md)).
 
 ## Open questions
 
 - What the 19 acoustic, 7 channel and 32 packet-loss cells of Test-grid are, and how the channel cells map to the groups of [0021](0021-telephone-channel-simulation.md). Neither the tree nor git history defines them.
 - Which Fearless Steps splits have public reference labels, and the official collar for Phase 4.
-- How 10 ms outputs are scored on Picovoice's 32 ms frames.
-- Whether "one threshold" means one per system, and whether the 8 kHz condition gets its own dev threshold or reuses the 16 kHz one.
-- Whether the DEMAND environment list above matches upstream Picovoice; the fetcher does not confirm it.
+- Whether the DEMAND environment list above matches upstream Picovoice; the fetcher does not confirm it. The upstream README (pinned commit) says DEMAND has 18 environments and that recordings with distinct voice data are filtered out; it does not list which environments the benchmark uses.
 
 ## Deferred
 
 - The AVA-Speech 16 kHz step: the fetcher only cuts with ffmpeg and keeps the source rate, so the resampling step does not exist yet and must record its own ffmpeg version.
-- Running the 8 kHz and telephone conditions (need the OpenVAD resampler and the G.711 transform).
-- Scoring of the other benchmarks (AVA-Speech, Fearless Steps, Picovoice, Simsamu, LibriVAD `small` test for accuracy), thresholds tuned on our dev split and the OpenVAD adapters; the [benchmark harness spec](../spec/benchmark-harness.md#deferred) lists them.
+- Scoring of the other benchmarks (AVA-Speech, Fearless Steps, Picovoice, Simsamu), thresholds tuned on our dev split and the OpenVAD adapters; the [benchmark harness spec](../spec/benchmark-harness.md) lists them under [Extensions](../spec/benchmark-harness.md#extensions-not-built) and [Deferred](../spec/benchmark-harness.md#deferred).
 - Onset-latency evaluation under noisy labels (S4VAD 2026).
 
 ## References
 
-- AVA-Speech 2018, kiloVAD 2026, S4VAD 2026, LibriVAD 2025
+- AVA-Speech 2018, S4VAD 2026
+- kiloVAD (Bauer et al., Interspeech 2026, doi 10.21437/interspeech.2026-2523)
+- LibriVAD (Stylianou et al., Computer Speech & Language 102, article 102043, doi 10.1016/j.csl.2026.102043; preprint arXiv 2512.17281)
+- ClusterVAD (El Hajal and Magimai.-Doss 2026, arXiv 2611.33059)
+- Skantze 2026, TurnBench (v1) can be solved without predicting turn-taking (arXiv 2612.05869)
+- Sharon et al. 2026, The importance of speech genre for end-of-turn detector training (arXiv 2610.39742)
+- Saidzoda et al. 2026, Tajik MarbleNet VAD (arXiv 2612.08287)
+- RealtimeVAD README and CHANGELOG, version 0.1.1: <https://github.com/KoljaB/RealtimeVAD>
 - Picovoice voice-activity-benchmark, commit `38351b25ba883d4ae414bd48e16e8d4999813edf`
 - Fearless Steps Challenge Phase 4, scoring toolkit `aditya-joglekar/fs02_scoring_toolkit`

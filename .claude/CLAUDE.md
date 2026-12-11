@@ -30,7 +30,10 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 ## Evaluation
 
 - Every system except the non-causal upper bounds runs causally through one common streaming interface. "Identical chunks" means the harness pushes the same fixed chunk into every adapter and each adapter buffers to its model's native call size. Outputs map onto the 10 ms grid by causal hold (the most recent probability already emitted, never a future one). Non-causal means needing the whole file; look-ahead is allowed and counts as algorithmic latency.
-- Two test conditions: 16 kHz, and 8 kHz derived from the same test set with the one OpenVAD resampler, so bandwidth is the only variable.
+- Three test conditions ([ADR 0020](../docs/project/adr/0020-evaluation-benchmarks.md#conditions)), the last two derived from the same test set with the one OpenVAD resampler:
+  - 16 kHz: the stored audio.
+  - 8 kHz: decimate, interpolate; bandwidth is the only variable.
+  - Telephone: decimate, G.711, interpolate; the codec changes as well.
 - pyannote, LibriVAD ViT and NeMo MarbleNet are labelled non-causal upper bounds.
 - ONNX Runtime is allowed in `benchmarking/` only.
 - See `benchmarking/CLAUDE.md`, the [benchmark prediction spec](../docs/project/spec/benchmark-predictions.md) and the [benchmark harness spec](../docs/project/spec/benchmark-harness.md).
@@ -38,7 +41,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 ## Licensing
 
 - No GPL or unlicensed third-party code in the release.
-- Never commit data or weights, except the small parity fixtures in `inferencing/fixtures`. Datasets and third-party weights are never redistributed; scripts fetch them.
+- Never commit data or weights, except the small parity fixtures in `inferencing/fixtures` and the LibriVAD paper's AUC cells ([harness spec](../docs/project/spec/benchmark-harness.md#check-against-the-librivad-paper)). Datasets and third-party weights are never redistributed; scripts fetch them.
 - Every training dataset and anything rendered from it stays on the owner's network share; the workstation may read it and hold temporary copies. Training on TU Dresden Capella or the company cluster is blocked until the owner decides otherwise ([ADR 0024](../docs/project/adr/0024-training-data-licence-policy.md)).
 - The TEN VAD adapter stays isolated (Agora non-compete, [ADR 0003](../docs/project/adr/0003-isolated-benchmark-adapters.md)).
 
@@ -75,7 +78,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - Every benchmark report records machine, CPU, flags, tier, versions, commit, governor/boost, threads and pinning (fields in the notes).
 - The engine runs one stream on one thread; benchmarks pin one thread per stream on Linux.
 - The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements only scalar code: the 2:1 resampler, `linear` and the safetensors loader `load_f32`; the streaming API, rate checks, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
-- Speed baselines: Silero on ONNX Runtime with `intra_op_num_threads = 1`; PyTorch with `torch.set_num_threads(1)`.
+- Speed baselines: Silero VAD 6.3 on ONNX Runtime with `intra_op_num_threads = 1`; PyTorch with `torch.set_num_threads(1)`.
 
 ## Working rules
 
@@ -119,9 +122,11 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
 - `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
-- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`).
+- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, and the condition datasets `<base>-8k` and `<base>-tel` of the first two, rendered from their prepared base).
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
+- `just bench-check-librivad [--system <row>]`: compare the AUC of `librivad-vit` on `librivad-small` per noise and SNR with the LibriVAD paper's Table 11(a); exit 0 reproduced, 1 a rule fails, 2 cells missing.
+- `just bench-meta [flags]`: add `upstream`, `pin`, `runtime_versions` and `upsampling` to the `meta.json` of every current run that lacks them; refuses next to a bench command or a leftover driver.
 - `just check-adapters`: lock-check, lint and test every benchmark adapter in its own environment, with the weights required; not part of `just check`.
 - `just fixtures`: regenerate the parity fixture (`just check` fails if the committed one is stale).
 - `just lint-py`: lint, format-check and type-check Python.

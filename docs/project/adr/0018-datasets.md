@@ -128,6 +128,6 @@ The decisions:
 ## References
 
 - Kretzschmar 2023
-- LibriVAD 2025 (SSR)
+- LibriVAD (SSR; Stylianou et al., Computer Speech & Language 102, article 102043, doi 10.1016/j.csl.2026.102043; the preprint arXiv 2512.17281 is from 2025, the journal issue is dated 2027-02)
 - MLS (Pratap et al. 2020, arXiv 2012.03411)
 - WHAM! (Wichern et al. 2019, arXiv 1907.01160)

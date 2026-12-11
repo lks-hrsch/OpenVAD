@@ -56,8 +56,8 @@ constant, so it reports "every poison check is inconclusive".
 
 ## Measured
 
-Peak resident memory: not measured yet. `peak_rss_mb` in `system.toml` is a provisional 100 until
-`benchmarking/adapters/_template/measure_rss.sh` has run on a quiet machine.
+Peak resident memory (`measure_rss.sh` on `librivad-small`, chunks 512 and 320): `all-speech` 90.5 MB, `rms-energy` 90.7 MB.
+`peak_rss_mb = 110` in `system.toml` is the larger peak plus 20 percent, rounded up to 10 MB.
 
 ## Notes
 
