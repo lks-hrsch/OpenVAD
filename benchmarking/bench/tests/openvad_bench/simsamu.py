@@ -15,6 +15,7 @@ import pytest
 import soundfile as sf
 
 from openvad_bench import simsamu
+from openvad_bench.conditions import taps_sha256
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import DIGEST_KEY, _read_cached
@@ -97,6 +98,18 @@ def test_read_turns_parses_the_rttm_columns():
     assert turns == [(5, 105, "a"), (1005, 1005, "b")]
     assert all(type(t) is int for turn in turns for t in turn[:2])  # `rasterise` refuses floats
     assert read_turns("") == []
+
+
+def test_the_end_of_a_turn_is_the_rounded_true_end_so_abutting_turns_do_not_overlap():
+    # 1.0006 + 0.5006 = 1.5012 s: the end is ms 1501, not 1001 + 501 = 1502, which would overlap the next turn by 1 ms
+    row = "SPEAKER rec 1 {} <NA> <NA> {} <NA> <NA>\n"
+    turns = read_turns(row.format("1.0006 0.5006", "speaker_2") + row.format("1.5012 0.5000", "speaker_1"))
+    assert turns == [(1001, 1501, "speaker_2"), (1501, 2001, "speaker_1")]
+    assert all(type(t) is int and start <= end for start, end, _ in turns for t in (start, end))
+    labels, roles = frame_roles(turns_by_role("recA", turns, roles_of(METADATA, "recA")), 2200 * 16)
+    assert "both" not in roles.tolist()  # frame 150 is 1 ms of caller and 9 ms of regulator
+    assert roles[150] == "regulator"
+    assert labels[100:200].tolist() == [1] * 100
 
 
 @pytest.mark.parametrize(
@@ -321,7 +334,9 @@ def test_an_m4a_decodes_to_8_khz_mono_float32(tmp_path):
         audio = decode_8k(path)
         assert audio.dtype == np.float32
         assert audio.ndim == 1
-        assert abs(len(audio) - 8000) < 1100  # the AAC encoder pads the start; the wav is exact
+        assert (
+            abs(len(audio) - 8000) < 1100
+        )  # AAC rounds the length up to a frame (8000 samples decode to 8192); the wav is exact
         assert float(np.abs(audio[1500:6000]).max()) == pytest.approx(0.5, abs=0.06)
 
 
@@ -414,7 +429,7 @@ def test_prepare_refuses_another_dataset_name(stubbed):
 def test_the_digest_covers_the_tree_the_ffmpeg_version_the_arguments_and_the_resampler(monkeypatch, stubbed):
     digest = simsamu.source_digest()
     version = simsamu.openvad_rs_version()
-    text = f"tree\nffmpeg version 8.1.3\n-ac 1 -ar 8000 -f f32le\n{version}"
+    text = f"tree\nffmpeg version 8.1.3\n-ac 1 -ar 8000 -f f32le\n{version}\ntaps={taps_sha256()}"
     assert digest == hashlib.sha256(text.encode()).hexdigest()
     monkeypatch.setattr(simsamu, "raw_digest", lambda _: "another tree")
     assert simsamu.source_digest() != digest
@@ -426,6 +441,9 @@ def test_the_digest_covers_the_tree_the_ffmpeg_version_the_arguments_and_the_res
     assert simsamu.source_digest() != digest
     monkeypatch.setattr(simsamu, "DECODE_ARGS", ("-ac", "1", "-ar", "8000", "-f", "f32le"))
     monkeypatch.setattr(simsamu, "openvad_rs_version", lambda: "9.9.9")
+    assert simsamu.source_digest() != digest
+    monkeypatch.setattr(simsamu, "openvad_rs_version", lambda: version)
+    monkeypatch.setattr(simsamu, "taps_sha256", lambda: "other taps")  # a rebuilt wheel, the same version
     assert simsamu.source_digest() != digest
 
 

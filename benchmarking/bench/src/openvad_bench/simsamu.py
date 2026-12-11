@@ -30,7 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
-from openvad_bench.conditions import RESAMPLER_DELAY_MS, openvad_rs_version
+from openvad_bench.conditions import RESAMPLER_DELAY_MS, openvad_rs_version, taps_sha256
 from openvad_bench.datasets import INTERPOLATE_2X, RESAMPLER_DELAY_KEY, UPSAMPLING_KEY
 from openvad_bench.derived import Built, build
 from openvad_rs import GROUP_DELAY_16K, interpolate_2x
@@ -64,12 +64,13 @@ def read_turns(rttm_text: str) -> list[tuple[int, int, str]]:
         if fields[0] != "SPEAKER":
             raise ValueError(f"line {number}: the type is {fields[0]!r}, expected 'SPEAKER'")
         try:
-            start, duration = (round(float(fields[i]) * 1000) for i in (3, 4))
+            start_s, duration_s = float(fields[3]), float(fields[4])
+            start, end = (round(t * 1000) for t in (start_s, start_s + duration_s))  # the end is rounded once
         except ValueError:
             raise ValueError(f"line {number}: the start or duration is not a number: {line!r}") from None
-        if start < 0 or duration < 0:
+        if start_s < 0 or duration_s < 0:
             raise ValueError(f"line {number}: a negative start or duration: {line!r}")
-        turns.append((start, start + duration, fields[7]))
+        turns.append((start, end, fields[7]))
     return turns
 
 
@@ -169,8 +170,13 @@ def ffmpeg_version() -> str:
 
 
 def source_digest() -> str:
-    """SHA-256 hex over the fetched tree, the ffmpeg version, the decode arguments and the openvad-rs version."""
-    text = f"{raw_digest(raw_dir(DATASET))}\n{ffmpeg_version()}\n{' '.join(DECODE_ARGS)}\n{openvad_rs_version()}"
+    """SHA-256 hex over the fetched tree, the ffmpeg version, the decode arguments, the openvad-rs version and the taps.
+
+    The taps are the interpolator's coefficients: a rebuilt wheel with other taps changes the audio without changing
+    its version (as in `conditions.condition_digest`).
+    """
+    lines = [raw_digest(raw_dir(DATASET)), ffmpeg_version(), " ".join(DECODE_ARGS), openvad_rs_version()]
+    text = "\n".join([*lines, f"taps={taps_sha256()}"])
     return hashlib.sha256(text.encode()).hexdigest()
 
 
