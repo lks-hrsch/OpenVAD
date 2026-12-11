@@ -26,7 +26,8 @@ DATASETS: dict[str, Dataset] = {
         Dataset("librivad-small", "librivad-small", 16_000, "16k", False, False),
     )
 }
-# fixed at import: a test that adds a dataset patches these two as well where it needs them
+# fixed at import and bound by name in `__main__`, `speed` and `prepare`: a test that needs other values patches the
+# consuming module (for example `openvad_bench.__main__.SCORED_DATASETS`), not this one
 SCORED_DATASETS = tuple(n for n, d in DATASETS.items() if d.scored)
 ACCURACY_DATASETS = tuple(n for n, d in DATASETS.items() if d.accuracy)
 # dataset name -> importable module with `prepare(dataset: str, workers: int) -> None`; the three bases are built by

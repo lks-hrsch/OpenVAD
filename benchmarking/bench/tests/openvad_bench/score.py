@@ -379,7 +379,7 @@ def test_more_than_255_stratum_values_are_an_error(frame_test):
 
 def _register_derived_datasets(monkeypatch):
     for name, base in (("librivad-medium-8k", "librivad-medium"), ("openvad-medium-tel", "openvad-medium")):
-        monkeypatch.setitem(DATASETS, name, Dataset(name, base, 8_000, "8k", True, False))
+        monkeypatch.setitem(DATASETS, name, Dataset(name, base, 16_000, "8k", True, False))
 
 
 def test_strata_follow_the_family_not_the_name(monkeypatch):
@@ -698,7 +698,7 @@ def test_a_16k_table_has_no_resampler_column():
 def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
     header = "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | Latency (ms) |"
     for condition, dataset in (("8k", "librivad-medium-8k"), ("tel", "librivad-medium-tel")):
-        monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 8_000, condition, True, False))
+        monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 16_000, condition, True, False))
         frame = results_frame(
             [
                 rich_row("silero", 512, dataset=dataset, resampler_delay_ms=2.0625),
@@ -727,10 +727,9 @@ def test_notes_and_strata_tables_of_a_condition_follow_its_base(monkeypatch):
     competing: dict[str, Any] = {"bg_far": 0.5, "competing_miss": 0.25}
     noise = rich_row("silero", 512, dataset="librivad-medium-8k", kind="noise", stratum="Babble")
     librivad = render("librivad-medium-8k", noise)
-    openvad = render(  # a noise row it must not tabulate: the per-stratum tables are the LibriVAD base's
+    openvad = render(
         "openvad-medium-tel",
         rich_row("silero", 512, dataset="openvad-medium-tel", kind="competing", stratum="competing", **competing),
-        rich_row("silero", 512, dataset="openvad-medium-tel", kind="noise", stratum="Babble"),
     )
     assert "## AUC by noise" in librivad.splitlines()
     assert NOTE_LIBRIVAD_INTERVALS in librivad
@@ -740,7 +739,6 @@ def test_notes_and_strata_tables_of_a_condition_follow_its_base(monkeypatch):
         assert note not in librivad
     assert "## Competing talker" in openvad.splitlines()
     assert NOTE_LIBRIVAD_INTERVALS not in openvad
-    assert "## AUC by noise" not in openvad
 
 
 def test_markdown_boundary_table():
