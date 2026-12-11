@@ -88,7 +88,7 @@ def test_only_the_primary_pass_of_the_system_and_its_non_causal_run_counts():
         row("Nature", -5, 0.5, collar_s=0.1),  # another collar
         row("Nature", -5, 0.5, chunk_samples=512, causal=True),  # a causal run
         row("Nature", -5, 0.5, system="silero"),  # another system
-        row("Nature", -5, 0.5, stratum_kind="noise", stratum="Nature"),  # not a cell
+        row("Nature", -5, 0.5, stratum_kind="noise"),  # same key, not a cell
     ]
     assert compare(rows(paper_value, extra=stray), SYSTEM).ok
 
