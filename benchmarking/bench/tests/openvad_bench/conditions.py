@@ -3,9 +3,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import importlib.util
 import re
 import shutil
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import polars as pl
@@ -14,7 +16,8 @@ import pytest
 from adapters_support import write_manifest_stub
 from openvad_bench import __main__ as cli
 from openvad_bench import conditions
-from openvad_bench.conditions import CONDITIONS, STOPBAND_EDGE_HZ, condition_digest, render
+from openvad_bench import render as render_rule
+from openvad_bench.conditions import CONDITIONS, condition_digest, render
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import DIGEST_KEY, _read_cached, _write_cached, cache_relpath, missing_cache
@@ -33,107 +36,25 @@ from openvad_train.dataset import g711, narrowband
 from prepared_support import librivad_files, openvad_files, write_audio, write_prepared
 
 
-def band_limited_noise(seconds: float = 2.0, top_hz: float = 3000.0, seed: int = 0) -> np.ndarray:
-    n = int(16_000 * seconds)
-    spectrum = np.fft.rfft(np.random.default_rng(seed).standard_normal(n))
-    spectrum[np.fft.rfftfreq(n, 1 / 16_000) > top_hz] = 0
-    x = np.fft.irfft(spectrum, n)
-    return (x / x.std() * 0.1).astype(np.float32)
+def audio() -> np.ndarray:
+    """Finite audio well past the lag: the wrapper tests compare renders, so its content is the rule's concern."""
+    return (np.random.default_rng(0).standard_normal(3200) * 0.1).astype(np.float32)
 
 
-def advance(filtered: np.ndarray) -> np.ndarray:
-    """What `render` does to the resampler's output: drop the lag from the front, zero-pad the tail."""
-    lag = narrowband.label_shift_samples()
-    return np.concatenate([filtered[lag:], np.zeros(lag, np.float32)])
-
-
-def lag_of(reference: np.ndarray, other: np.ndarray) -> int:
-    """The integer lag by which `other` trails `reference`."""
-    n = len(reference)
-    corr = np.fft.irfft(np.fft.rfft(other) * np.conj(np.fft.rfft(reference)), n)
-    lag = int(np.argmax(corr))
-    return lag - n if lag >= n // 2 else lag
-
-
-def band_energy(a: np.ndarray, low: float = STOPBAND_EDGE_HZ, high: float = 8000.0) -> float:
-    """Energy of the Hann-windowed spectrum in [low, high] Hz; the window keeps passband leakage out of the stopband."""
-    spectrum = np.abs(np.fft.rfft(a * np.hanning(len(a)))) ** 2
-    freqs = np.fft.rfftfreq(len(a), 1 / 16_000)
-    return float(spectrum[(freqs >= low) & (freqs <= high)].sum())
-
-
-def test_resample_only_lags_by_the_label_shift():  # pins the premise of the advance
-    x = band_limited_noise()
-    assert lag_of(x, narrowband.resample_only(x)) == narrowband.label_shift_samples() == 66
-
-
-@pytest.mark.parametrize("condition", ["8k", "tel"])
-def test_rendered_audio_has_cross_correlation_lag_zero_with_its_input(condition):
-    x = band_limited_noise()
-    assert lag_of(x, render(x, condition, "f/1")) == 0
-
-
-def test_8k_render_is_the_resampler_advanced_by_the_lag_with_a_zero_tail():
-    x = band_limited_noise()
-    assert np.array_equal(render(x, "8k", "f/1"), advance(narrowband.resample_only(x)))
-
-
-def test_8k_render_is_silent_above_the_stopband_edge():
-    x = np.random.default_rng(0).standard_normal(64_000).astype(np.float32) * 0.1
-    y = render(x, "8k", "f/1")
-    assert band_energy(y) / band_energy(x) < 1e-6  # two 70 dB stages; measured about 2e-8
-    assert 0.95 < band_energy(y, 0, 3000) / band_energy(x, 0, 3000) < 1.05
-
-
-def test_render_keeps_length_and_dtype_and_leaves_the_input_alone():
-    x = band_limited_noise()[:16_001]  # odd length: the round trip gains a sample
-    before = x.copy()
-    y = render(x, "8k", "f/1")
-    assert (y.shape, y.dtype) == (x.shape, np.float32)
-    assert np.array_equal(x, before)
-
-
-@pytest.mark.parametrize("condition", ["8k", "tel"])
-# around the lag of 66 and the parity of the round trip
-@pytest.mark.parametrize("length", [1, 66, 67, 68, 131, 133, 16_001])
-def test_render_keeps_the_length_and_the_dtype_with_a_zero_tail_at_every_length(condition, length):
-    x = band_limited_noise()[:length]
-    y = render(x, condition, "f/1")
-    assert (y.shape, y.dtype) == (x.shape, np.float32)
-    assert not y[-narrowband.label_shift_samples() :].any()  # for a file not longer than the lag, the whole of it
-
-
-def test_audio_not_longer_than_the_lag_renders_silence():
-    y = render(np.full(40, 0.3, np.float32), "8k", "f/1")
-    assert y.shape == (40,)
-    assert not y.any()
+@pytest.mark.parametrize(("condition", "law"), [("8k", "none"), ("tel", "A")])
+def test_the_render_wrapper_renders_the_law_of_its_condition(condition, law):
+    x = audio()
+    assert conditions.law_of(condition, "f/1") == law
+    assert np.array_equal(render(x, condition, "f/1"), render_rule.render(x, law))
+    assert np.array_equal(render(x, condition, "f/1"), render_rule.render(x, conditions.law_of(condition, "f/1")))
+    assert not np.array_equal(render(x, "8k", "f/1"), render(x, "tel", "f/1"))  # the two conditions differ
 
 
 def test_an_unknown_or_unrendered_condition_is_an_error():
     for name in ("16k", "8k-native", "band"):
-        with pytest.raises(ValueError, match="condition"):
-            render(band_limited_noise(), name, "f/1")
-
-
-@pytest.mark.parametrize("condition", ["8k", "tel"])
-@pytest.mark.parametrize("length", [40, 16_000])  # not longer than the lag, and longer
-@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
-def test_non_finite_audio_is_an_error_short_or_long(condition, length, bad):
-    x = np.full(length, 0.1, np.float32)
-    x[length // 2] = bad
-    with pytest.raises(ValueError, match="non-finite"):
-        render(x, condition, "f/1")
-
-
-def test_over_range_input_is_clipped_by_the_telephone_law():
-    # A sustained over-range square wave survives the decimator, so G.711 clips it at 1.0 before the interpolator.
-    x = np.tile(np.repeat(np.array([1.5, -1.5], np.float32), 160), 6)
-    y = render(x, "tel", "f/1")
-    assert (y.shape, y.dtype) == (x.shape, np.float32)
-    assert np.isfinite(y).all()
-    unclipped = np.abs(render(x, "8k", "f/1")[200:-200]).max()
-    assert unclipped > 1.5  # measured 1.74: the premise, the decimated wave is over range
-    assert np.abs(y[200:-200]).max() < 1.3  # measured 1.20: the interpolator rings about 20 % over the clipped 1.0
+        for x in (audio(), np.full(40, 0.3, np.float32)):  # law_of runs first: also for audio that renders as silence
+            with pytest.raises(ValueError, match="condition"):
+                render(x, name, "f/1")
 
 
 def test_the_default_telephone_law_is_a_law():  # pins G13 directly
@@ -145,39 +66,33 @@ def test_law_is_none_for_8k_and_a_for_tel():
     assert conditions.law_of("tel", "f/1") == "A"
 
 
-def test_a_fixed_mu_law_setting_renders_the_mu_law_round_trip(monkeypatch):
+def test_a_fixed_mu_law_setting_renders_the_mu_law(monkeypatch):
     monkeypatch.setattr(conditions, "TEL_LAW", "mu")
-    x = band_limited_noise()
+    x = audio()
     assert conditions.law_of("tel", "f/1") == "mu"
-    assert np.array_equal(render(x, "tel", "f/1"), advance(narrowband._telephone(x, 1.0)))
+    assert np.array_equal(render(x, "tel", "f/1"), render_rule.render(x, "mu"))
+    assert not np.array_equal(render(x, "tel", "f/1"), render_rule.render(x, "A"))
+    assert np.array_equal(render(x, "8k", "f/1"), render_rule.render(x, "none"))  # the 8k render has no law to set
 
 
-def test_tel_render_is_the_a_law_round_trip_advanced_by_the_lag():
-    x = band_limited_noise()
-    y = render(x, "tel", "f/1")
-    assert np.array_equal(y, advance(narrowband._telephone(x, 0.0)))
-    assert not np.array_equal(y, advance(narrowband._telephone(x, 0.95)))  # a swapped law fails
-    assert not np.array_equal(y, render(x, "8k", "f/1"))  # G.711 is really applied
-    assert not y[-narrowband.label_shift_samples() :].any()
-
-
-def test_the_mix_option_seeds_the_law_by_the_file_id(monkeypatch):
+def test_the_mix_option_takes_the_law_of_the_rules_draw_per_file_id(monkeypatch):
     monkeypatch.setattr(conditions, "TEL_LAW", None)
     for i in range(50):
         f = f"f/{i}"
-        u = np.random.default_rng(narrowband.eval_seed(f)).random()
-        assert conditions.law_of("tel", f) == conditions.law_of("tel", f) == ("A" if u < narrowband._P_ALAW else "mu")
+        assert conditions.law_of("tel", f) == conditions.law_of("tel", f) == render_rule.mix_law(f)
     assert {conditions.law_of("tel", f"f/{i}") for i in range(200)} == {"A", "mu"}
+    assert conditions.law_of("8k", "f/1") == "none"  # the mix is a telephone option
 
 
-def test_the_mix_option_renders_as_the_training_telephone_step_does(monkeypatch):
+def test_the_mix_option_renders_each_file_through_its_drawn_law(monkeypatch):
     monkeypatch.setattr(conditions, "TEL_LAW", None)
-    x = band_limited_noise()
+    x = audio()
     ids = [f"f/{i}" for i in range(200)]
-    for law in ("A", "mu"):
-        f = next(f for f in ids if conditions.law_of("tel", f) == law)
-        rng = np.random.default_rng(narrowband.eval_seed(f))
-        assert np.array_equal(render(x, "tel", f), advance(narrowband.telephone(x, rng)))
+    for law, other in (("A", "mu"), ("mu", "A")):
+        f = next(f for f in ids if render_rule.mix_law(f) == law)
+        assert conditions.law_of("tel", f) == law
+        assert np.array_equal(render(x, "tel", f), render_rule.render(x, law))
+        assert not np.array_equal(render(x, "tel", f), render_rule.render(x, other))
 
 
 def test_an_unknown_law_setting_is_an_error(monkeypatch):
@@ -205,21 +120,93 @@ def pin_other_inputs(monkeypatch, tmp_path):
     return files
 
 
-def test_the_transform_files_are_the_narrowband_and_g711_sources_and_this_module():
-    assert [str(p) for p in conditions.TRANSFORM_FILES] == [narrowband.__file__, g711.__file__, conditions.__file__]
-    assert [p.name for p in conditions.TRANSFORM_FILES] == ["narrowband.py", "g711.py", "conditions.py"]
+REAL_TRANSFORMS = {"narrowband.py": narrowband.__file__, "g711.py": g711.__file__, "render.py": render_rule.__file__}
+TEL_LAW_LINE = 'TEL_LAW: str | None = "A"'
 
 
-def test_the_render_module_is_part_of_the_digest(monkeypatch, tmp_path):
+def load_edited(tmp_path: Path, name: str, *edits: tuple[str, str], suffix: str = "") -> ModuleType:
+    """`conditions.py` with `edits` applied and `suffix` appended, loaded as its own module `name`.
+
+    A source edit is the supported way to change `TEL_LAW`: the copy re-reads every other input from the real modules.
+    """
+    source = Path(conditions.__file__).read_text()
+    for old, new in edits:
+        assert source.count(old) == 1, old  # the replace must happen, or a test would compare the module with itself
+        source = source.replace(old, new)
+    path = tmp_path / f"{name}.py"
+    path.write_text(source + suffix)
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def law_modules(tmp_path) -> dict[str, ModuleType]:
+    """`conditions.py` with the law setting edited to A (the real one), mu and the mix."""
+    settings = {"A": '"A"', "mu": '"mu"', "mix": "None"}
+    modules = {
+        key: load_edited(tmp_path, f"conditions_{key}", (TEL_LAW_LINE, f"TEL_LAW: str | None = {setting}"))
+        for key, setting in settings.items()
+    }
+    assert [module.TEL_LAW for module in modules.values()] == ["A", "mu", None]  # the edits took effect
+    return modules
+
+
+def test_the_transform_files_are_the_narrowband_g711_and_render_sources():
+    assert [str(p) for p in conditions.TRANSFORM_FILES] == [narrowband.__file__, g711.__file__, render_rule.__file__]
+    assert [p.name for p in conditions.TRANSFORM_FILES] == ["narrowband.py", "g711.py", "render.py"]
+
+
+def test_conditions_py_is_not_hashed():
+    assert Path(conditions.__file__) not in conditions.TRANSFORM_FILES
+
+
+def test_an_edit_of_conditions_py_moves_neither_digest(tmp_path):
     write_manifest_stub("base")
-    real = condition_digest("base", "tel")
-    copy = tmp_path / "conditions.py"
-    shutil.copyfile(conditions.__file__, copy)
-    monkeypatch.setattr(conditions, "TRANSFORM_FILES", (Path(narrowband.__file__), Path(g711.__file__), copy))
-    assert condition_digest("base", "tel") == real  # the unchanged copy stands in for the real file
+    edited = load_edited(tmp_path, "conditions_edited", suffix="\n# an edit that changes no behaviour\n")
+    assert (tmp_path / "conditions_edited.py").read_bytes() != Path(conditions.__file__).read_bytes()
+    for condition in CONDITIONS:
+        assert edited.condition_digest("base", condition) == condition_digest("base", condition)
+
+
+@pytest.mark.parametrize("name", REAL_TRANSFORMS)
+def test_digest_changes_with_a_byte_of_each_real_transform_file(monkeypatch, tmp_path, name):
+    write_manifest_stub("base")
+    real = {condition: condition_digest("base", condition) for condition in CONDITIONS}
+    files = list(conditions.TRANSFORM_FILES)
+    index = [p.name for p in files].index(name)
+    assert files[index] == Path(REAL_TRANSFORMS[name])  # the entry edited is the real source, not a stand-in
+    copy = tmp_path / name  # the digest line carries the name
+    shutil.copyfile(files[index], copy)
+    files[index] = copy
+    monkeypatch.setattr(conditions, "TRANSFORM_FILES", tuple(files))
+    for condition in CONDITIONS:
+        assert condition_digest("base", condition) == real[condition]  # the unchanged copy stands in for the real file
     with copy.open("ab") as f:
         f.write(b"\n")
-    assert condition_digest("base", "tel") != real
+    for condition in CONDITIONS:
+        assert condition_digest("base", condition) != real[condition]
+
+
+def test_the_8k_digest_ignores_the_law_setting_and_the_tel_digest_follows_it(law_modules):
+    write_manifest_stub("base")
+    eight = {key: module.condition_digest("base", "8k") for key, module in law_modules.items()}
+    assert set(eight.values()) == {condition_digest("base", "8k")}  # the 8 kHz render has no law
+    tel = {key: module.condition_digest("base", "tel") for key, module in law_modules.items()}
+    assert len(set(tel.values())) == 3  # A, mu and the mix
+    assert tel["A"] == condition_digest("base", "tel")  # the A copy is the real module
+
+
+def test_the_mix_share_enters_the_tel_digest_only_with_the_mix_option(monkeypatch, law_modules):
+    write_manifest_stub("base")
+    before = {(key, c): module.condition_digest("base", c) for key, module in law_modules.items() for c in CONDITIONS}
+    monkeypatch.setattr(narrowband, "_P_ALAW", 0.8)
+    for key, module in law_modules.items():
+        assert (module.condition_digest("base", "tel") != before[key, "tel"]) == (key == "mix")
+        assert module.condition_digest("base", "8k") == before[key, "8k"]
 
 
 def test_digest_is_64_hex_and_stable(monkeypatch, tmp_path):
@@ -279,26 +266,6 @@ def test_digest_changes_with_a_byte_of_each_transform_file(monkeypatch, tmp_path
 def test_digest_changes_with_the_condition(monkeypatch, tmp_path):
     pin_other_inputs(monkeypatch, tmp_path)
     assert condition_digest("base", "8k") != condition_digest("base", "tel")
-
-
-def test_the_law_does_not_enter_the_8k_digest_when_tel_changes_law(monkeypatch, tmp_path):
-    pin_other_inputs(monkeypatch, tmp_path)
-    digests = set()
-    for law in ("A", "mu", None):
-        monkeypatch.setattr(conditions, "TEL_LAW", law)
-        digests.add(condition_digest("base", "8k"))
-    monkeypatch.setattr(narrowband, "_P_ALAW", 0.8)
-    digests.add(condition_digest("base", "8k"))
-    assert len(digests) == 1  # the 8 kHz render has no law, so the telephone settings must not invalidate it
-
-
-@pytest.mark.parametrize("law", ["A", "mu"])
-def test_the_mix_share_enters_the_tel_digest_only_with_the_mix_option(monkeypatch, tmp_path, law):
-    pin_other_inputs(monkeypatch, tmp_path)
-    monkeypatch.setattr(conditions, "TEL_LAW", law)
-    before = condition_digest("base", "tel")
-    monkeypatch.setattr(narrowband, "_P_ALAW", 0.8)
-    assert condition_digest("base", "tel") == before
 
 
 def test_a_missing_base_manifest_points_at_bench_prepare(monkeypatch, tmp_path):
