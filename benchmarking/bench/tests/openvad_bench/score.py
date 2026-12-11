@@ -197,6 +197,17 @@ def test_a_threshold_override_changes_the_rates_and_not_the_threshold_free_metri
     assert tuned["auc"] == default["auc"]
 
 
+def test_every_stratum_carries_the_threshold_and_source_in_use(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    default = run_and_score(tmp_path / "default", "librivad-medium", files, perfect, make_row("silero"))
+    tuned = run_and_score(tmp_path / "tuned", "librivad-medium", files, perfect, make_row("silero"), threshold=0.3)
+    assert default.height == tuned.height > 1  # `all` and the noise stratum, at least
+    assert default["threshold_source"].unique().to_list() == ["default"]
+    assert default["threshold"].unique().to_list() == [0.5]
+    assert tuned["threshold_source"].unique().to_list() == ["dev"]
+    assert tuned["threshold"].unique().to_list() == [0.3]
+
+
 def test_the_override_reaches_the_boundary_delays(tmp_path):
     files = librivad_files(("Babble",), (0,))
     default = overall(run_and_score(tmp_path / "default", "librivad-medium", files, forty_percent, make_row("silero")))
@@ -214,6 +225,35 @@ def test_threshold_must_be_a_probability(tmp_path, threshold):
             tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"),
             threshold=threshold,
         )  # fmt: skip
+
+
+@pytest.mark.parametrize("threshold", [True, 1, 0, np.float32(0.3)])
+def test_the_override_must_be_a_float(tmp_path, threshold):
+    # the stored threshold is the exact float64 a later task compares with the thresholds file
+    with pytest.raises(ValueError, match="threshold"):
+        run_and_score(
+            tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"),
+            threshold=threshold,
+        )  # fmt: skip
+
+
+def test_a_numpy_float64_override_is_stored_as_the_float(tmp_path):
+    frame = run_and_score(
+        tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"),
+        threshold=np.float64(0.3),
+    )  # fmt: skip
+    assert frame["threshold"].unique().to_list() == [0.3]
+    assert frame["threshold_source"].unique().to_list() == ["dev"]
+
+
+def test_a_bad_threshold_is_reported_before_the_predictions_are_read(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
+    for part in (run_dir / "predictions").glob("*.parquet"):
+        part.unlink()  # read_scores would raise its own error
+    with pytest.raises(ValueError, match="threshold"):
+        score_run(run_dir, load_prepared("librivad-medium"), make_row("silero"), resamples=10, threshold=1.5)
 
 
 def test_the_end_points_0_and_1_are_valid(tmp_path):

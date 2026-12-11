@@ -112,8 +112,10 @@ NOTE_STYLE = (
     "headline."
 )
 NOTE_THRESHOLDS = (
-    "A threshold without a mark is the system's own default, not tuned on this task: P_miss, P_FA, F1 and DetER depend "
-    "on it; AUC, AP, EER and minDCF do not. (dev) marks the threshold that maximises F1 on the development split."
+    "A threshold without a mark is the system's own default, not tuned on this task: every metric of the binary "
+    "decisions depends on it (P_miss, P_FA, F1, DetER, the boundary delays and counts, the false speech-off rate, "
+    "BG-FAR and the competing-talker P_miss); AUC, AP, EER and minDCF do not. (dev) marks the threshold that maximises "
+    "F1 on the development split."
 )
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 
@@ -351,7 +353,9 @@ def score_run(
             raise ValueError(f"{run_dir}: meta.json has {key} {meta[key]}, row '{row.name}' has {wanted}")
     if threshold is not None:
         if row.binary:  # a threshold in (0, 1] is a no-op on a 0/1 output and would be mislabelled "dev"
-            raise ValueError(f"row '{row.name}' is binary: a threshold override changes nothing")
+            raise ValueError(f"row '{row.name}' is binary: it takes no threshold override")
+        if not isinstance(threshold, float):  # the stored threshold must be the exact float64 a later task compares
+            raise ValueError(f"threshold must be a float, not {type(threshold).__name__}")
         if not math.isfinite(threshold) or not 0 <= threshold <= 1:
             raise ValueError(f"threshold must be a probability in [0, 1], not {threshold}")
     source = "default" if threshold is None else "dev"
@@ -558,8 +562,8 @@ def render_markdown(
     lines = [
         f"# {dataset}",
         "",
-        "Scored at each system's default threshold on the raw speech_prob; intervals are 95% bootstrap intervals over "
-        f"units ({resamples:,} resamples, seed {bootstrap.SEED}).",
+        "Scored on the raw speech_prob at the threshold in the Threshold column; intervals are 95% bootstrap intervals "
+        f"over units ({resamples:,} resamples, seed {bootstrap.SEED}).",
     ]
     narrowband = DATASETS[dataset].condition in ("8k", "tel")  # the 2:1 resampler's delay only exists there
     lines += _table(
