@@ -111,6 +111,10 @@ NOTE_STYLE = (
     "in this group is an assumption). VOiCES and Speech Commands are in neither group. The pooled number stays the "
     "headline."
 )
+NOTE_THRESHOLDS = (
+    "A threshold without a mark is the system's own default, not tuned on this task: P_miss, P_FA, F1 and DetER depend "
+    "on it; AUC, AP, EER and minDCF do not. (dev) marks the threshold that maximises F1 on the development split."
+)
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 
 
@@ -330,15 +334,29 @@ def _boundary_columns(per_file: list[dict[str, Any]], files: np.ndarray) -> dict
     return {name: summary[name] for name in BOUNDARY_COLUMNS}
 
 
-def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = bootstrap.RESAMPLES) -> pl.DataFrame:
+def score_run(
+    run_dir: Path,
+    prepared: Prepared,
+    row: Row,
+    *,
+    resamples: int = bootstrap.RESAMPLES,
+    threshold: float | None = None,
+) -> pl.DataFrame:
+    """Score one run at the row's default threshold, or at `threshold` (source "dev"; the row definition stays)."""
     meta = json.loads((run_dir / "meta.json").read_text())
     if meta["system"] != row.name:
         raise ValueError(f"{run_dir}: meta.json is for system '{meta['system']}', not '{row.name}'")
     for key, wanted in (("causal", row.causal), ("default_threshold", row.default_threshold)):
         if meta[key] != wanted:
             raise ValueError(f"{run_dir}: meta.json has {key} {meta[key]}, row '{row.name}' has {wanted}")
+    if threshold is not None:
+        if row.binary:  # a threshold in (0, 1] is a no-op on a 0/1 output and would be mislabelled "dev"
+            raise ValueError(f"row '{row.name}' is binary: a threshold override changes nothing")
+        if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+            raise ValueError(f"threshold must be a probability in [0, 1], not {threshold}")
+    source = "default" if threshold is None else "dev"
+    threshold = row.default_threshold if threshold is None else threshold
     scores = read_scores(run_dir, prepared)
-    threshold = row.default_threshold
     per_file = [  # whole files, masked frames included: the boundary rules look at the neighbours of label 2
         boundaries.boundary_delays(scores[a:b], prepared.label[a:b], threshold)
         for a, b in zip(prepared.starts[:-1], prepared.starts[1:], strict=True)
@@ -365,7 +383,7 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
                 "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind, "stratum": stratum.value,
                 "run_id": run_dir.name, "labels_sha256": prepared.labels_sha256, "n_files": int(stratum.files.sum()),
                 "n_units": len(np.unique(unit_of_file[stratum.files])), "n_frames": scored,
-                "threshold": threshold,
+                "threshold": threshold, "threshold_source": source,
                 "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
                 **values, **_boundary_columns(per_file, stratum.files if stratum.frames is None else no_files),
             }
@@ -550,7 +568,7 @@ def render_markdown(
         (
             [
                 *_system_cells(r),
-                _cell(r["threshold"], ".2f"),
+                _cell(r["threshold"], ".2f") + (" (dev)" if r["threshold_source"] == "dev" else ""),
                 *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
                 _cell(r["prior"], ".3f"),
                 _cell(deter(r["p_miss"], r["p_fa"], r["prior"]), ".3f"),
@@ -599,6 +617,8 @@ def render_markdown(
         notes.append(NOTE_LIBRIVAD_INTERVALS)
     if any(r["stratum_kind"] == "style" for r in rows):
         notes.append(NOTE_STYLE)
+    if overall:
+        notes.append(NOTE_THRESHOLDS)
     if notes:
         lines += ["", "## Notes", "", *(f"- {note}" for note in notes)]
     return "\n".join(lines) + "\n"

@@ -25,6 +25,7 @@ from openvad_bench.score import (
     NOTE_NON_CAUSAL,
     NOTE_STYLE,
     NOTE_TASK_DIFFERENCE,
+    NOTE_THRESHOLDS,
     RESULT_SCHEMA,
     deter,
     drop_run_results,
@@ -48,6 +49,7 @@ from prepared_support import (
     babble_flipped,
     class_files,
     delayed,
+    ideal,
     labels_of,
     librivad_files,
     never,
@@ -58,14 +60,16 @@ from prepared_support import (
 )
 
 
-def run_and_score(tmp_path, dataset, files, prob_of, row, *, chunk_samples: int | None = 512, resamples=50):
+def run_and_score(
+    tmp_path, dataset, files, prob_of, row, *, chunk_samples: int | None = 512, resamples=50, **score_kwargs
+):
     write_prepared(dataset, files)
     chunk = chunk_samples if row.causal else None
     run_dir = write_run(
         tmp_path / "run", files, prob_of, system=row.name, chunk_samples=chunk, causal=row.causal,
         threshold=row.default_threshold,
     )  # fmt: skip
-    return score_run(run_dir, load_prepared(dataset), row, resamples=resamples)
+    return score_run(run_dir, load_prepared(dataset), row, resamples=resamples, **score_kwargs)
 
 
 def by_stratum(frame: pl.DataFrame) -> dict[tuple[str, str], dict[str, Any]]:
@@ -168,6 +172,67 @@ def test_a_run_of_another_system_is_an_error(tmp_path):
     run_dir = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
     with pytest.raises(ValueError, match=r"meta\.json is for system 'silero', not 'ten'"):
         score_run(run_dir, load_prepared("librivad-medium"), make_row("ten"), resamples=10)
+
+
+# the threshold override
+
+
+def forty_percent(file: FakeFile) -> np.ndarray:
+    """Every speech frame scores 0.4, everything else 0."""
+    return ideal(file.labels) * 0.4
+
+
+def overall(frame: pl.DataFrame) -> dict[str, Any]:
+    return by_stratum(frame)[("all", "all")]
+
+
+def test_a_threshold_override_changes_the_rates_and_not_the_threshold_free_metrics(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    default = overall(run_and_score(tmp_path / "default", "librivad-medium", files, forty_percent, make_row("silero")))
+    assert (default["p_miss"], default["threshold"], default["threshold_source"]) == (1.0, 0.5, "default")
+    tuned = overall(
+        run_and_score(tmp_path / "tuned", "librivad-medium", files, forty_percent, make_row("silero"), threshold=0.3)
+    )
+    assert (tuned["p_miss"], tuned["threshold"], tuned["threshold_source"]) == (0.0, 0.3, "dev")
+    assert tuned["auc"] == default["auc"]
+
+
+def test_the_override_reaches_the_boundary_delays(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    default = overall(run_and_score(tmp_path / "default", "librivad-medium", files, forty_percent, make_row("silero")))
+    assert default["missed_onsets"] == default["onsets_scored"] > 0
+    tuned = overall(
+        run_and_score(tmp_path / "tuned", "librivad-medium", files, forty_percent, make_row("silero"), threshold=0.3)
+    )
+    assert tuned["missed_onsets"] == 0
+
+
+@pytest.mark.parametrize("threshold", [-0.1, 1.5, math.nan, math.inf])
+def test_threshold_must_be_a_probability(tmp_path, threshold):
+    with pytest.raises(ValueError, match="threshold"):
+        run_and_score(
+            tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"),
+            threshold=threshold,
+        )  # fmt: skip
+
+
+def test_the_end_points_0_and_1_are_valid(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    everything = overall(
+        run_and_score(tmp_path / "0", "librivad-medium", files, forty_percent, make_row("silero"), threshold=0.0)
+    )
+    assert (everything["p_miss"], everything["p_fa"]) == (0.0, 1.0)  # a score of 0 is called speech at 0.0
+    run_and_score(tmp_path / "1", "librivad-medium", files, forty_percent, make_row("silero"), threshold=1.0)
+
+
+@pytest.mark.parametrize("threshold", [0.0, 0.5, 1.0, 1.5])
+def test_binary_rows_reject_every_threshold_override(tmp_path, threshold):
+    # a threshold in (0, 1] is a no-op on a 0/1 output and would be mislabelled `dev`; one outside it is meaningless
+    with pytest.raises(ValueError, match="binary"):
+        run_and_score(
+            tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("webrtc-m0", binary=True),
+            threshold=threshold,
+        )  # fmt: skip
 
 
 # strata and values (hand counts: see the comments)
@@ -775,6 +840,20 @@ def test_markdown_marks_non_causal_and_prints_na():
     assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 |"
     assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | n/a |"
     assert "## Onset and offset delays" in lines
+
+
+def test_markdown_marks_a_dev_threshold_and_notes_the_default():
+    frame = results_frame(
+        [
+            rich_row("silero", 512, threshold=0.42, threshold_source="dev"),
+            rich_row("pyannote", None, causal=False),
+        ]
+    )
+    text = render_markdown("librivad-medium", frame, order=["silero", "pyannote"])
+    lines = text.splitlines()
+    assert any(line.startswith("| silero | 32 | 0.42 (dev) | ") for line in lines)
+    assert any(line.startswith("| pyannote (non-causal) | n/a | 0.50 | ") for line in lines)
+    assert NOTE_THRESHOLDS in text
 
 
 def test_a_16k_table_has_no_resampler_column():
