@@ -121,6 +121,18 @@ def test_current_run_id_hashes_the_files_on_disk(tmp_path):
     assert len({first, second, third, fourth}) == 4
 
 
+def test_run_id_hashes_the_row_weights_sha256(tmp_path):
+    adapters = tmp_path / "adapters"
+    write_adapter(adapters, "vit", rows=[("vit", "{}"), ("vit-concat", "{}", {"weights_sha256": "cd" * 32})])
+    write_manifest_stub("librivad-medium")
+    plain, concat = load_rows(adapters)
+    renamed = replace(concat, name=plain.name)  # the name is hashed too, so only the weights hash may differ
+    assert current_run_id(renamed, "librivad-medium", 512) != current_run_id(plain, "librivad-medium", 512)
+    assert current_run_id(concat, "librivad-medium", 512) != current_run_id(plain, "librivad-medium", 512)
+    same = replace(renamed, weights_sha256=plain.weights_sha256)
+    assert current_run_id(same, "librivad-medium", 512) == current_run_id(plain, "librivad-medium", 512)
+
+
 def test_missing_lock_is_refused(tmp_path):
     adapters = tmp_path / "adapters"
     adapter = write_adapter(adapters, "silero")
