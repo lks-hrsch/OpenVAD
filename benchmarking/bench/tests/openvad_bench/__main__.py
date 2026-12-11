@@ -20,7 +20,7 @@ from adapters_support import write_adapter, write_manifest_stub
 from campaign_support import FakeCampaign, two_ccds
 from cli_support import ADAPTERS, make_scene
 from openvad_bench import __main__ as cli
-from openvad_bench import prepare, schedule, score, speed, systems
+from openvad_bench import paper_check, prepare, schedule, score, speed, systems
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
@@ -784,3 +784,32 @@ def test_speed_needs_no_accuracy_dataset_and_shows_no_peak_memory_without_one(mo
     assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
     line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
     assert line.split(" | ")[6] == "n/a"
+
+
+# check-librivad
+
+
+def test_check_librivad_exits_with_the_verdict(capsys):
+    paper = paper_check.load_paper()
+
+    def write(shift):
+        cells = [
+            {
+                "dataset": "librivad-small", "system": "librivad-vit", "chunk_samples": None, "causal": False,
+                "stratum_kind": score.CELL_KIND, "stratum": score.cell_value(noise, snr),
+                "auc": auc + shift, "auc_lo": auc + shift - 0.002, "auc_hi": auc + shift + 0.002,
+            }
+            for noise, values in paper["cells"].items()
+            for snr, auc in zip(paper["snr_db"], values, strict=True)
+        ]  # fmt: skip
+        results_dir().mkdir(parents=True, exist_ok=True)
+        score.results_frame(cells).write_parquet(results_dir() / "librivad-small.parquet")
+
+    assert cli.main(["check-librivad"]) == 2  # no results file
+    capsys.readouterr()
+    write(0.0)
+    assert cli.main(["check-librivad"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "reproduced"
+    write(0.01)
+    assert cli.main(["check-librivad"]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "not reproduced"

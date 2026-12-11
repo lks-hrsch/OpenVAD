@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
-from openvad_bench import prepare, schedule, score, speed, systems, topology
+from openvad_bench import paper_check, prepare, schedule, score, speed, systems, topology
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
 from openvad_bench_driver.digest import file_sha256
@@ -234,6 +234,10 @@ def cmd_speed(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_check_librivad(args: argparse.Namespace) -> int:
+    return paper_check.check(args.system)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m openvad_bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -266,6 +270,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("speed", help="time every causal row on librivad-small, two lanes, one per L3 group")
     selection(p)
+
+    p = sub.add_parser(
+        "check-librivad", help="compare librivad-small AUC per noise and SNR with the paper's Table 11(a)"
+    )
+    p.add_argument("--system", default="librivad-vit", metavar="ROW", help="a non-causal row (default: librivad-vit)")
     return parser
 
 
@@ -293,6 +302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     _check_flags(parser, args)
     handlers = {"prepare": cmd_prepare, "fetch": cmd_fetch, "verify": cmd_verify, "run": cmd_run, "speed": cmd_speed}
+    handlers["check-librivad"] = cmd_check_librivad
     previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
     try:
         for signum, handler in previous.items():  # as SystemExit, so that the children are taken down
