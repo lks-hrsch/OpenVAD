@@ -45,7 +45,7 @@ def mapped(request):
     """The logit probability of the given class-1 logits through each of torch's two sigmoid loops.
 
     torch evaluates the full blocks of a batch (32 elements on the AVX512 workstation, fewer on a narrower CPU) with a
-    vector exp and the batch's tail one element at a time with the scalar exp; the two differ by one float32 step at
+    vector exp and the batch's tail one element at a time with the scalar exp; the two differ by at most 1.2e-7 at
     about 4 percent of the points. A file's frames take both, so a limit of the map has to hold on each.
     """
 
@@ -76,6 +76,8 @@ def test_logit_probability_is_sigmoid_of_the_class_1_logit_over_8():
 def test_logit_variant_ranks_like_the_class_1_logit():
     l1 = np.sort(np.clip(np.random.default_rng(0).normal(0, 20, 10_000), -40, 40).astype(np.float32))
     p = logit_probability(logits(l1)).numpy()
+    # The seam between torch's vector and scalar loops (the tail of these 10 000 values) lies on the clipped 40.0
+    # plateau, where both loops agree, so this assertion does not cover the seam.
     assert (np.diff(p) >= 0).all()
     # Two logits tie when closer than the tie width, which reaches 1.4e-4 at 40 (module docstring), so not every
     # gap above 1e-4 separates.
