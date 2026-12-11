@@ -42,7 +42,7 @@ def test_run_scores_every_runnable_row_and_writes_the_results(monkeypatch, tmp_p
     expected = {("pyannote", None), ("silero", 512), ("webrtc-m0", 512), ("webrtc-m3", 512)}
     assert set(librivad.select("system", "chunk_samples").rows()) == expected
     openvad = pl.read_parquet(results_dir() / "openvad-medium.parquet")
-    assert set(openvad["stratum_kind"]) == {"all", "competing"}
+    assert set(openvad["stratum_kind"]) == {"all", "competing", "style"}
     lines = (results_dir() / "librivad-medium.md").read_text().splitlines()
     first_cells = [line.split(" | ")[0].removeprefix("| ") for line in lines if line.startswith("| ")]
     systems_in_order = [

@@ -23,6 +23,7 @@ from openvad_bench.score import (
     NOTE_FEWER_RUNS,
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
+    NOTE_STYLE,
     NOTE_TASK_DIFFERENCE,
     RESULT_SCHEMA,
     deter,
@@ -259,9 +260,70 @@ def test_threshold_free_intervals_stay_inside_0_and_1(tmp_path, monkeypatch):
     assert (row["p_miss_lo"], row["p_miss_hi"]) == (-0.1, 1.1)  # a rate's interval is not shifted, so not clipped
 
 
-def test_a_competing_stratum_without_files_is_left_out():
+def test_a_competing_stratum_without_files_is_left_out_and_the_style_stratum_stays():
     write_prepared("openvad-medium", openvad_files()[:6])
-    assert [s.kind for s in strata(load_prepared("openvad-medium"))] == ["all"]
+    assert [s.kind for s in strata(load_prepared("openvad-medium"))] == ["all", "style"]
+
+
+def source_files(*sources: str) -> list[FakeFile]:
+    """One file of every source in `sources`, plus a second one of `mls`; 40 frames, speech in frames 10 to 29."""
+    names = [*sources, *(["mls"] if "mls" in sources else [])]
+    return [
+        FakeFile(f"{source}/{i}", f"{source}:{i}", labels_of(masked=False), np.zeros(40, bool), source)
+        for i, source in enumerate(names)
+    ]
+
+
+STYLE_SOURCES = ("mls", "ami", "callhome", "voices", "speech-commands")
+
+
+def style_masks(files: list[FakeFile]) -> tuple[dict[str, np.ndarray], list[str]]:
+    write_prepared("openvad-medium", files)
+    prepared = load_prepared("openvad-medium")
+    sources = prepared.manifest["source"].to_list()
+    return {s.value: s.files for s in strata(prepared) if s.kind == "style"}, sources
+
+
+def test_read_and_spontaneous_strata_follow_the_source_groups():
+    masks, sources = style_masks(source_files(*STYLE_SOURCES))
+    assert list(masks) == ["read", "spontaneous"]
+    assert [s for s, m in zip(sources, masks["read"], strict=True) if m] == ["mls", "mls"]
+    assert sorted(s for s, m in zip(sources, masks["spontaneous"], strict=True) if m) == ["ami", "callhome"]
+
+
+def test_sources_in_neither_group_stay_in_all_only():
+    write_prepared("openvad-medium", source_files(*STYLE_SOURCES))
+    prepared = load_prepared("openvad-medium")
+    masks = {(s.kind, s.value): s.files for s in strata(prepared)}
+    for source in ("voices", "speech-commands"):
+        mine = prepared.manifest["source"].to_numpy() == source
+        assert mine.sum() == 1
+        assert masks[("all", "all")][mine].all()
+        assert not masks[("style", "read")][mine].any()
+        assert not masks[("style", "spontaneous")][mine].any()
+
+
+def test_a_group_without_files_has_no_stratum():
+    masks, _ = style_masks(source_files("mls"))
+    assert list(masks) == ["read"]
+
+
+def test_librivad_medium_has_no_style_strata():
+    write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
+    assert "style" not in {s.kind for s in strata(load_prepared("librivad-medium"))}
+
+
+def test_the_style_rows_and_tables_are_scored_and_printed(tmp_path):
+    files = source_files(*STYLE_SOURCES)
+    frame = run_and_score(tmp_path, "openvad-medium", files, perfect, make_row("silero"))
+    rows = by_stratum(frame)
+    assert list(rows) == [("all", "all"), ("style", "read"), ("style", "spontaneous")]
+    assert (rows[("style", "read")]["n_files"], rows[("style", "spontaneous")]["n_files"]) == (2, 2)
+    assert math.isfinite(rows[("style", "read")]["auc"])
+    text = render_markdown("openvad-medium", frame)
+    assert "## AUC by read or spontaneous" in text.splitlines()
+    assert "| System | Chunk (ms) | read | spontaneous |" in text.splitlines()
+    assert NOTE_STYLE in text
 
 
 @pytest.fixture
@@ -438,9 +500,9 @@ def test_competing_stratum_reports_bg_far_and_competing_miss(tmp_path):
         tmp_path, "openvad-medium", openvad_files(), competing_probs, make_row("silero"), resamples=400
     )
     rows = by_stratum(frame)
-    assert list(rows) == [("all", "all"), ("competing", "competing")]
+    assert list(rows) == [("all", "all"), ("style", "read"), ("competing", "competing")]
     everything, competing = rows[("all", "all")], rows[("competing", "competing")]
-    assert everything["n_files"] == 10
+    assert (everything["n_files"], rows[("style", "read")]["n_files"]) == (10, 10)
     assert math.isnan(everything["bg_far"])
     assert competing["n_files"] == 4
     assert (competing["bg_far"], competing["competing_miss"]) == pytest.approx((0.5, 0.25))
@@ -802,6 +864,22 @@ def test_markdown_has_one_table_per_stratum_kind():
     assert "| System | Chunk (ms) | Babble | Noise1 |" in lines
     assert "| silero | 32 | 0.988 [0.981, 0.992] | 0.988 [0.981, 0.992] |" in lines
     assert "| silero | 32 | 0.021 [0.018, 0.025] | 0.021 [0.018, 0.025] |" in lines
+
+
+def test_the_stratum_tables_print_for_a_dataset_that_is_not_librivad():
+    frame = results_frame(
+        [
+            rich_row("silero", 512, dataset="openvad-medium"),
+            *(
+                rich_row("silero", 512, dataset="openvad-medium", kind="style", stratum=v)
+                for v in ("spontaneous", "read")
+            ),
+        ]
+    )
+    lines = render_markdown("openvad-medium", frame).splitlines()
+    assert "## AUC by read or spontaneous" in lines
+    assert "## P_miss by read or spontaneous" in lines
+    assert "| System | Chunk (ms) | read | spontaneous |" in lines
 
 
 def test_markdown_stratum_columns_are_in_their_own_order():

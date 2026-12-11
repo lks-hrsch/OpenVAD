@@ -106,7 +106,17 @@ NOTE_BOUNDARIES = (
     "200 ms early and stayed off before the reference offset) are counted and not timed; other offsets are timed from "
     "where the detector turns off for good."
 )
+NOTE_STYLE = (
+    "Read sources: MLS, Common Voice, FLEURS, SWC, LibriVAD. Spontaneous sources: AMI, CallHome, VoxPopuli (its place "
+    "in this group is an assumption). VOiCES and Speech Commands are in neither group. The pooled number stays the "
+    "headline."
+)
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
+
+
+# the manifest's `source` names; VoxPopuli's place is an assumption, voices and speech-commands are in neither group
+READ_SOURCES = ("mls", "common-voice", "fleurs", "swc", "librivad")
+SPONTANEOUS_SOURCES = ("ami", "callhome", "voxpopuli")
 
 
 @dataclass(frozen=True)
@@ -209,6 +219,11 @@ def strata(prepared: Prepared) -> list[Stratum]:
         concat = prepared.manifest["concat"].to_numpy()
         out += [Stratum("concat", name, m) for name, m in (("plain", ~concat), ("concat", concat)) if m.any()]
     elif family(prepared.dataset) == "openvad-medium":
+        source = prepared.manifest["source"]
+        for name, group in (("read", READ_SOURCES), ("spontaneous", SPONTANEOUS_SOURCES)):
+            files = source.is_in(group).to_numpy()
+            if files.any():
+                out.append(Stratum("style", name, files))
         talker_frames = np.bincount(prepared.frame_file, weights=prepared.competing, minlength=n_files)
         if talker_frames.any():
             out.append(Stratum("competing", "competing", talker_frames > 0))
@@ -511,6 +526,7 @@ _STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
     ("noise", "noise", str),
     ("snr_db", "SNR (dB)", int),
     ("concat", "plain or concatenated", ("plain", "concat").index),
+    ("style", "read or spontaneous", ("read", "spontaneous").index),
 )
 
 
@@ -549,26 +565,25 @@ def render_markdown(
         ([*_system_cells(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)] for r in overall),
     )
     lines += ["", NOTE_BOUNDARIES]
-    if base == "librivad-medium":
-        for kind, title, value_order in _STRATUM_TABLES:
-            of_kind = [r for r in rows if r["stratum_kind"] == kind]
-            if not of_kind:
-                continue
-            values = sorted({r["stratum"] for r in of_kind}, key=value_order)
-            cells = {(r["system"], r["chunk_samples"], r["stratum"]): r for r in of_kind}
-            units = {(r["system"], r["chunk_samples"]): r for r in of_kind}  # keeps the row order
-            for metric, label in (("auc", "AUC"), ("p_miss", "P_miss")):
-                lines += ["", f"## {label} by {title}"]
-                lines += _table(
-                    values,
-                    (
-                        [
-                            *_system_cells(r),
-                            *(_interval(cells[*unit, v], metric) if (*unit, v) in cells else "n/a" for v in values),
-                        ]
-                        for unit, r in units.items()
-                    ),
-                )
+    for kind, title, value_order in _STRATUM_TABLES:
+        of_kind = [r for r in rows if r["stratum_kind"] == kind]
+        if not of_kind:
+            continue
+        values = sorted({r["stratum"] for r in of_kind}, key=value_order)
+        cells = {(r["system"], r["chunk_samples"], r["stratum"]): r for r in of_kind}
+        units = {(r["system"], r["chunk_samples"]): r for r in of_kind}  # keeps the row order
+        for metric, label in (("auc", "AUC"), ("p_miss", "P_miss")):
+            lines += ["", f"## {label} by {title}"]
+            lines += _table(
+                values,
+                (
+                    [
+                        *_system_cells(r),
+                        *(_interval(cells[*unit, v], metric) if (*unit, v) in cells else "n/a" for v in values),
+                    ]
+                    for unit, r in units.items()
+                ),
+            )
     competing = [r for r in rows if r["stratum_kind"] == "competing"]
     if competing:
         lines += ["", "## Competing talker"]
@@ -581,6 +596,8 @@ def render_markdown(
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
     if base == "librivad-medium":
         notes.append(NOTE_LIBRIVAD_INTERVALS)
+    if any(r["stratum_kind"] == "style" for r in rows):
+        notes.append(NOTE_STYLE)
     if notes:
         lines += ["", "## Notes", "", *(f"- {note}" for note in notes)]
     return "\n".join(lines) + "\n"
