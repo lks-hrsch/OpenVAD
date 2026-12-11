@@ -3,7 +3,17 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""python -m openvad_bench: prepare, fetch, verify, run and speed."""
+"""python -m openvad_bench <command>.
+
+Commands:
+    prepare         write the manifest, labels and audio cache of a dataset
+    fetch           download the pinned weights of a row
+    verify          check that a row's end_sample is honest on real audio
+    run             predict, then score, every row on the accuracy datasets
+    speed           time every causal row on librivad-small, two lanes, one per L3 group
+    check-librivad  compare librivad-small AUC per noise and SNR with the paper's Table 11(a)
+    backfill-meta   add the static fields to the meta.json of the current runs
+"""
 
 import argparse
 import logging

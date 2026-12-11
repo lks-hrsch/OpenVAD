@@ -5,6 +5,7 @@
 
 import statistics
 
+import polars as pl
 import pytest
 
 from openvad_bench.paper_check import (
@@ -13,6 +14,7 @@ from openvad_bench.paper_check import (
     SEPARATE,
     TOL_MEAN,
     WIDEN,
+    IncompleteError,
     check,
     compare,
     load_paper,
@@ -40,9 +42,9 @@ def row(noise, snr, auc, spread=0.002, **extra):
     } | extra  # fmt: skip
 
 
-def rows(auc_of, spread=0.002, *, skip=(), extra=()):
-    """The 54 cell rows of the non-causal system, `auc_of(noise, snr)` each, as a results frame."""
-    cells = [row(n, s, auc_of(n, s), spread) for n in NOISES if n not in skip for s in SNRS]
+def rows(auc_of, spread=0.002, *, skip=(), extra=(), **cell):
+    """The 54 cell rows of the non-causal system, `auc_of(noise, snr)` each, as a results frame; `cell` sets columns."""
+    cells = [row(n, s, auc_of(n, s), spread, **cell) for n in NOISES if n not in skip for s in SNRS]
     return results_frame([*cells, *extra])
 
 
@@ -133,21 +135,78 @@ def test_babble_is_reported_separately():
     assert "Babble" not in next(line for line in lines if line.startswith("noise means"))
 
 
-def test_missing_cells_are_exit_2_naming_the_commands(capsys):
-    write(rows(paper_value, skip=("Domestic",)))
-    assert check(SYSTEM) == 2
-    assert capsys.readouterr().err.strip() == (
-        "librivad-small: 6 of 54 cells missing for librivad-vit; "
+def test_missing_cells_are_exit_2_naming_the_commands_and_the_first_cells(capsys):
+    first = (
+        "librivad-small: {n} of 54 cells missing for librivad-vit; "
         "run: just bench-prepare librivad-small && just bench --system librivad-vit --dataset librivad-small"
     )
+    first_keys = [cell_value(n, s) for n in PAPER["cells"] for s in SNRS][:5]
+    all_missing = ["first missing: " + ", ".join(first_keys) + ", ..."]
+
+    write(rows(paper_value, skip=("Domestic",)))  # more than five missing: capped, with the ellipsis
+    assert check(SYSTEM) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    domestic = [cell_value("Domestic", s) for s in SNRS[:5]]
+    assert captured.err.splitlines() == [first.format(n=6), "first missing: " + ", ".join(domestic) + ", ..."]
+
+    write(rows(paper_value).filter(pl.col("stratum") != cell_value("Nature", 20)))  # at most five: no ellipsis
+    assert check(SYSTEM) == 2
+    assert capsys.readouterr().err.splitlines() == [first.format(n=1), f"first missing: {cell_value('Nature', 20)}"]
+
+    nature = [cell_value("Nature", s) for s in SNRS]
+    write(rows(paper_value).filter(~pl.col("stratum").is_in(nature[1:])))  # exactly five: the cap, still no ellipsis
+    assert check(SYSTEM) == 2
+    assert capsys.readouterr().err.splitlines() == [first.format(n=5), "first missing: " + ", ".join(nature[1:])]
 
     write(rows(paper_value).drop("collar_s"))  # a results file of an older schema counts as none
     assert check(SYSTEM) == 2
-    assert "54 of 54 cells missing" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines() == [first.format(n=54), *all_missing]
 
     (results_dir() / "librivad-small.parquet").unlink()
     assert check(SYSTEM) == 2
-    assert "54 of 54 cells missing" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines() == [first.format(n=54), *all_missing]
+
+
+def test_the_report_names_the_judged_run_and_labels_after_the_paper_line():
+    lines = report(compare(rows(paper_value, run_id="run-1", labels_sha256="abc123"), SYSTEM), SYSTEM).splitlines()
+    assert lines[1].startswith("paper:")
+    assert lines[2] == "judged: run_id run-1, labels_sha256 abc123"
+    assert lines[-1] == "reproduced"
+
+
+def test_a_frame_without_run_and_labels_prints_none():
+    lines = report(compare(rows(paper_value), SYSTEM), SYSTEM).splitlines()
+    assert lines[2] == "judged: run_id none, labels_sha256 none"
+
+
+def test_one_run_id_is_judged_and_printed(capsys):
+    write(rows(paper_value, run_id="run-1", labels_sha256="abc123"))
+    assert check(SYSTEM) == 0
+    assert "judged: run_id run-1, labels_sha256 abc123" in capsys.readouterr().out
+
+
+def test_cells_of_more_than_one_run_are_exit_2_naming_the_run_ids(capsys):
+    mixed = pl.concat([
+        rows(paper_value, skip=NOISES[1:], run_id="run-b"),  # Babble
+        rows(paper_value, skip=NOISES[:1], run_id="run-a"),
+    ])  # fmt: skip
+    with pytest.raises(IncompleteError):
+        compare(mixed, SYSTEM)
+    write(mixed)
+    assert check(SYSTEM) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "run-a, run-b" in captured.err
+    assert (
+        "just bench --system librivad-vit --dataset librivad-small --force (discards the finished run" in captured.err
+    )
+
+
+def test_a_null_run_id_next_to_a_real_one_is_more_than_one_run(capsys):
+    write(pl.concat([rows(paper_value, skip=NOISES[1:]), rows(paper_value, skip=NOISES[:1], run_id="run-a")]))
+    assert check(SYSTEM) == 2
+    assert "none, run-a" in capsys.readouterr().err
 
 
 def test_the_report_prints_the_citation_and_the_verdict_line():
