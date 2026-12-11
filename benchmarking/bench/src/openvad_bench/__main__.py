@@ -119,14 +119,17 @@ def _score(
             )
         run_ids = score.scored_run_ids(dataset)
         stored = score.scored_settings(dataset)
+        strata_at = score.scored_strata_thresholds(dataset)
         due = []
         for job in finished:
             key = (job.row.name, job.chunk_samples)
             todo = thresholds.settings_for(entries, job.row, dataset)
+            strata_wanted = job.row.default_threshold if todo[0].threshold is None else todo[0].threshold
             if (
                 job.out_dir in ran
                 or run_ids.get(key, (None, None))[0] != job.run_id
                 or stored.get(key) != thresholds.wanted(job.row, todo)
+                or strata_at.get(key, strata_wanted) != strata_wanted  # the strata hold the first setting's threshold
             ):
                 due.append((job, todo))
         if not due:

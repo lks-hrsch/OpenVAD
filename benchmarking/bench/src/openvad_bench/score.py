@@ -438,16 +438,18 @@ def _stored(dataset: str) -> pl.DataFrame | None:
     return frame if _is_current(frame) else None
 
 
-def _primary(dataset: str) -> pl.DataFrame:
-    """The rows of the primary pass: stratum `all`, no collar; one per threshold a run was scored at."""
+def _primary(dataset: str, *, all_stratum: bool = True) -> pl.DataFrame:
+    """The rows of the primary pass (no collar): those of stratum `all`, one per threshold a run was scored at, or
+    with `all_stratum=False` those of every other stratum."""
     stored = _stored(dataset)
     return (results_frame([]) if stored is None else stored).filter(
-        (pl.col("stratum_kind") == "all") & (pl.col("collar_s") == 0.0)
+        ((pl.col("stratum_kind") == "all") == all_stratum) & (pl.col("collar_s") == 0.0)
     )
 
 
 def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], tuple[str, float]]:
-    """(system, chunk size) -> (run id, threshold) of the primary pass: stratum `all`, no collar."""
+    """(system, chunk size) -> (run id, threshold) of the primary pass: stratum `all`, no collar. Read for the run id
+    only: the threshold is one of the stored ones when a run has two `all` rows."""
     columns = _primary(dataset).select("system", "chunk_samples", "run_id", "threshold")
     return {(system, chunk): (run, threshold) for system, chunk, run, threshold in columns.iter_rows()}
 
@@ -460,6 +462,18 @@ def scored_settings(dataset: str) -> dict[tuple[str, int | None], frozenset[tupl
     ):
         found.setdefault((system, chunk), set()).add((threshold, source))
     return {key: frozenset(pairs) for key, pairs in found.items()}
+
+
+def scored_strata_thresholds(dataset: str) -> dict[tuple[str, int | None], float]:
+    """(system, chunk size) -> the threshold of the strata other than `all` (no collar); absent without such rows,
+    NaN if they were scored at different thresholds, which only a stale file has: the run is due then."""
+    found: dict[tuple[str, int | None], float] = {}
+    for system, chunk, threshold in (
+        _primary(dataset, all_stratum=False).select("system", "chunk_samples", "threshold").iter_rows()
+    ):
+        key = (system, chunk)
+        found[key] = threshold if found.get(key, threshold) == threshold else NAN
+    return found
 
 
 def write_results(

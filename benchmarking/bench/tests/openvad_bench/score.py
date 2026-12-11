@@ -37,6 +37,7 @@ from openvad_bench.score import (
     score_run,
     scored_run_ids,
     scored_settings,
+    scored_strata_thresholds,
     speed_frame,
     strata,
     write_results,
@@ -845,6 +846,35 @@ def test_scored_settings_read_the_primary_all_rows_only():
     write_results("librivad-medium", [results_frame(rows)])
     assert scored_settings("librivad-medium") == {("silero", 512): frozenset({(0.4, "dev")})}
     assert scored_settings("openvad-medium") == {}  # no file
+
+
+def test_scored_strata_thresholds_give_the_threshold_of_the_strata_of_each_run():
+    rows = [
+        rich_row("silero", 512, threshold=0.42, threshold_source="dev"),
+        rich_row("silero", 512, threshold=0.35, threshold_source="dev"),  # a second `all` row: not a stratum
+        rich_row("silero", 512, kind="noise", stratum="Babble", threshold=0.42, threshold_source="dev"),
+        rich_row("silero", 512, kind="snr_db", stratum="0", threshold=0.42, threshold_source="dev"),
+        rich_row("silero", 512, kind="noise", stratum="Babble", threshold=0.9, collar_s=0.25),  # the collar pass
+        rich_row("pyannote", None, causal=False),  # no stratum row: absent
+    ]
+    write_results("librivad-medium", [results_frame(rows)])
+    assert scored_strata_thresholds("librivad-medium") == {("silero", 512): 0.42}
+    assert scored_strata_thresholds("openvad-medium") == {}  # no file
+
+
+def test_scored_strata_at_two_thresholds_read_as_nan_so_that_the_run_is_due():
+    rows = [
+        rich_row("silero", 512, kind="noise", stratum="Babble", threshold=0.42),
+        rich_row("silero", 512, kind="snr_db", stratum="0", threshold=0.35),
+        rich_row("silero", 512, kind="concat", stratum="plain", threshold=0.42),
+    ]
+    write_results("librivad-medium", [results_frame(rows)])
+    assert math.isnan(scored_strata_thresholds("librivad-medium")[("silero", 512)])
+
+
+def test_scored_strata_thresholds_read_a_file_that_is_not_current_as_empty():
+    write_v1_results()
+    assert scored_strata_thresholds("librivad-medium") == {}
 
 
 def test_scored_settings_read_a_file_that_is_not_current_as_empty():

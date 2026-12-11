@@ -416,6 +416,66 @@ def test_a_second_threshold_for_a_dataset_adds_an_all_row_only(monkeypatch, tmp_
     assert len(scene.scored) == 2
 
 
+def test_swapping_the_transferred_and_own_values_rescores_the_strata(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    base = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds"]
+    first = write_thresholds(tmp_path, (0.42, None), (0.35, "librivad-medium"))
+    assert cli.main([*base, str(first)]) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    swapped = tmp_path / "swapped.toml"
+    swapped.write_text(write_thresholds(tmp_path, (0.35, None), (0.42, "librivad-medium")).read_text())
+    assert cli.main([*base, str(swapped)]) == 0  # the `all` rows hold the same two thresholds, the strata do not
+    assert (len(scene.launched), len(scene.scored)) == (1, 4)
+    assert sorted(silero_all_rows("librivad-medium")["threshold"]) == [0.35, 0.42]
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    strata = frame.filter(pl.col("stratum_kind") != "all")
+    assert strata.height > 0
+    assert strata["threshold"].unique().to_list() == [0.35]
+    assert cli.main([*base, str(swapped)]) == 0
+    assert len(scene.scored) == 4
+
+
+def test_an_own_threshold_alone_is_scored_once(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = write_thresholds(tmp_path, (0.35, "librivad-medium"))
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds", str(file)]
+    assert cli.main(args) == 0
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 1)
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame["threshold"].unique().to_list() == [0.35]  # every stratum, the `all` one too
+    assert frame["threshold_source"].unique().to_list() == ["dev"]
+
+
+def test_a_threshold_equal_to_the_default_is_rescored_once_as_a_dev_threshold(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+    with_file = [*args, "--thresholds", str(write_thresholds(tmp_path, (0.5, None)))]
+    assert cli.main(with_file) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "dev")]
+    assert cli.main(with_file) == 0
+    assert len(scene.scored) == 2
+
+
+def test_an_entry_for_a_row_that_is_not_selected_is_checked_and_not_applied(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = tmp_path / "thresholds.toml"
+    file.write_text('[[threshold]]\nsystem = "pyannote"\nversion = "9.9"\nvalue = 0.3\n')
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds", str(file)]
+    with pytest.raises(SystemExit, match="tune again"):  # stale, though pyannote is not selected
+        cli.main(args)
+    assert scene.launched == []
+    file.write_text('[[threshold]]\nsystem = "pyannote"\nversion = "1.0"\nvalue = 0.3\n')
+    assert cli.main(args) == 0
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert set(frame["system"]) == {"silero"}
+    assert frame["threshold"].unique().to_list() == [0.5]
+    assert frame["threshold_source"].unique().to_list() == ["default"]
+
+
 def test_a_thresholds_file_for_a_dataset_leaves_the_other_one_at_the_default(monkeypatch, tmp_path):
     scene = make_scene(monkeypatch, tmp_path)
     file = write_thresholds(tmp_path, (0.35, "librivad-medium"))
@@ -428,7 +488,7 @@ def test_a_thresholds_file_for_a_dataset_leaves_the_other_one_at_the_default(mon
 def test_a_bad_thresholds_file_stops_before_any_job(monkeypatch, tmp_path):
     scene = make_scene(monkeypatch, tmp_path)
     absent = tmp_path / "absent.toml"
-    with pytest.raises(SystemExit, match=str(absent)):
+    with pytest.raises(SystemExit, match="No such file"):
         cli.main(["run", "--thresholds", str(absent)])
     other_version = tmp_path / "other-version.toml"
     other_version.write_text('[[threshold]]\nsystem = "silero"\nversion = "9.9"\nvalue = 0.3\n')

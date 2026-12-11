@@ -3,6 +3,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import re
+
 import pytest
 
 from adapters_support import make_row
@@ -53,13 +55,13 @@ def test_a_file_without_entries_has_none(tmp_path):
 
 def test_a_missing_file_is_an_error_naming_the_path(tmp_path):
     path = tmp_path / "absent.toml"
-    with pytest.raises(SystemExit, match=str(path)):
+    with pytest.raises(SystemExit, match=f"{re.escape(str(path))}: No such file"):  # the path is in every message
         load_thresholds(path, ROWS)
 
 
 def test_a_file_that_is_not_toml_is_an_error_naming_the_path(tmp_path):
     path = write(tmp_path, "[[threshold]\n")
-    with pytest.raises(SystemExit, match=str(path)):
+    with pytest.raises(SystemExit, match=f"{re.escape(str(path))}: Expected"):
         load_thresholds(path, ROWS)
 
 
@@ -67,15 +69,15 @@ ENTRY = 'system = "silero"\nversion = "1.0"\nvalue = 0.3\n'
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "key"),
     [
-        f"[[threshold]]\n{ENTRY}tuned = true\n",  # a key the entry does not have
-        f"[[thresholds]]\n{ENTRY}",  # a misspelt table would otherwise be an empty file
-        f"top = 1\n[[threshold]]\n{ENTRY}",
+        (f"[[threshold]]\n{ENTRY}tuned = true\n", "tuned"),  # a key the entry does not have
+        (f"[[thresholds]]\n{ENTRY}", "thresholds"),  # a misspelt table would otherwise be an empty file
+        (f"top = 1\n[[threshold]]\n{ENTRY}", "top"),
     ],
 )
-def test_an_unknown_key_is_an_error(tmp_path, text):
-    with pytest.raises(SystemExit, match="unknown key"):
+def test_an_unknown_key_is_an_error(tmp_path, text, key):
+    with pytest.raises(SystemExit, match=f"unknown key '{key}'"):
         load_thresholds(write(tmp_path, text), ROWS)
 
 
@@ -94,20 +96,22 @@ def test_an_unknown_system_is_an_error_listing_the_known_names(tmp_path):
 
 def test_an_entry_for_a_binary_row_is_an_error(tmp_path):
     text = '[[threshold]]\nsystem = "webrtc-m0"\nversion = "1.0"\nvalue = 0.3\n'
-    with pytest.raises(SystemExit, match=r"webrtc-m0.*binary"):
+    with pytest.raises(SystemExit, match="'webrtc-m0' is a binary system"):
         load_thresholds(write(tmp_path, text), ROWS)
 
 
 def test_an_entry_of_another_version_is_an_error(tmp_path):
     text = '[[threshold]]\nsystem = "pyannote"\nversion = "1.0"\nvalue = 0.3\n'
-    with pytest.raises(SystemExit, match=r"pyannote.*version '1\.0'.*'2\.0'.*tune again"):
+    with pytest.raises(
+        SystemExit, match=r"threshold of 'pyannote' is for version '1\.0', the row is at '2\.0'; tune again"
+    ):
         load_thresholds(write(tmp_path, text), ROWS)
 
 
 @pytest.mark.parametrize("value", ["-0.1", "1.5", "true", "false", '"0.3"', "nan", "inf", "[0.3]"])
 def test_a_value_outside_0_to_1_is_an_error(tmp_path, value):
     text = f'[[threshold]]\nsystem = "silero"\nversion = "1.0"\nvalue = {value}\n'
-    with pytest.raises(SystemExit, match="value"):
+    with pytest.raises(SystemExit, match="value must be a number in"):
         load_thresholds(write(tmp_path, text), ROWS)
 
 
@@ -120,7 +124,7 @@ def test_the_end_points_are_valid(tmp_path, value):
 @pytest.mark.parametrize("dataset", ["", 'dataset = "librivad-medium"\n'])
 def test_two_entries_for_one_system_and_dataset_are_an_error(tmp_path, dataset):
     entry = f'[[threshold]]\nsystem = "silero"\nversion = "1.0"\n{dataset}value = 0.3\n'
-    with pytest.raises(SystemExit, match="twice"):
+    with pytest.raises(SystemExit, match="listed twice"):
         load_thresholds(write(tmp_path, entry + entry), ROWS)
 
 
