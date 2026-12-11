@@ -756,6 +756,27 @@ def test_the_results_state_the_resamples_used(monkeypatch, tmp_path):
     assert "(20 resamples" in (results_dir() / "librivad-medium.md").read_text()
 
 
+def test_score_passes_the_non_default_rows_as_check_variants(monkeypatch, tmp_path):
+    adapters = {  # `causal` is the adapter's: each has a default row and one with `default = false`
+        "pyannote": {"causal": False, "rows": [("pyannote", "{}"), ("pyannote-check", "{ check = true }", False)]},
+        "silero": {"rows": [("silero", "{}"), ("silero-check", "{ check = true }", False)]},
+    }
+    make_scene(monkeypatch, tmp_path, adapters=adapters)
+    checks = ["--system", "pyannote-check", "--system", "silero-check"]
+    assert cli.main(["run", *checks, "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    # the default rows are scored by a second command: the table is rewritten with the check rows of the first
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    text = (results_dir() / "librivad-medium.md").read_text()
+    first_cells = {line.split(" | ")[0].removeprefix("| ") for line in text.splitlines() if line.startswith("| ")}
+    assert {c for c in first_cells if c.startswith(("pyannote", "silero"))} == {
+        "pyannote (non-causal)",  # a non-causal default row: not marked
+        "pyannote-check (non-causal) (check variant)",  # non-causal and `default = false`: marked
+        "silero",
+        "silero-check",  # `default = false` but causal: not marked
+    }
+    assert text.count(score.NOTE_CHECK_VARIANT) == 1
+
+
 # signals and processes (real children)
 
 _FRONT = """
