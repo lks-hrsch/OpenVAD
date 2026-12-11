@@ -607,15 +607,18 @@ def test_write_results_over_an_old_file_starts_from_nothing():
 
 def test_dropping_the_results_of_a_run_from_an_old_file_changes_nothing():
     write_v1_results()
+    path = results_dir() / "librivad-medium.parquet"
+    before = pl.read_parquet(path)
     drop_run_results("librivad-medium", "silero", 512)
-    assert "collar_s" not in pl.read_parquet(results_dir() / "librivad-medium.parquet").columns
+    assert before.height == 4
+    assert pl.read_parquet(path).equals(before)  # not even the silero rows went: the file is read as empty
     assert scored_run_ids("librivad-medium") == {}
 
 
 def test_scored_run_ids_carry_the_threshold_and_ignore_the_collar_pass():
-    rows = [
+    rows = [  # the collar row differs and comes last, so it would win the key if the filter let it through
         rich_row("silero", 512, run_id="r1", threshold=0.4),
-        rich_row("silero", 512, run_id="r1", threshold=0.4, collar_s=0.25),
+        rich_row("silero", 512, run_id="r2", threshold=0.9, collar_s=0.25),
     ]
     write_results("librivad-medium", [results_frame(rows)])
     assert scored_run_ids("librivad-medium") == {("silero", 512): ("r1", 0.4)}
