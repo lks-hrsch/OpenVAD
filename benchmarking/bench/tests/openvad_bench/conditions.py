@@ -1,0 +1,95 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import numpy as np
+import pytest
+
+from openvad_bench.conditions import STOPBAND_EDGE_HZ, render
+from openvad_train.dataset import narrowband
+
+
+def band_limited_noise(seconds: float = 2.0, top_hz: float = 3000.0, seed: int = 0) -> np.ndarray:
+    n = int(16_000 * seconds)
+    spectrum = np.fft.rfft(np.random.default_rng(seed).standard_normal(n))
+    spectrum[np.fft.rfftfreq(n, 1 / 16_000) > top_hz] = 0
+    x = np.fft.irfft(spectrum, n)
+    return (x / x.std() * 0.1).astype(np.float32)
+
+
+def lag_of(reference: np.ndarray, other: np.ndarray) -> int:
+    """The integer lag by which `other` trails `reference`."""
+    n = len(reference)
+    corr = np.fft.irfft(np.fft.rfft(other) * np.conj(np.fft.rfft(reference)), n)
+    lag = int(np.argmax(corr))
+    return lag - n if lag >= n // 2 else lag
+
+
+def band_energy(a: np.ndarray, low: float = STOPBAND_EDGE_HZ, high: float = 8000.0) -> float:
+    """Energy of the Hann-windowed spectrum in [low, high] Hz; the window keeps passband leakage out of the stopband."""
+    spectrum = np.abs(np.fft.rfft(a * np.hanning(len(a)))) ** 2
+    freqs = np.fft.rfftfreq(len(a), 1 / 16_000)
+    return float(spectrum[(freqs >= low) & (freqs <= high)].sum())
+
+
+def test_resample_only_lags_by_the_label_shift():  # pins the premise of the advance
+    x = band_limited_noise()
+    assert lag_of(x, narrowband.resample_only(x)) == narrowband.label_shift_samples() == 66
+
+
+@pytest.mark.parametrize("condition", ["8k", "tel"])
+def test_rendered_audio_has_cross_correlation_lag_zero_with_its_input(condition):
+    x = band_limited_noise()
+    assert lag_of(x, render(x, condition, "f/1")) == 0
+
+
+def test_8k_render_is_the_resampler_advanced_by_the_lag_with_a_zero_tail():
+    x = band_limited_noise()
+    lag = narrowband.label_shift_samples()
+    expected = np.concatenate([narrowband.resample_only(x)[lag:], np.zeros(lag, np.float32)])
+    assert np.array_equal(render(x, "8k", "f/1"), expected)
+
+
+def test_8k_render_is_silent_above_the_stopband_edge():
+    x = np.random.default_rng(0).standard_normal(64_000).astype(np.float32) * 0.1
+    y = render(x, "8k", "f/1")
+    assert band_energy(y) / band_energy(x) < 1e-6  # two 70 dB stages; expected about 2e-7
+    assert 0.95 < band_energy(y, 0, 3000) / band_energy(x, 0, 3000) < 1.05
+
+
+def test_render_keeps_length_and_dtype_and_leaves_the_input_alone():
+    x = band_limited_noise()[:16_001]  # odd length: the round trip gains a sample
+    before = x.copy()
+    y = render(x, "8k", "f/1")
+    assert (y.shape, y.dtype) == (x.shape, np.float32)
+    assert np.array_equal(x, before)
+
+
+def test_audio_not_longer_than_the_lag_renders_silence():
+    y = render(np.full(40, 0.3, np.float32), "8k", "f/1")
+    assert y.shape == (40,)
+    assert not y.any()
+
+
+def test_an_unknown_or_unrendered_condition_is_an_error():
+    for name in ("16k", "8k-native", "band"):
+        with pytest.raises(ValueError, match="condition"):
+            render(band_limited_noise(), name, "f/1")
+
+
+@pytest.mark.parametrize("condition", ["8k", "tel"])
+@pytest.mark.parametrize("length", [40, 16_000])  # not longer than the lag, and longer
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_non_finite_audio_is_an_error_short_or_long(condition, length, bad):
+    x = np.full(length, 0.1, np.float32)
+    x[length // 2] = bad
+    with pytest.raises(ValueError, match="non-finite"):
+        render(x, condition, "f/1")
+
+
+def test_full_scale_audio_renders_finite_float32_of_the_inputs_length_in_tel():
+    x = np.tile(np.array([1.0, -1.0, 1.5, -1.5, 0.0], np.float32), 800)  # the G.711 round trip clips beyond [-1, 1]
+    y = render(x, "tel", "f/1")
+    assert (y.shape, y.dtype) == (x.shape, np.float32)
+    assert np.isfinite(y).all()
