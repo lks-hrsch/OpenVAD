@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 from adapters_support import make_row
-from openvad_bench import bootstrap
+from openvad_bench import bootstrap, metrics
 from openvad_bench.datasets import DATASETS, Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.score import (
@@ -25,6 +25,7 @@ from openvad_bench.score import (
     NOTE_NON_CAUSAL,
     NOTE_TASK_DIFFERENCE,
     RESULT_SCHEMA,
+    deter,
     drop_run_results,
     drop_stale_results,
     load_prepared,
@@ -674,17 +675,31 @@ THRESHOLD_FREE = "0.988 [0.981, 0.992] | 0.970 [0.963, 0.977] | 0.051 [0.043, 0.
 RATES = "0.021 [0.018, 0.025] | 0.031 [0.027, 0.035] | 0.934 [0.929, 0.939] | 0.513"
 
 
+def test_deter_equals_the_error_count_over_the_speech_count():
+    c = metrics.Confusion(tp=6, fp=1, tn=9, fn=2)
+    assert deter(metrics.p_miss(c), metrics.p_fa(c), metrics.prior(c)) == pytest.approx(3 / 8)  # (fn + fp) / (tp + fn)
+
+
+def test_deter_is_nan_without_a_prior_or_a_false_alarm_rate():
+    assert math.isnan(deter(0.1, 0.1, 0.0))
+    assert math.isnan(deter(0.1, math.nan, 0.5))
+
+
 def test_markdown_marks_non_causal_and_prints_na():
     frame = results_frame(
         [rich_row("pyannote", None, causal=False), rich_row("silero", 512), rich_row("webrtc-m0", 512, binary=True)]
     )
     lines = render_markdown("librivad-medium", frame, order=["webrtc-m0", "silero", "pyannote"]).splitlines()
-    header = "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | Latency (ms) |"
+    header = (
+        "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | DetER "
+        "| Latency (ms) |"
+    )
     start = lines.index(header)
-    assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|"
-    assert lines[start + 2] == f"| webrtc-m0 | 32 | 0.50 | n/a | n/a | n/a | n/a | {RATES} | 32.0 |"
-    assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 32.0 |"
-    assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | n/a |"
+    assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    # DetER = 0.0214 + 0.0311 * 0.4872 / 0.5128 = 0.0509 from the rich_row values
+    assert lines[start + 2] == f"| webrtc-m0 | 32 | 0.50 | n/a | n/a | n/a | n/a | {RATES} | 0.051 | 32.0 |"
+    assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 |"
+    assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | n/a |"
     assert "## Onset and offset delays" in lines
 
 

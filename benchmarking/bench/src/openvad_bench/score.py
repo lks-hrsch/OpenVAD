@@ -237,6 +237,11 @@ RATES: dict[str, Callable[[metrics.Confusion], float]] = {
 }
 
 
+def deter(p_miss: float, p_fa: float, prior: float) -> float:
+    """Detection error rate, the false alarms and misses over the speech count; NaN without a prior or an input."""
+    return p_miss + p_fa * (1 - prior) / prior if prior > 0 else math.nan
+
+
 def _dense(units: np.ndarray) -> tuple[np.ndarray, int]:
     unique, codes = np.unique(units, return_inverse=True)  # sorted unit ids: the matrix rows have a fixed order
     return codes, len(unique)
@@ -523,7 +528,7 @@ def render_markdown(
     ]
     narrowband = DATASETS[dataset].condition in ("8k", "tel")  # the 2:1 resampler's delay only exists there
     lines += _table(
-        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "Latency (ms)")
+        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "DetER", "Latency (ms)")
         + (("Resampler delay (ms)",) if narrowband else ()),
         (
             [
@@ -531,6 +536,7 @@ def render_markdown(
                 _cell(r["threshold"], ".2f"),
                 *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
                 _cell(r["prior"], ".3f"),
+                _cell(deter(r["p_miss"], r["p_fa"], r["prior"]), ".3f"),
                 _cell(r["algorithmic_latency_ms"], ".1f"),
                 *([_cell(r["resampler_delay_ms"], "g")] if narrowband else []),
             ]
