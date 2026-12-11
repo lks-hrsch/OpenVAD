@@ -35,6 +35,7 @@ from openvad_bench.score import (
     NOTE_TASK_DIFFERENCE,
     NOTE_THRESHOLDS,
     RESULT_SCHEMA,
+    Stratum,
     cell_value,
     deter,
     drop_run_results,
@@ -902,6 +903,20 @@ def test_intervals_resample_units(tmp_path):
     assert (everything["p_miss"], everything["p_miss_lo"], everything["p_miss_hi"]) == pytest.approx((0.5, 0.0, 1.0))
 
 
+def test_a_row_of_one_unit_has_a_point_and_no_interval(tmp_path):
+    # a bootstrap over one unit gives [x, x], which reads as certainty: the point stands alone
+    files = librivad_files(("Babble",), (0,))[:1]
+    frame = run_and_score(tmp_path, "librivad-medium", files, perfect, make_row("silero"), resamples=20)
+    assert frame.height == 4  # all, noise, SNR and concat strata, each of the one file
+    for row in frame.iter_rows(named=True):
+        assert row["n_units"] == 1
+        for name in ("auc", "ap", "eer", "min_dcf", "p_miss", "p_fa", "f1"):
+            assert math.isfinite(row[name]), name
+            assert all(math.isnan(row[f"{name}{suffix}"]) for suffix in ("_lo", "_hi")), name
+        for name in ("bg_far", "competing_miss"):  # no competing stratum: no point, no interval
+            assert all(math.isnan(row[f"{name}{suffix}"]) for suffix in ("", "_lo", "_hi")), name
+
+
 def competing_probs(file: FakeFile) -> np.ndarray:
     # Background talker called speech in swc/A and swc/B only (BG-FAR 20/40); dominant speaker missed during the
     # overlap in swc/A only (competing P_miss 10/40); everything else perfect.
@@ -926,6 +941,31 @@ def test_competing_stratum_reports_bg_far_and_competing_miss(tmp_path):
     assert (competing["bg_far"], competing["competing_miss"]) == pytest.approx((0.5, 0.25))
     assert 0.0 <= competing["bg_far_lo"] <= 0.5 <= competing["bg_far_hi"] <= 1.0
     assert 0.0 <= competing["competing_miss_lo"] <= 0.25 <= competing["competing_miss_hi"] <= 1.0
+
+
+def test_a_one_unit_stratum_of_a_larger_dataset_has_no_interval(tmp_path, monkeypatch):
+    # the competing stratum of `openvad_files` has four units; a hand-made one holds swc/A alone, so one unit. The
+    # dataset is openvad-medium, not librivad: only there is BG-FAR a number, so its missing interval is not a given
+    def with_one_unit(prepared):
+        one = (prepared.manifest["file_id"] == "swc/A").to_numpy()
+        return [*strata(prepared), Stratum("competing", "swc/A", one)]
+
+    monkeypatch.setattr("openvad_bench.score.strata", with_one_unit)
+    frame = run_and_score(
+        tmp_path, "openvad-medium", openvad_files(), competing_probs, make_row("silero"), resamples=50
+    )
+    rows = by_stratum(frame)
+    one = rows[("competing", "swc/A")]
+    assert (one["n_files"], one["n_units"]) == (1, 1)
+    assert (one["bg_far"], one["competing_miss"]) == pytest.approx((1.0, 1.0))  # swc/A: every probability is wrong
+    for name in ("auc", "ap", "eer", "min_dcf", "p_miss", "p_fa", "f1", "bg_far", "competing_miss"):
+        assert math.isfinite(one[name]), name
+        assert all(math.isnan(one[f"{name}{suffix}"]) for suffix in ("_lo", "_hi")), name
+    for key in (("all", "all"), ("style", "read"), ("competing", "competing")):  # the other strata keep theirs
+        assert rows[key]["n_units"] > 1, key
+        for name in ("auc", "p_miss", "f1"):
+            assert all(math.isfinite(rows[key][f"{name}{suffix}"]) for suffix in ("_lo", "_hi")), (key, name)
+    assert math.isfinite(rows[("competing", "competing")]["bg_far_lo"])
 
 
 def test_binary_rows_have_no_threshold_free_metrics(tmp_path):
@@ -1607,6 +1647,15 @@ def test_the_counts_are_the_scored_counts_of_the_results(tmp_path):
     printed = [cell.strip() for cell in lines[start + 4].strip("|").split("|")]
     assert printed[0] == "silero"
     assert (printed[header.index("Onsets scored")], printed[header.index("Offsets scored")]) == ("4", "0")
+
+
+def test_markdown_prints_a_point_without_an_interval():
+    row = rich_row("silero", 512, auc=0.9, auc_lo=math.nan, auc_hi=math.nan)
+    lines = render_markdown("librivad-medium", results_frame([row])).splitlines()
+    printed = next(line for line in lines if line.startswith("| silero |"))
+    assert "| 0.900 |" in printed
+    assert "nan" not in printed
+    assert "0.970 [0.963, 0.977]" in printed  # the other metrics keep their intervals
 
 
 def test_markdown_has_one_table_per_stratum_kind():
