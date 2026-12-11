@@ -95,7 +95,9 @@ def compare(results: pl.DataFrame, system: str) -> Verdict:
         raise IncompleteError(
             f"{DATASET}: the {wanted} cells of {system} come from more than one run (run_id: {', '.join(run_ids)}); "
             "the cells of one verdict must come from one run; compare the run_id column of the results file and "
-            f"run: just bench --system {system} --dataset {DATASET} --force"  # --force drops every row of the system
+            f"run: just bench --system {system} --dataset {DATASET} --force "
+            # --force drops the rows of this system and chunk size in this dataset
+            "(discards the finished run and predicts the whole file again)"
         )
     noise_means = {
         noise: (statistics.fmean(c.auc for c in cells if c.noise == noise), printed)

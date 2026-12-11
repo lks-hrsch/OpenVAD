@@ -154,6 +154,11 @@ def test_missing_cells_are_exit_2_naming_the_commands_and_the_first_cells(capsys
     assert check(SYSTEM) == 2
     assert capsys.readouterr().err.splitlines() == [first.format(n=1), f"first missing: {cell_value('Nature', 20)}"]
 
+    nature = [cell_value("Nature", s) for s in SNRS]
+    write(rows(paper_value).filter(~pl.col("stratum").is_in(nature[1:])))  # exactly five: the cap, still no ellipsis
+    assert check(SYSTEM) == 2
+    assert capsys.readouterr().err.splitlines() == [first.format(n=5), "first missing: " + ", ".join(nature[1:])]
+
     write(rows(paper_value).drop("collar_s"))  # a results file of an older schema counts as none
     assert check(SYSTEM) == 2
     assert capsys.readouterr().err.splitlines() == [first.format(n=54), *all_missing]
@@ -193,7 +198,9 @@ def test_cells_of_more_than_one_run_are_exit_2_naming_the_run_ids(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "run-a, run-b" in captured.err
-    assert "just bench --system librivad-vit --dataset librivad-small --force" in captured.err
+    assert (
+        "just bench --system librivad-vit --dataset librivad-small --force (discards the finished run" in captured.err
+    )
 
 
 def test_a_null_run_id_next_to_a_real_one_is_more_than_one_run(capsys):
