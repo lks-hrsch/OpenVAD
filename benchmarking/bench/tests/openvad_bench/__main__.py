@@ -145,6 +145,18 @@ def test_selection_flags_narrow_the_jobs(monkeypatch, tmp_path):
     ]
 
 
+def test_default_chunks_exclude_ten_ms(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero"]) == 0
+    assert {job.chunk_samples for job, _ in scene.launched} == {512, 320}
+
+
+def test_chunk_ms_10_is_accepted_and_runs_160_samples(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero", "--chunk-ms", "10", "--dataset", "librivad-medium"]) == 0
+    assert {job.chunk_samples for job, _ in scene.launched} == {160}
+
+
 def test_an_unknown_system_lists_the_known_ones(monkeypatch, tmp_path):
     make_scene(monkeypatch, tmp_path)
     with pytest.raises(SystemExit, match="unknown system 'nope'; known: pyannote, silero, webrtc-m0, webrtc-m3"):

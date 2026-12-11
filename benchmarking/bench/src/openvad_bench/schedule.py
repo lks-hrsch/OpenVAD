@@ -29,7 +29,8 @@ from openvad_bench_driver.digest import file_sha256
 
 
 SAMPLE_RATE = 16_000
-CHUNK_SAMPLES = {32: 512, 20: 320}  # chunk length in ms -> samples
+CHUNK_SAMPLES = {32: 512, 20: 320, 10: 160}  # chunk length in ms -> samples at 16 kHz
+DEFAULT_CHUNK_MS = (32, 20)  # what a bare run and speed use; 10 is opt-in (for the latency comparison)
 PROC = Path("/proc")  # a test points it elsewhere
 KILL_AFTER_SECONDS = 10.0  # between SIGTERM and SIGKILL when a run is stopped
 DRIVER_ROOT = Path(openvad_bench_driver.__file__).resolve().parents[2]

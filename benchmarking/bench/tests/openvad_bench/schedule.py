@@ -49,7 +49,11 @@ from openvad_bench_driver import single_thread_env, source_digest
 
 
 def test_chunk_ms_maps_to_samples_at_16_khz():
-    assert CHUNK_SAMPLES == {32: 512, 20: 320}
+    assert CHUNK_SAMPLES == {32: 512, 20: 320, 10: 160}
+
+
+def test_ten_ms_is_160_samples():
+    assert CHUNK_SAMPLES[10] == 160
 
 
 # run_id

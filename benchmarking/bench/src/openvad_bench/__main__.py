@@ -140,7 +140,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     rows = systems.load_rows(systems.ADAPTERS_ROOT)
     chosen = systems.select_rows(rows, args.system)
     datasets: list[str] = args.dataset or list(ACCURACY_DATASETS)
-    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or schedule.DEFAULT_CHUNK_MS]
     order = [row.name for row in rows]
     ran: set[Path] = set()
     failed: list[schedule.JobResult] = []
@@ -186,7 +186,7 @@ def cmd_speed(args: argparse.Namespace) -> int:
     require_linux()
     rows = systems.load_rows(systems.ADAPTERS_ROOT)
     selected = systems.select_rows(rows, args.system)
-    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or sorted(schedule.CHUNK_SAMPLES, reverse=True)]
+    chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or schedule.DEFAULT_CHUNK_MS]
     runs = speed.DEFAULT_RUNS if args.runs is None else args.runs
     failed: list[speed.UnitResult] = []
 
@@ -239,7 +239,11 @@ def build_parser() -> argparse.ArgumentParser:
     def selection(p: argparse.ArgumentParser) -> None:
         p.add_argument("--system", action="append", metavar="ROW", help="a row name; repeat for several (default: all)")
         p.add_argument(
-            "--chunk-ms", action="append", type=int, choices=sorted(schedule.CHUNK_SAMPLES), help="default: 32 and 20"
+            "--chunk-ms",
+            action="append",
+            type=int,
+            choices=sorted(schedule.CHUNK_SAMPLES),
+            help="default: 32 and 20; 10 is opt-in (for the latency comparison)",
         )
         p.add_argument("--runs", type=int, help="timed runs per unit (with --speed; default 10)")
 
