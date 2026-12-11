@@ -148,8 +148,22 @@ def test_settings_follow_the_most_specific_entry():
 
 def test_wanted_is_the_threshold_and_source_as_scored():
     row = make_row("silero", default_threshold=0.5)
-    assert wanted(row, [Setting(None, False)]) == {(0.5, "default")}
-    assert wanted(row, [Setting(0.42, False), Setting(0.35, True)]) == {(0.42, "dev"), (0.35, "dev")}
+    assert wanted(row, [Setting(None, False)]) == {(0.5, "default", "g200")}
+    assert wanted(row, [Setting(0.42, False), Setting(0.35, True)]) == {(0.42, "dev", "g200"), (0.35, "dev", "g200")}
     assert wanted(row, [Setting(0.5, False)]) == {
-        (0.5, "dev")
+        (0.5, "dev", "g200")
     }  # an entry equal to the default is still a dev threshold
+
+
+def test_wanted_adds_the_primary_setting_for_each_extra_reference():
+    row = make_row("silero", default_threshold=0.5)
+    both = ("g200", "g0")
+    assert wanted(row, [Setting(0.3, False)], both) == {(0.3, "dev", "g200"), (0.3, "dev", "g0")}
+    assert wanted(row, [Setting(None, False)], both) == {(0.5, "default", "g200"), (0.5, "default", "g0")}
+    # the second setting scores the `all` stratum of the first reference only; the G = 0 table has the first setting
+    assert wanted(row, [Setting(0.42, False), Setting(0.35, True)], both) == {
+        (0.42, "dev", "g200"),
+        (0.35, "dev", "g200"),
+        (0.42, "dev", "g0"),
+    }
+    assert wanted(row, [Setting(0.3, False)], ("g200",)) == wanted(row, [Setting(0.3, False)])

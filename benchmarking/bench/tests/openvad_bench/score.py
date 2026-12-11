@@ -24,6 +24,7 @@ from openvad_bench.score import (
     NOTE_BOUNDARIES,
     NOTE_COLLAR,
     NOTE_FEWER_RUNS,
+    NOTE_G0,
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
     NOTE_STYLE,
@@ -60,6 +61,7 @@ from prepared_support import (
     never,
     openvad_files,
     perfect,
+    write_g0_labels,
     write_prepared,
     write_run,
 )
@@ -645,6 +647,64 @@ def test_a_non_finite_or_negative_resampler_delay_is_an_error(value):
         load_prepared("librivad-medium")
 
 
+# the second reference
+
+
+def test_load_prepared_reads_the_second_labels_file():
+    write_prepared("openvad-medium", openvad_files())
+    path = write_g0_labels("openvad-medium")
+    first, second = load_prepared("openvad-medium"), load_prepared("openvad-medium", "g0")
+    assert (first.reference, second.reference) == ("g200", "g0")
+    assert second.labels_sha256 == file_sha256(path)
+    assert second.labels_sha256 != first.labels_sha256
+    assert not np.array_equal(first.label, second.label)
+    assert second.label[10:14].tolist() == [0] * 4  # the speech frames the sidecar turned to silence
+    assert first.label[10:14].tolist() == [1] * 4
+    assert np.array_equal(first.competing, second.competing)
+    assert second.manifest.equals(first.manifest)
+
+
+def test_g0_labels_must_agree_with_the_manifest():
+    write_prepared("openvad-medium", openvad_files())
+    path = write_g0_labels("openvad-medium")
+    pl.read_parquet(path).head(-1).write_parquet(path)  # the last file is one frame short
+    with pytest.raises(ValueError, match=r"labels-g0\.parquet and manifest\.parquet disagree on files or n_frames"):
+        load_prepared("openvad-medium", "g0")
+    assert load_prepared("openvad-medium").reference == "g200"
+
+
+def test_a_row_without_a_reference_is_a_g200_row():
+    frame = results_frame([rich_row("silero", 512), rich_row("silero", 512, kind="noise", stratum="Babble")])
+    assert frame["reference"].to_list() == ["g200"] * 2
+    assert frame.schema["reference"] == pl.String
+    names = list(RESULT_SCHEMA)
+    assert names[names.index("labels_sha256") + 1] == "reference"  # the two belong together
+
+
+def test_a_scored_run_carries_its_reference(tmp_path):
+    files = openvad_files()
+    write_prepared("openvad-medium", files)
+    write_g0_labels("openvad-medium")
+    run = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
+    row = make_row("silero")
+    first = score_run(run, load_prepared("openvad-medium"), row, resamples=10)
+    second = score_run(run, load_prepared("openvad-medium", "g0"), row, resamples=10, only_all=True)
+    assert set(first["reference"]) == {"g200"}
+    assert second["reference"].to_list() == ["g0"]
+    assert second["labels_sha256"].to_list() == [file_sha256(prepared_dir("openvad-medium") / "labels-g0.parquet")]
+    assert second["p_fa"].item() > 0  # the perfect predictions of the G = 200 labels call the G = 0 pauses speech
+    assert first.filter(pl.col("stratum_kind") == "all")["p_fa"].item() == 0
+
+
+def test_a_results_file_without_the_reference_column_is_stale():
+    write_v1_results(["reference"])  # every other column is there, so this one alone makes it stale
+    assert scored_settings("librivad-medium") == {}
+    assert scored_run_ids("librivad-medium") == {}
+    assert drop_stale_results("librivad-medium", "any", ["pyannote", "silero"], resamples=50) == 2
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").schema == RESULT_SCHEMA
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").height == 0
+
+
 # the collar pass
 
 
@@ -1019,8 +1079,8 @@ def test_scored_settings_list_the_thresholds_of_each_run(tmp_path):
     default = score_run(other, prepared, make_row("pyannote", causal=False), resamples=10)
     write_results("librivad-medium", [tuned, own, default])
     assert scored_settings("librivad-medium") == {
-        ("silero", 512): frozenset({(0.3, "dev"), (0.35, "dev")}),
-        ("pyannote", None): frozenset({(0.5, "default")}),
+        ("silero", 512): frozenset({(0.3, "dev", "g200"), (0.35, "dev", "g200")}),
+        ("pyannote", None): frozenset({(0.5, "default", "g200")}),
     }
 
 
@@ -1031,7 +1091,7 @@ def test_scored_settings_read_the_primary_all_rows_only():
         rich_row("silero", 512, threshold=0.9, collar_s=0.25),
     ]
     write_results("librivad-medium", [results_frame(rows)])
-    assert scored_settings("librivad-medium") == {("silero", 512): frozenset({(0.4, "dev")})}
+    assert scored_settings("librivad-medium") == {("silero", 512): frozenset({(0.4, "dev", "g200")})}
     assert scored_settings("openvad-medium") == {}  # no file
 
 
@@ -1067,6 +1127,73 @@ def test_scored_strata_thresholds_read_a_file_that_is_not_current_as_empty():
 def test_scored_settings_read_a_file_that_is_not_current_as_empty():
     write_v1_results()
     assert scored_settings("librivad-medium") == {}
+
+
+def test_scored_run_ids_and_settings_read_the_right_rows():
+    rows = [
+        rich_row("silero", 512, run_id="r1", threshold=0.4, threshold_source="dev"),
+        rich_row("silero", 512, run_id="r1", threshold=0.35, threshold_source="dev"),
+        rich_row("silero", 512, run_id="r1", kind="noise", stratum="Babble", threshold=0.4, threshold_source="dev"),
+        # the G = 0 rows come last, so they would win the key of the run id and of the strata if the filter let them in
+        rich_row("silero", 512, run_id="r2", threshold=0.4, threshold_source="dev", reference="g0"),
+        rich_row("silero", 512, run_id="r2", kind="noise", stratum="Babble", threshold=0.9, reference="g0"),
+        rich_row("pyannote", None, causal=False, run_id="r3"),
+    ]
+    write_results("librivad-medium", [results_frame(rows)])
+    assert scored_run_ids("librivad-medium")[("silero", 512)][0] == "r1"
+    assert scored_run_ids("librivad-medium")[("pyannote", None)] == ("r3", 0.5)
+    assert scored_strata_thresholds("librivad-medium") == {("silero", 512): 0.4}
+    assert scored_settings("librivad-medium") == {
+        ("silero", 512): frozenset({(0.4, "dev", "g200"), (0.35, "dev", "g200"), (0.4, "dev", "g0")}),
+        ("pyannote", None): frozenset({(0.5, "default", "g200")}),
+    }
+
+
+def two_references(runs: list[tuple[str, int | None]], *, g200: str = "a", g0: str = "b") -> list[dict[str, Any]]:
+    """Per run a G = 200 `all` and `noise` row scored against labels `g200`, and a G = 0 `all` row against `g0`."""
+    rows = []
+    for system, chunk in runs:
+        causal = chunk is not None
+        rows += [
+            rich_row(system, chunk, causal=causal, labels_sha256=g200),
+            rich_row(system, chunk, causal=causal, kind="noise", stratum="Babble", labels_sha256=g200),
+            rich_row(system, chunk, causal=causal, reference="g0", labels_sha256=g0),
+        ]
+    return rows
+
+
+RUNS = [("silero", 512), ("silero", 320), ("pyannote", None)]
+
+
+def test_a_removed_g0_file_drops_its_rows():
+    write_results("librivad-medium", [results_frame(two_references(RUNS))], order=["pyannote", "silero"])
+    both = {"g200": "a", "g0": "b"}
+    assert drop_stale_results("librivad-medium", both, ["pyannote", "silero"], resamples=50) == 0
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").height == 9
+    assert SECONDARY in (results_dir() / "librivad-medium.md").read_text()
+    # the file is gone: no SHA for its reference, so its rows go, the runs of the other reference stay
+    assert drop_stale_results("librivad-medium", {"g200": "a"}, ["pyannote", "silero"], resamples=50) == 3
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame["reference"].unique().to_list() == ["g200"]
+    assert frame.height == 6
+    assert SECONDARY not in (results_dir() / "librivad-medium.md").read_text()
+    assert drop_stale_results("librivad-medium", {"g200": "a"}, ["pyannote", "silero"], resamples=50) == 0
+    assert (
+        drop_stale_results("librivad-medium", "a", ["pyannote", "silero"], resamples=50) == 0
+    )  # a str is the G = 200 SHA
+
+
+def test_changed_g0_labels_drop_only_the_g0_rows():
+    write_results("librivad-medium", [results_frame(two_references(RUNS))], order=["pyannote", "silero"])
+    assert drop_stale_results("librivad-medium", {"g200": "a", "g0": "c"}, ["pyannote", "silero"], resamples=50) == 3
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame["reference"].to_list() == ["g200"] * 6
+    assert frame["labels_sha256"].unique().to_list() == ["a"]
+    assert scored_settings("librivad-medium")[("silero", 512)] == {(0.5, "default", "g200")}
+    # the G = 200 labels changed: those rows go (3 runs), and the G = 0 rows stay for the rescore to replace
+    write_results("librivad-medium", [results_frame(two_references(RUNS))], order=["pyannote", "silero"])
+    assert drop_stale_results("librivad-medium", {"g200": "z", "g0": "b"}, ["pyannote", "silero"], resamples=50) == 3
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet")["reference"].to_list() == ["g0"] * 3
 
 
 def test_a_scored_run_carries_the_hash_of_its_labels(tmp_path):
@@ -1258,6 +1385,64 @@ def test_markdown_prints_the_main_tables_from_the_uncollared_rows_and_a_collar_s
     without = render_markdown("librivad-medium", results_frame([rich_row("silero", 512)]))
     assert COLLAR_TITLE not in without
     assert NOTE_COLLAR not in without
+
+
+SECONDARY = "## Secondary reference: G = 0 (the word union)"
+
+
+def test_the_g0_rows_form_a_secondary_table():
+    g0: dict[str, Any] = {"reference": "g0", "auc": 0.9951, "auc_lo": 0.9902, "auc_hi": 0.9983, "threshold": 0.42}
+    frame = results_frame(
+        [
+            rich_row("silero", 512, onset_median_ms=30.0),
+            rich_row("silero", 512, kind="noise", stratum="Babble", auc=0.7),
+            rich_row("silero", 512, threshold_source="dev", onset_median_ms=99.0, **g0),
+            rich_row("silero", 512, kind="noise", stratum="Babble", **g0),  # a G = 0 stratum row is not printed
+            rich_row("pyannote", None, causal=False, **dict(g0, threshold=0.5)),
+        ]
+    )
+    text = render_markdown("librivad-medium", frame, order=["silero", "pyannote"])
+    lines = text.splitlines()
+    main = lines.index(MAIN_HEADER)
+    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 |"
+    assert lines[main + 3] == ""  # the main table holds the G = 200 rows only
+    start = lines.index(SECONDARY)
+    assert start > lines.index("## Onset and offset delays")
+    g0_threshold_free = THRESHOLD_FREE.replace("0.988 [0.981, 0.992]", "0.995 [0.990, 0.998]")
+    assert lines[start + 1 : start + 7] == [
+        "",
+        MAIN_HEADER,
+        f"|{'---|' * 13}",
+        f"| silero | 32 | 0.42 (dev) | {g0_threshold_free} | {RATES} | 0.051 | 32.0 |",
+        f"| pyannote (non-causal) | n/a | 0.50 | {g0_threshold_free} | {RATES} | 0.051 | n/a |",
+        "",
+    ]
+    assert lines[start + 7] == NOTE_G0
+    assert NOTE_G0 == (
+        "The primary tables label pauses shorter than 200 ms as speech (G = 200 ms); this table labels the word "
+        "union (G = 0). CallHome stays turn-level in both."
+    )
+    assert text.count(NOTE_G0) == 1
+    assert lines.count("## AUC by noise") == 1  # the strata tables are those of the G = 200 rows
+    assert "0.700 [" in text
+    assert text.count("0.995 [0.990, 0.998]") == 2  # only in the secondary table
+    delays = lines.index("## Onset and offset delays")
+    assert lines[delays + 4].startswith("| silero | 32 | 0.50 | 30 |")
+    assert lines[delays + 5] == ""
+
+    without = render_markdown("librivad-medium", results_frame([rich_row("silero", 512)]))
+    assert SECONDARY not in without
+    assert NOTE_G0 not in without
+
+
+def test_the_g0_table_of_a_narrowband_dataset_has_the_resampler_delay(monkeypatch):
+    dataset = "librivad-medium-8k"
+    monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 16_000, "8k", True, False))
+    both = [rich_row("silero", 512, dataset=dataset, resampler_delay_ms=2.0625, reference=r) for r in ("g200", "g0")]
+    lines = render_markdown(dataset, results_frame(both)).splitlines()
+    start = lines.index(SECONDARY)
+    assert lines[start + 2] == f"{MAIN_HEADER} Resampler delay (ms) |"
+    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 | 2.0625 |"
 
 
 def test_the_collar_table_of_a_narrowband_dataset_has_the_resampler_delay(monkeypatch):

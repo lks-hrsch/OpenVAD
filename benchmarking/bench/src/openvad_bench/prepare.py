@@ -35,6 +35,8 @@ ITEM_ROWS = 256
 PROCESSED = "datasets/processed/openvad-v1"
 DIGEST_KEY = "openvad_source_digest"  # in the manifest's key-value metadata
 MARKER = ".source-digest"  # in the cache directory of a dataset
+G0_DIGEST_KEY = "g0_source_digest"  # in the key-value metadata of labels-g0.parquet
+SIDECAR_KEY = "test_sha256"  # in a G = 0 sidecar: the SHA-256 of the test parquet it was made from
 POINTER = ("audio_format", "audio_filepath", "offset", "duration", "row_in_file", "byte_offset", "byte_length")
 PUBLISHED = ("sample_id", "source", "speaker", "condition", "snr_db", *POINTER, "labels", "segments", "codec_delay_ms")
 ROWS_SCHEMA = {
@@ -168,6 +170,11 @@ def source_files(dataset: str) -> list[Path]:
     return paths
 
 
+def _files_digest(paths: list[Path]) -> str:
+    listing = "".join(f"{p.relative_to(data_dir()).as_posix()} {file_hash(p, 'sha256')}\n" for p in paths)
+    return hashlib.sha256(listing.encode()).hexdigest()
+
+
 def source_digest(dataset: str) -> str:
     """One SHA-256 over the names (relative to the share) and SHA-256 of the `source_files` of `dataset`. For
     `librivad-small`, whose sources are 25,380 generated wavs, it is the tree digest of paths and sizes that its fetch
@@ -177,10 +184,22 @@ def source_digest(dataset: str) -> str:
     """
     if dataset == "librivad-small":
         return raw_digest(raw_dir(dataset))
-    listing = "".join(
-        f"{p.relative_to(data_dir()).as_posix()} {file_hash(p, 'sha256')}\n" for p in source_files(dataset)
-    )
-    return hashlib.sha256(listing.encode()).hexdigest()
+    return _files_digest(source_files(dataset))
+
+
+def g0_files(dataset: str) -> list[Path]:
+    """The G = 0 sidecars of `dataset`, `processed/g0/<source>-test.parquet`: columns `sample_id` and `labels_g0`, and
+    the key-value metadata `test_sha256` of the sibling test parquet. They are outside the glob of `source_files`, so
+    they change neither the source digest nor any run id. Only `openvad-medium` has them."""
+    if dataset != "openvad-medium":
+        return []
+    return sorted((data_dir() / PROCESSED / "g0").glob("*-test.parquet"))
+
+
+def g0_digest(dataset: str) -> str | None:
+    """The digest of the G = 0 sidecars of `dataset` as `source_digest` makes it; None without sidecars."""
+    paths = g0_files(dataset)
+    return _files_digest(paths) if paths else None
 
 
 def published_rows(dataset: str, known: pl.DataFrame | None = None) -> pl.DataFrame:
@@ -292,7 +311,7 @@ def _write_parquet_atomic(frame: pl.DataFrame, path: Path, metadata: dict[str, s
     os.replace(tmp, path)
 
 
-def _write_labels(path: Path, rows: pl.DataFrame) -> None:
+def _write_labels(path: Path, rows: pl.DataFrame, metadata: dict[str, str] | None = None) -> None:
     ids, labels, competing = [], [], []
     for row in rows.select("file_id", "labels", "segments", "codec_delay_ms").iter_rows(named=True):
         values = np.asarray(row["labels"] or [], dtype=np.uint8)
@@ -320,7 +339,34 @@ def _write_labels(path: Path, rows: pl.DataFrame) -> None:
         if column.null_count():
             raise ValueError(f"{name} holds a null value")
         frame = frame.with_columns(column.alias(name))
-    _write_parquet_atomic(frame, path)
+    _write_parquet_atomic(frame, path, metadata)
+
+
+def _write_g0_labels(dataset: str, rows: pl.DataFrame, out: Path) -> None:
+    """Write `labels-g0.parquet` from the G = 0 sidecars when it is absent or was made from other ones. With no
+    sidecar an existing file is left alone. It refuses (nothing is written) a sidecar that is not of the test parquet
+    beside it, a row that no sidecar has and labels of another length."""
+    digest = g0_digest(dataset)
+    path = out / "labels-g0.parquet"
+    if digest is None or (path.is_file() and pl.read_parquet_metadata(path).get(G0_DIGEST_KEY) == digest):
+        return
+    sidecars = []
+    for sidecar in g0_files(dataset):
+        sibling = sidecar.parent.parent / sidecar.name
+        if pl.read_parquet_metadata(sidecar).get(SIDECAR_KEY) != file_hash(sibling, "sha256"):
+            raise ValueError(f"{sidecar}: {SIDECAR_KEY} is not the SHA-256 of {sibling.name}; rebuild the sidecars")
+        sidecars.append(pl.read_parquet(sidecar, columns=["sample_id", "labels_g0"]))
+    joined = rows.join(pl.concat(sidecars), left_on="file_id", right_on="sample_id", how="left", maintain_order="left")
+    if absent := joined.filter(pl.col("labels_g0").is_null())["file_id"].to_list():
+        raise ValueError(
+            f"{dataset}: {len(absent)} published rows have no G = 0 labels in the sidecars, {absent[0]} first"
+        )
+    for file_id, n_g0, n in joined.select(
+        "file_id", pl.col("labels_g0").list.len(), pl.col("labels").list.len()
+    ).iter_rows():
+        if n_g0 != n:
+            raise ValueError(f"{file_id}: labels_g0 has {n_g0} values for {n} labels")
+    _write_labels(path, joined.with_columns(labels=pl.col("labels_g0")).drop("labels_g0"), {G0_DIGEST_KEY: digest})
 
 
 def _manifest(dataset: str, rows: pl.DataFrame, found: dict[str, tuple[int, str]]) -> pl.DataFrame:
@@ -418,6 +464,7 @@ def prepare(dataset: str, workers: int) -> None:
         # a cache that held audio before, checked against a manifest of these sources; a manifest without the digest
         # vouches for nothing, so that pair stays unmarked until a manifest with the key exists
         write_text_atomic(marker, f"{digest}\n")
+    _write_g0_labels(dataset, rows, out)  # last, and never touching the manifest, the marker or the cache
 
 
 def missing_cache(dataset: str) -> list[str]:

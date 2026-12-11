@@ -8,7 +8,7 @@
 import json
 import math
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +39,11 @@ BOUNDARY_COLUMNS = (*_BOUNDARY_VALUES, *_BOUNDARY_COUNTS)
 
 COLLAR_S = 0.25  # the width of the second pass around a turn boundary; `collar_s` is 0.0 on the primary pass
 
+# the reference granularity G of the labels (the gap rule of the word union): the labels file of each. G = 0 exists for
+# openvad-medium only and is a secondary table, `all` stratum at the primary threshold; its file is optional
+LABELS_FILES = {"g200": "labels.parquet", "g0": "labels-g0.parquet"}
+REFERENCES = tuple(LABELS_FILES)
+
 RESULT_SCHEMA: dict[str, Any] = {
     "dataset": pl.String,
     "system": pl.String,
@@ -48,7 +53,8 @@ RESULT_SCHEMA: dict[str, Any] = {
     "stratum_kind": pl.String,
     "stratum": pl.String,
     "run_id": pl.String,
-    "labels_sha256": pl.String,  # the labels.parquet the row was scored against (the run id covers the manifest only)
+    "labels_sha256": pl.String,  # the labels file the row was scored against (the run id covers the manifest only)
+    "reference": pl.String,  # which labels file: a key of LABELS_FILES
     "n_files": pl.Int64,
     "n_units": pl.Int64,
     "n_frames": pl.Int64,
@@ -63,7 +69,12 @@ RESULT_SCHEMA: dict[str, Any] = {
     "resampler_delay_ms": pl.Float64,
 }
 # what `results_frame` fills in before NaN or None; a results file that lacks any column of the schema is stale
-RESULT_DEFAULTS: dict[str, Any] = {"collar_s": 0.0, "threshold_source": "default", "resampler_delay_ms": 0.0}
+RESULT_DEFAULTS: dict[str, Any] = {
+    "reference": "g200",
+    "collar_s": 0.0,
+    "threshold_source": "default",
+    "resampler_delay_ms": 0.0,
+}
 
 SPEED_SCHEMA: dict[str, Any] = {
     "system": pl.String,
@@ -124,6 +135,10 @@ NOTE_COLLAR = (
     "boundary delays are those of the labels without the collar, because a masked frame ends a reference segment and "
     "no edge would border a non-speech frame."
 )
+NOTE_G0 = (
+    "The primary tables label pauses shorter than 200 ms as speech (G = 200 ms); this table labels the word union "
+    "(G = 0). CallHome stays turn-level in both."
+)
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 
 
@@ -136,6 +151,7 @@ SPONTANEOUS_SOURCES = ("ami", "callhome", "voxpopuli")
 class Prepared:
     dataset: str
     labels_sha256: str
+    reference: str  # a key of LABELS_FILES: the labels file `labels_sha256` is of
     manifest: pl.DataFrame  # sorted by file_id, the file order of everything below
     file_ids: list[str]
     starts: np.ndarray  # n_files + 1 offsets into the frame arrays
@@ -164,15 +180,16 @@ def _resampler_delay_ms(manifest: Path, rebuild: str) -> float:
     return delay
 
 
-def load_prepared(dataset: str) -> Prepared:
+def load_prepared(dataset: str, reference: str = "g200") -> Prepared:
     directory = prepared_dir(dataset)
+    name = LABELS_FILES[reference]
     # prepare writes the labels first and the manifest last
     if not (directory / "manifest.parquet").is_file():
         raise FileNotFoundError(
             f"{directory}: no manifest.parquet (an unfinished prepare); run: just bench-prepare {dataset}"
         )
     manifest = pl.read_parquet(directory / "manifest.parquet").sort("file_id")
-    labels = pl.read_parquet(directory / "labels.parquet").sort("file_id", "frame")
+    labels = pl.read_parquet(directory / name).sort("file_id", "frame")
     # prepare keeps the labels while a manifest exists, so running it again alone would change nothing
     delete = f"{directory} and {cache_dir() / dataset}"
     rebuild = f"to rebuild, delete {delete} by hand and run: just bench-prepare {dataset}"
@@ -180,11 +197,11 @@ def load_prepared(dataset: str) -> Prepared:
     file_ids = manifest["file_id"].to_list()
     n_frames = manifest["n_frames"].to_list()
     if lengths["file_id"].to_list() != file_ids or lengths["n"].to_list() != n_frames:
-        raise ValueError(f"{dataset}: labels.parquet and manifest.parquet disagree on files or n_frames; {rebuild}")
+        raise ValueError(f"{dataset}: {name} and manifest.parquet disagree on files or n_frames; {rebuild}")
     starts = np.concatenate([[0], np.cumsum(n_frames)]).astype(np.int64)
     frame_file = np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts))
     if not np.array_equal(labels["frame"].to_numpy(), np.arange(starts[-1]) - starts[frame_file]):
-        raise ValueError(f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; {rebuild}")
+        raise ValueError(f"{dataset}: {name} frames do not run 0 to n_frames - 1 in every file; {rebuild}")
     names: tuple[str, ...] = ()
     codes = collar = None
     if "stratum" in labels.columns:  # the optional columns; absent ones leave a dataset scoring as it always did
@@ -197,7 +214,8 @@ def load_prepared(dataset: str) -> Prepared:
         collar = labels["collar"].to_numpy()
     return Prepared(
         dataset=dataset,
-        labels_sha256=file_sha256(directory / "labels.parquet"),
+        labels_sha256=file_sha256(directory / name),
+        reference=reference,
         manifest=manifest,
         file_ids=file_ids,
         starts=starts,
@@ -432,6 +450,7 @@ def score_run(
                     "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
                     "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind,
                     "stratum": stratum.value, "run_id": run_dir.name, "labels_sha256": prepared.labels_sha256,
+                    "reference": prepared.reference,
                     "n_files": int(stratum.files.sum()), "n_units": len(np.unique(unit_of_file[stratum.files])),
                     "n_frames": scored, "threshold": threshold, "threshold_source": source, "collar_s": collar_s,
                     "resampler_delay_ms": prepared.resampler_delay_ms,
@@ -481,35 +500,38 @@ def _stored(dataset: str) -> pl.DataFrame | None:
     return frame if _is_current(frame) else None
 
 
-def _primary(dataset: str, *, all_stratum: bool = True) -> pl.DataFrame:
+def _primary(dataset: str, *, all_stratum: bool = True, reference: str | None = "g200") -> pl.DataFrame:
     """The rows of the primary pass (no collar): those of stratum `all`, one per threshold a run was scored at, or
-    with `all_stratum=False` those of every other stratum."""
+    with `all_stratum=False` those of every other stratum; of the labels `reference`, or of every one for None."""
     stored = _stored(dataset)
-    return (results_frame([]) if stored is None else stored).filter(
+    found = (results_frame([]) if stored is None else stored).filter(
         ((pl.col("stratum_kind") == "all") == all_stratum) & (pl.col("collar_s") == 0.0)
     )
+    return found if reference is None else found.filter(pl.col("reference") == reference)
 
 
 def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], tuple[str, float]]:
-    """(system, chunk size) -> (run id, threshold) of the primary pass: stratum `all`, no collar. Read for the run id
-    only: the threshold is one of the stored ones when a run has two `all` rows."""
+    """(system, chunk size) -> (run id, threshold) of the primary pass: stratum `all`, no collar, G = 200 (a G = 0 row
+    has the same key). Read for the run id only: the threshold is one of the stored ones when a run has two `all`
+    rows."""
     columns = _primary(dataset).select("system", "chunk_samples", "run_id", "threshold")
     return {(system, chunk): (run, threshold) for system, chunk, run, threshold in columns.iter_rows()}
 
 
-def scored_settings(dataset: str) -> dict[tuple[str, int | None], frozenset[tuple[float, str]]]:
-    """(system, chunk size) -> every (threshold, source) the primary pass holds for it."""
-    found: dict[tuple[str, int | None], set[tuple[float, str]]] = {}
-    for system, chunk, threshold, source in (
-        _primary(dataset).select("system", "chunk_samples", "threshold", "threshold_source").iter_rows()
-    ):
-        found.setdefault((system, chunk), set()).add((threshold, source))
-    return {key: frozenset(pairs) for key, pairs in found.items()}
+def scored_settings(dataset: str) -> dict[tuple[str, int | None], frozenset[tuple[float, str, str]]]:
+    """(system, chunk size) -> every (threshold, source, reference) the primary pass holds for it."""
+    found: dict[tuple[str, int | None], set[tuple[float, str, str]]] = {}
+    columns = _primary(dataset, reference=None).select(
+        "system", "chunk_samples", "threshold", "threshold_source", "reference"
+    )
+    for system, chunk, threshold, source, reference in columns.iter_rows():
+        found.setdefault((system, chunk), set()).add((threshold, source, reference))
+    return {key: frozenset(triples) for key, triples in found.items()}
 
 
 def scored_strata_thresholds(dataset: str) -> dict[tuple[str, int | None], float]:
-    """(system, chunk size) -> the threshold of the strata other than `all` (no collar); absent without such rows,
-    NaN if they were scored at different thresholds, which only a stale file has: the run is due then."""
+    """(system, chunk size) -> the threshold of the strata other than `all` (no collar, G = 200); absent without such
+    rows, NaN if they were scored at different thresholds, which only a stale file has: the run is due then."""
     found: dict[tuple[str, int | None], float] = {}
     for system, chunk, threshold in (
         _primary(dataset, all_stratum=False).select("system", "chunk_samples", "threshold").iter_rows()
@@ -534,20 +556,31 @@ def write_results(
 
 
 def drop_stale_results(
-    dataset: str, labels_sha256: str, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
+    dataset: str,
+    labels_sha256: str | Mapping[str, str],
+    order: Sequence[str] = (),
+    *,
+    resamples: int = bootstrap.RESAMPLES,
 ) -> int:
     """Remove the rows scored against other labels from both results files, all of them if the file is of an older
-    schema; return how many runs went."""
+    schema; return how many runs went. `labels_sha256` maps each reference to the SHA of its labels file, a str is that
+    of G = 200; the rows of a reference with no file go. A run counts once per reference."""
+    shas = {"g200": labels_sha256} if isinstance(labels_sha256, str) else labels_sha256
     path = results_dir() / f"{dataset}.parquet"
     if not path.exists():
         return 0
     old = pl.read_parquet(path)
-    kept = old.filter(pl.col("labels_sha256") == labels_sha256) if _is_current(old) else results_frame([])
+    if _is_current(old):
+        expected = pl.col("reference").replace_strict(shas, default=None, return_dtype=pl.String)
+        kept = old.filter(pl.col("labels_sha256") == expected)
+    else:
+        kept = results_frame([])
     if kept.height != old.height:
         _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
 
-    def runs(frame: pl.DataFrame) -> int:  # a run scored at two thresholds has two `all` rows
-        return frame.filter(pl.col("stratum_kind") == "all").select("system", "chunk_samples").unique().height
+    def runs(frame: pl.DataFrame) -> int:  # a run scored at two thresholds has two `all` rows; an old file no reference
+        keys = [name for name in ("system", "chunk_samples", "reference") if name in frame.columns]
+        return frame.filter(pl.col("stratum_kind") == "all").select(keys).unique().height
 
     return runs(old) - runs(kept)
 
@@ -660,9 +693,12 @@ def render_markdown(
 ) -> str:
     base = family(dataset)  # an unregistered name is an error here, before anything is rendered
     primary = pl.col("collar_s") == 0.0  # every table and note comes from the primary pass; the collar rows add one
-    rows = _sorted_rows(frame.filter(primary), order)
+    g200, g0 = pl.col("reference") == "g200", pl.col("reference") == "g0"  # likewise from the G = 200 labels only
+    all_stratum = pl.col("stratum_kind") == "all"
+    rows = _sorted_rows(frame.filter(primary & g200), order)
     overall = [r for r in rows if r["stratum_kind"] == "all"]
-    collared = _sorted_rows(frame.filter(~primary & (pl.col("stratum_kind") == "all")), order)
+    collared = _sorted_rows(frame.filter(~primary & g200 & all_stratum), order)
+    word_union = _sorted_rows(frame.filter(primary & g0 & all_stratum), order)  # one more table, from G = 0
     lines = [
         f"# {dataset}",
         "",
@@ -684,6 +720,10 @@ def render_markdown(
         lines += ["", f"## Frame metrics with a collar of {COLLAR_S} s"]
         lines += _frame_metric_table(collared, narrowband=narrowband)
         lines += ["", NOTE_COLLAR]
+    if word_union:
+        lines += ["", "## Secondary reference: G = 0 (the word union)"]
+        lines += _frame_metric_table(word_union, narrowband=narrowband)
+        lines += ["", NOTE_G0]
     for kind, title, value_order in _STRATUM_TABLES:
         of_kind = [r for r in rows if r["stratum_kind"] == kind]
         if not of_kind:

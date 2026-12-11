@@ -93,8 +93,12 @@ def settings_for(entries: Sequence[Entry], row: Row, dataset: str) -> list[Setti
     return [Setting(first, False)]
 
 
-def wanted(row: Row, settings: Sequence[Setting]) -> frozenset[tuple[float, str]]:
-    """The (threshold, source) pairs `score_run` stores for `settings`: the very floats it is given."""
+def wanted(
+    row: Row, settings: Sequence[Setting], references: Sequence[str] = ("g200",)
+) -> frozenset[tuple[float, str, str]]:
+    """The (threshold, source, reference) triples `score_run` stores for `settings`: the very floats it is given. The
+    G = 200 reference has every setting, any other one the first (primary) setting only."""
+    pairs = [(row.default_threshold, "default") if s.threshold is None else (s.threshold, "dev") for s in settings]
     return frozenset(
-        (row.default_threshold, "default") if s.threshold is None else (s.threshold, "dev") for s in settings
+        (*pair, reference) for reference in references for pair in (pairs if reference == "g200" else pairs[:1])
     )

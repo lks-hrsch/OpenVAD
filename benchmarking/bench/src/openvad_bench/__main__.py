@@ -97,19 +97,22 @@ def _score(
 ) -> int:
     """Drop the results scored against other labels or under an older results schema, then score the finished runs
     that were produced now or are not yet in the results under their run id and thresholds (`entries` say which);
-    write after each run, so that a stop keeps what is done. Return how many."""
+    write after each run, so that a stop keeps what is done. A run is scored against each labels file there is: G = 200
+    at every setting, G = 0 (a file only some datasets have) at the first, `all` stratum only. Return how many."""
     total = 0
     for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
         finished = [job for job in jobs if job.dataset == dataset and job.finished]
-        path = prepared_dir(dataset) / "labels.parquet"
-        if not path.is_file():  # `prepare` writes labels only along with a new manifest
+        files = {reference: prepared_dir(dataset) / score.LABELS_FILES[reference] for reference in score.REFERENCES}
+        if not files["g200"].is_file():  # `prepare` writes labels only along with a new manifest
             if not finished:
                 continue
             raise SystemExit(
                 f"{dataset}: no labels.parquet; to rebuild, delete {prepared_dir(dataset)} and {cache_dir() / dataset} "
                 f"by hand and run: just bench-prepare {dataset}"
             )
-        labels = file_sha256(path)  # the run id covers the manifest only
+        # the run id covers the manifest only; the G = 0 file is optional, and without it its rows go
+        labels = {reference: file_sha256(file) for reference, file in files.items() if file.is_file()}
+        references = tuple(labels)
         dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES)
         if dropped:
             print(
@@ -128,20 +131,22 @@ def _score(
             if (
                 job.out_dir in ran
                 or run_ids.get(key, (None, None))[0] != job.run_id
-                or stored.get(key) != thresholds.wanted(job.row, todo)
+                or stored.get(key) != thresholds.wanted(job.row, todo, references)
                 or strata_at.get(key, strata_wanted) != strata_wanted  # the strata hold the first setting's threshold
             ):
                 due.append((job, todo))
         if not due:
             continue
-        prepared = score.load_prepared(dataset)
+        prepared = {reference: score.load_prepared(dataset, reference) for reference in references}
         for job, todo in due:
             frames = [
                 score.score_run(
-                    job.out_dir, prepared, job.row, resamples=RESAMPLES, threshold=s.threshold, only_all=s.only_all
+                    job.out_dir, prepared[reference], job.row,
+                    resamples=RESAMPLES, threshold=s.threshold, only_all=s.only_all or reference != "g200",
                 )
-                for s in todo
-            ]
+                for reference in references
+                for s in (todo if reference == "g200" else todo[:1])
+            ]  # fmt: skip
             score.write_results(dataset, frames, order, resamples=RESAMPLES)  # one call: the key is system and chunk
         print(f"{dataset}: scored {len(due)} runs; {results_dir() / f'{dataset}.md'}")
         total += len(due)

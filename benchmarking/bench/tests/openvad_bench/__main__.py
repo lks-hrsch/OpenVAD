@@ -25,7 +25,7 @@ from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, 
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
 from openvad_train.dataset.labels import frame_count
-from prepared_support import librivad_files
+from prepared_support import librivad_files, write_g0_labels
 
 
 # run
@@ -355,6 +355,87 @@ def test_changed_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path):
     assert (len(scene.launched), len(scene.scored)) == (1, 2)
     assert cli.main(args) == 0
     assert len(scene.scored) == 2
+
+
+G0_ARGS = ["run", "--system", "silero", "--dataset", "openvad-medium", "--chunk-ms", "32"]
+
+
+def test_adding_g0_labels_rescores_without_a_new_run(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(G0_ARGS) == 0
+    path = results_dir() / "openvad-medium.parquet"
+    before = pl.read_parquet(path)
+    assert set(before["reference"]) == {"g200"}
+    assert "Secondary reference" not in path.with_suffix(".md").read_text()
+    g0 = write_g0_labels("openvad-medium")
+    assert cli.main(G0_ARGS) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)  # the run is the same; the G = 200 rows are redone too
+    after = pl.read_parquet(path)
+    assert after.filter(pl.col("reference") == "g200").equals(before)
+    second = after.filter(pl.col("reference") == "g0")
+    assert second.select("stratum_kind", "threshold", "threshold_source").rows() == [("all", 0.5, "default")]
+    assert second["labels_sha256"].to_list() == [file_sha256(g0)]
+    assert second["p_fa"].item() > 0  # the perfect predictions of the G = 200 labels call the G = 0 pauses speech
+    assert "## Secondary reference: G = 0 (the word union)" in path.with_suffix(".md").read_text()
+    assert cli.main(G0_ARGS) == 0  # nothing differs now
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)
+
+
+def test_g0_is_scored_at_the_primary_threshold_and_the_all_stratum_only(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    write_g0_labels("openvad-medium")
+    file = write_thresholds(tmp_path, (0.42, None), (0.35, "openvad-medium"))
+    assert cli.main([*G0_ARGS, "--thresholds", str(file)]) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)  # two settings at G = 200, the first one at G = 0
+    frame = pl.read_parquet(results_dir() / "openvad-medium.parquet")
+    g0 = frame.filter(pl.col("reference") == "g0")
+    assert g0.select("stratum_kind", "threshold", "threshold_source").rows() == [("all", 0.42, "dev")]
+    assert sorted(frame.filter((pl.col("reference") == "g200") & (pl.col("stratum_kind") == "all"))["threshold"]) == [
+        0.35, 0.42
+    ]  # fmt: skip
+    assert cli.main([*G0_ARGS, "--thresholds", str(file)]) == 0
+    assert len(scene.scored) == 3
+
+
+def test_removing_the_g0_file_drops_the_g0_rows_and_rescores(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    path = results_dir() / "openvad-medium.parquet"
+    assert cli.main(G0_ARGS) == 0
+    only_g200 = pl.read_parquet(path)
+    g0 = write_g0_labels("openvad-medium")
+    assert cli.main(G0_ARGS) == 0
+    assert set(pl.read_parquet(path)["reference"]) == {"g200", "g0"}
+    g0.unlink()
+    capsys.readouterr()
+    assert cli.main(G0_ARGS) == 0
+    assert (
+        "openvad-medium: dropped 1 runs scored against other labels or under an older results schema"
+        in capsys.readouterr().err
+    )
+    assert pl.read_parquet(path).equals(only_g200)  # the G = 200 rows stand: nothing to score
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)
+    assert "Secondary reference" not in path.with_suffix(".md").read_text()
+    write_g0_labels("openvad-medium", range(20, 24))  # a file again: its rows come back by scoring alone
+    assert cli.main(G0_ARGS) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 5)
+    assert set(pl.read_parquet(path)["reference"]) == {"g200", "g0"}
+
+
+def test_changed_g0_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    write_g0_labels("openvad-medium")
+    assert cli.main(G0_ARGS) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    path = results_dir() / "openvad-medium.parquet"
+    first = pl.read_parquet(path)
+    g0 = write_g0_labels("openvad-medium", range(20, 24))
+    capsys.readouterr()
+    assert cli.main(G0_ARGS) == 0
+    assert "openvad-medium: dropped 1 runs" in capsys.readouterr().err
+    assert (len(scene.launched), len(scene.scored)) == (1, 4)
+    second = pl.read_parquet(path)
+    assert second.filter(pl.col("reference") == "g200").equals(first.filter(pl.col("reference") == "g200"))
+    assert second.filter(pl.col("reference") == "g0")["labels_sha256"].to_list() == [file_sha256(g0)]
 
 
 def write_thresholds(tmp_path, *entries: tuple[float, str | None]) -> Path:
