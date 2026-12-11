@@ -11,7 +11,7 @@ lookahead_ms = 0.0
 lookahead_source = "none: a pair is computed from the samples up to its end_sample only"
 default_threshold = 0.5
 default_threshold_source = "none documented: 0.5 is below the constant 1.0 of all-speech and equals -40 dBFS on the RMS mapping of rms-energy"
-peak_rss_mb = 100   # provisional: replaced by the measured value in 1.3d, never merged as it is
+peak_rss_mb = 110
 module = "openvad_adapter_trivial"
 
 [[row]]
