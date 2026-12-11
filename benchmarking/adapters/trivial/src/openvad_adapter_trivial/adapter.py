@@ -9,12 +9,14 @@ from pathlib import Path
 
 from openvad_bench_driver import Detector
 
+from ._detectors import AllSpeech, RmsEnergy
+
 
 SYSTEMS: dict[str, dict] = {"all-speech": {"kind": "all-speech"}, "rms-energy": {"kind": "rms-energy"}}
 
 
 def make_detector(weights_dir: Path, *, kind: str) -> Detector:
-    raise NotImplementedError  # wired to AllSpeech and RmsEnergy by the commit that adds _detectors.py
+    return {"all-speech": AllSpeech, "rms-energy": RmsEnergy}[kind](kind)
 
 
 def fetch(weights_dir: Path) -> None:
