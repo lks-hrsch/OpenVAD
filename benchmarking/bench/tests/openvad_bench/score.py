@@ -643,7 +643,7 @@ def test_speed_markdown_and_files():
 
 
 def test_a_constant_system_is_scored_at_chance_with_a_point_interval(tmp_path):
-    # every resample of units holds both classes and one operating point, so each threshold-free metric is a point
+    # every resample of units holds both classes and one operating point, so the AUC and the EER are points
     files = librivad_files(("Babble",), (0, 5))
     frame = run_and_score(
         tmp_path,
@@ -654,7 +654,8 @@ def test_a_constant_system_is_scored_at_chance_with_a_point_interval(tmp_path):
         resamples=20,
     )
     everything = by_stratum(frame)[("all", "all")]
-    assert (everything["auc"], everything["auc_lo"], everything["auc_hi"]) == pytest.approx((0.5, 0.5, 0.5))
+    assert everything["auc"] == pytest.approx(0.5)
+    assert everything["auc_lo"] == everything["auc_hi"] == pytest.approx(0.5)
     assert everything["eer"] == pytest.approx(0.5)
     assert everything["ap"] == pytest.approx(everything["prior"], abs=1e-12)
     assert (everything["p_miss"], everything["p_fa"]) == (0.0, 1.0)
