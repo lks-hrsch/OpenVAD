@@ -183,3 +183,28 @@ def delayed(frames: int) -> Callable[[FakeFile], np.ndarray]:
 
 def never(file: FakeFile) -> np.ndarray:
     return np.zeros(len(file.labels), np.float32)
+
+
+def write_audio(dataset: str, seed: int = 0) -> None:
+    """Real float32 wavs in the cache at every manifest path (noise of 160 * n_frames samples) and the manifest's
+    sha256 and n_samples rewritten to match, so a derived dataset can be built from the fake prepared dataset."""
+    # imported here, so that the tests that only need the fake datasets do not import `prepare` with this module
+    import hashlib
+
+    from openvad_bench.paths import cache_dir
+    from openvad_bench.prepare import _write_cached
+    from openvad_bench_driver import samples_sha256
+
+    path = prepared_dir(dataset) / "manifest.parquet"
+    manifest = pl.read_parquet(path)
+    n_samples, shas = [], []
+    for file_id, relpath, n_frames in manifest.select("file_id", "path", "n_frames").iter_rows():
+        # a stable hash, never hash(): the noise of a file must not change between runs
+        key = int.from_bytes(hashlib.sha256(f"{seed}/{file_id}".encode()).digest()[:8], "big")
+        audio = np.random.default_rng(key).uniform(-0.5, 0.5, 160 * n_frames).astype(np.float32)
+        _write_cached(cache_dir() / relpath, audio)
+        n_samples.append(len(audio))
+        shas.append(samples_sha256(audio))
+    manifest.with_columns(
+        n_samples=pl.Series(n_samples, dtype=pl.Int64), sha256=pl.Series(shas, dtype=pl.String)
+    ).write_parquet(path)
