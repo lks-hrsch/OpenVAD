@@ -17,6 +17,7 @@ from pathlib import Path
 
 import polars as pl
 
+from openvad_bench.datasets import INTERPOLATE_2X, RESAMPLER_DELAY_KEY, UPSAMPLING_KEY
 from openvad_bench.paths import prepared_dir, runs_dir
 from openvad_bench.schedule import Job, plan_jobs
 from openvad_bench.systems import Row
@@ -25,9 +26,6 @@ from openvad_bench_driver.digest import file_sha256
 
 # path-sourced; its version is the repository commit, already in `commit`
 DRIVER_PACKAGE = "openvad-bench-driver"
-UPSAMPLING_KEY = "upsampling"  # manifest metadata written by prepare: "none" or INTERPOLATE_2X
-RESAMPLER_DELAY_KEY = "resampler_delay_ms"  # decimal string, written with INTERPOLATE_2X
-INTERPOLATE_2X = "interpolate_2x"
 
 
 def _normalise(name: str) -> str:

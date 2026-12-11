@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from openvad_bench import bootstrap, boundaries, metrics
-from openvad_bench.datasets import DATASETS, family
+from openvad_bench.datasets import DATASETS, INTERPOLATE_2X, RESAMPLER_DELAY_KEY, UPSAMPLING_KEY, family
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.systems import Row
 from openvad_bench_driver.digest import file_sha256
@@ -166,9 +166,9 @@ class Prepared:
 
 def _resampler_delay_ms(manifest: Path, rebuild: str) -> float:
     metadata = pl.read_parquet_metadata(manifest)
-    raw = metadata.get("resampler_delay_ms")  # written as repr(float) at build time
+    raw = metadata.get(RESAMPLER_DELAY_KEY)  # written as repr(float) at build time
     if raw is None:
-        if metadata.get("upsampling") == "interpolate_2x":  # an upsampled dataset always has a delay, never default it
+        if metadata.get(UPSAMPLING_KEY) == INTERPOLATE_2X:  # an upsampled dataset always has a delay, never default it
             raise ValueError(f"{manifest}: upsampling is interpolate_2x but resampler_delay_ms is missing; {rebuild}")
         return 0.0
     try:

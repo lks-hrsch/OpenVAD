@@ -8,6 +8,11 @@
 from dataclasses import dataclass
 
 
+UPSAMPLING_KEY = "upsampling"  # manifest metadata written by prepare: "none" or INTERPOLATE_2X
+RESAMPLER_DELAY_KEY = "resampler_delay_ms"  # decimal string, written with INTERPOLATE_2X
+INTERPOLATE_2X = "interpolate_2x"
+
+
 @dataclass(frozen=True)
 class Dataset:
     name: str

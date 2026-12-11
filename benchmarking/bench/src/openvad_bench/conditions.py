@@ -20,6 +20,7 @@ import numpy as np
 import polars as pl
 
 from openvad_bench import render as render_rule
+from openvad_bench.datasets import INTERPOLATE_2X, RESAMPLER_DELAY_KEY, UPSAMPLING_KEY
 from openvad_bench.derived import FILLED, Built, build
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import _read_cached
@@ -144,7 +145,7 @@ def prepare(dataset: str, workers: int) -> None:
         [(base, condition, row) for row in rows],
         _render_item,
         workers,
-        metadata={"upsampling": "interpolate_2x", "resampler_delay_ms": repr(RESAMPLER_DELAY_MS)},
+        metadata={UPSAMPLING_KEY: INTERPOLATE_2X, RESAMPLER_DELAY_KEY: repr(RESAMPLER_DELAY_MS)},
         extra_schema={"law": pl.String},
         labels_from=prepared_dir(base) / "labels.parquet",
     )
