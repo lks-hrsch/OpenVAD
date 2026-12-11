@@ -57,6 +57,16 @@ def test_an_unknown_or_unrendered_condition_is_an_error():
                 render(x, name, "f/1")
 
 
+@pytest.mark.parametrize("condition", CONDITIONS)
+@pytest.mark.parametrize("length", [40, 16_000])
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_the_wrapper_rejects_non_finite_audio_short_or_long(condition, length, bad):
+    x = np.full(length, 0.1, np.float32)
+    x[length // 2] = bad
+    with pytest.raises(ValueError, match="non-finite"):
+        render(x, condition, "f/1")
+
+
 def test_the_default_telephone_law_is_a_law():  # pins G13 directly
     assert conditions.TEL_LAW == "A"
 
@@ -101,6 +111,17 @@ def test_an_unknown_law_setting_is_an_error(monkeypatch):
         conditions.law_of("tel", "f/1")
     with pytest.raises(ValueError, match="law"):
         render(np.full(40, 0.3, np.float32), "tel", "f/1")  # also for audio that renders as silence
+
+
+@pytest.mark.parametrize("setting", ["none", ""])  # "none" is the 8k law, not a way to switch G.711 off for `tel`
+def test_a_tel_law_setting_of_none_or_empty_is_an_error_for_every_length(monkeypatch, setting):
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    with pytest.raises(ValueError, match="law"):
+        conditions.law_of("tel", "f/1")
+    for length in (40, 16_000):  # not longer than the lag, and longer
+        with pytest.raises(ValueError, match="law"):
+            render(np.full(length, 0.3, np.float32), "tel", "f/1")
+    assert conditions.law_of("8k", "f/1") == "none"  # the 8k condition ignores the setting
 
 
 def test_law_of_an_unknown_condition_is_an_error():
@@ -280,9 +301,10 @@ def test_digest_of_an_unknown_condition_is_an_error_even_without_a_manifest():
             condition_digest("base", name)
 
 
-def test_digest_of_an_unknown_law_setting_is_an_error(monkeypatch, tmp_path):
+@pytest.mark.parametrize("setting", ["x", "none", ""])
+def test_digest_of_an_unknown_law_setting_is_an_error(monkeypatch, tmp_path, setting):
     pin_other_inputs(monkeypatch, tmp_path)
-    monkeypatch.setattr(conditions, "TEL_LAW", "x")
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
     with pytest.raises(ValueError, match="law"):
         condition_digest("base", "tel")
 
