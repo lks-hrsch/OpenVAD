@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import dataclasses
 import json
 import math
 from typing import Any
@@ -12,14 +13,18 @@ import polars as pl
 import pytest
 
 from adapters_support import make_row
+from openvad_bench import bootstrap
+from openvad_bench.datasets import DATASETS, Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.score import (
+    BOUNDARY_COLUMNS,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
     NOTE_FEWER_RUNS,
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
     NOTE_TASK_DIFFERENCE,
+    RESULT_SCHEMA,
     drop_run_results,
     drop_stale_results,
     load_prepared,
@@ -39,7 +44,9 @@ from prepared_support import (
     SNRS,
     FakeFile,
     babble_flipped,
+    class_files,
     delayed,
+    labels_of,
     librivad_files,
     never,
     openvad_files,
@@ -256,6 +263,150 @@ def test_a_competing_stratum_without_files_is_left_out():
     assert [s.kind for s in strata(load_prepared("openvad-medium"))] == ["all"]
 
 
+@pytest.fixture
+def frame_test(monkeypatch):
+    """A dataset of its own, so that no family branch of `strata` interferes."""
+    monkeypatch.setitem(DATASETS, "frame-test", Dataset("frame-test", "frame-test", 16_000, "16k", True, False))
+
+
+def test_a_frame_stratum_is_the_class_frames_plus_all_non_speech_frames(tmp_path, frame_test):
+    # x: 40 class frames (a, b) + 100 label-0 frames (20 in each of a, b, c, 40 in d); y and both: 10 + 100
+    frame = run_and_score(tmp_path, "frame-test", class_files(), perfect, make_row("silero"))
+    prepared = load_prepared("frame-test")
+    found = strata(prepared)
+    assert [(s.kind, s.value) for s in found] == [
+        ("all", "all"), ("stratum", "both"), ("stratum", "x"), ("stratum", "y")
+    ]  # fmt: skip
+    both, x, y = found[1:]
+    assert found[0].frames is None
+    masks = [s.frames for s in (x, both, y)]
+    assert all(m is not None for m in masks)
+    assert [int(m.sum()) for m in masks if m is not None] == [140, 110, 110]
+    assert x.files.tolist() == [True, True, False, False]
+    assert x.frames is not None
+    assert not x.frames[prepared.starts[2] + 10 : prepared.starts[2] + 30].any()  # the speech frames of c
+
+    rows = by_stratum(frame)
+    assert (rows[("all", "all")]["p_fa"], rows[("all", "all")]["n_frames"]) == (0.0, 160)
+    for key, n_frames, n_files in (
+        (("stratum", "x"), 140, 2),
+        (("stratum", "y"), 110, 1),
+        (("stratum", "both"), 110, 1),
+    ):
+        row = rows[key]
+        assert (row["auc"], row["p_miss"]) == (1.0, 0.0), key
+        assert all(math.isnan(row[f"{name}{suffix}"]) for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi"))
+        assert (row["n_files"], row["n_units"], row["n_frames"]) == (n_files, n_files, n_frames), key
+        assert row["prior"] == pytest.approx((n_frames - 100) / n_frames)
+        for name in BOUNDARY_COLUMNS:  # the empty summary: NaN values, zero counts
+            assert math.isnan(row[name]) if isinstance(row[name], float) else row[name] == 0, (key, name)
+
+
+def test_the_bootstrap_of_a_frame_stratum_keeps_the_frames_of_every_drawn_unit(tmp_path, frame_test, monkeypatch):
+    recorded = []
+    real = bootstrap.unit_hists
+
+    def record(*args, **kwargs):
+        recorded.append(real(*args, **kwargs))
+        return recorded[-1]
+
+    monkeypatch.setattr("openvad_bench.score.bootstrap.unit_hists", record)
+    run_and_score(tmp_path, "frame-test", class_files(), perfect, make_row("silero"), resamples=20)
+    x = recorded[2]  # all, both, x, y
+    assert x.shape == (4, 2 * bootstrap.BINS)
+    assert x[:, : bootstrap.BINS].sum(axis=1).tolist() == [20, 20, 0, 0]  # class frames of u:a to u:d
+    assert x[:, bootstrap.BINS :].sum(axis=1).tolist() == [20, 20, 20, 40]  # the shared negatives, d's included
+
+
+def test_a_class_missing_from_a_resample_leaves_the_interval_finite(tmp_path, frame_test):
+    # a resample that draws the silent unit d twice has no positives: NaN for it, left out of the percentiles
+    a, _, _, d = class_files()
+    row = by_stratum(run_and_score(tmp_path, "frame-test", [a, d], perfect, make_row("silero"), resamples=40))[
+        ("stratum", "x")
+    ]
+    assert (row["auc"], row["auc_lo"], row["auc_hi"]) == (1.0, 1.0, 1.0)
+    assert (row["p_miss"], row["p_miss_hi"]) == (0.0, 0.0)
+
+
+def test_a_single_class_frame_stratum_reports_the_error_rate_only(tmp_path, frame_test):
+    speech = FakeFile("cls/s", "u:s", np.ones(40, np.uint8), np.zeros(40, bool), "cls", stratum=("x",) * 40)
+    row = by_stratum(run_and_score(tmp_path, "frame-test", [speech], perfect, make_row("silero")))[("stratum", "x")]
+    for name in ("auc", "ap", "eer", "min_dcf"):
+        assert all(math.isnan(row[f"{name}{suffix}"]) for suffix in ("", "_lo", "_hi")), name
+    assert (row["p_miss"], row["n_frames"]) == (0.0, 40)
+
+
+def test_a_value_without_positive_frames_creates_no_stratum(frame_test):
+    # z only on the masked frame, w only on label-0 frames
+    classes = ("w",) * 5 + ("",) * 34 + ("z",)
+    write_prepared("frame-test", [FakeFile("cls/m", "u:m", labels_of(), np.zeros(40, bool), "cls", stratum=classes)])
+    prepared = load_prepared("frame-test")
+    assert prepared.stratum_names == ("w", "z")
+    assert [(s.kind, s.value) for s in strata(prepared)] == [("all", "all")]
+
+
+def test_a_dataset_without_the_optional_columns_scores_as_before(tmp_path):
+    files = librivad_files(("Babble", "Noise1"), (0,))
+    frame = run_and_score(tmp_path, "librivad-medium", files, perfect, make_row("silero"), resamples=20)
+    prepared = load_prepared("librivad-medium")
+    assert (prepared.stratum, prepared.collar, prepared.stratum_names) == (None, None, ())
+    assert all(s.frames is None for s in strata(prepared))
+    assert set(frame["stratum_kind"]) == {"all", "noise", "snr_db", "concat"}
+
+
+def test_load_prepared_reads_the_optional_columns(frame_test):
+    files = class_files()
+    collar = tuple(i % 7 == 0 for i in range(40))
+    files[1] = dataclasses.replace(files[1], collar=collar)
+    write_prepared("frame-test", files)
+    prepared = load_prepared("frame-test")
+    assert prepared.stratum is not None
+    assert prepared.collar is not None
+    assert prepared.stratum_names == ("both", "x", "y")
+    assert prepared.stratum.dtype == np.uint8
+    assert prepared.stratum[:40].tolist() == [0] * 10 + [2] * 20 + [0] * 10  # file a: x is code 2
+    assert prepared.stratum[80:120].tolist() == [0] * 10 + [3] * 10 + [1] * 10 + [0] * 10  # file c: y, both
+    assert prepared.collar.dtype == bool
+    assert prepared.collar.tolist() == [False] * 40 + list(collar) + [False] * 80
+
+
+def test_more_than_255_stratum_values_are_an_error(frame_test):
+    names = tuple(f"v{i:03}" for i in range(256))
+    write_prepared("frame-test", [FakeFile("cls/n", "u:n", labels_of(256), np.zeros(256, bool), "cls", stratum=names)])
+    with pytest.raises(ValueError, match=r"frame-test.*256"):
+        load_prepared("frame-test")
+
+
+def _register_derived_datasets(monkeypatch):
+    for name, base in (("librivad-medium-8k", "librivad-medium"), ("openvad-medium-tel", "openvad-medium")):
+        monkeypatch.setitem(DATASETS, name, Dataset(name, base, 16_000, "8k", True, False))
+
+
+def test_strata_follow_the_family_not_the_name(monkeypatch):
+    _register_derived_datasets(monkeypatch)
+    for base, derived, files in (
+        ("librivad-medium", "librivad-medium-8k", librivad_files(("Babble", "Noise1"), (0,))),
+        ("openvad-medium", "openvad-medium-tel", openvad_files()),
+    ):
+        write_prepared(base, files)
+        prepared = load_prepared(base)
+        replaced = dataclasses.replace(prepared, dataset=derived)
+        assert [(s.kind, s.value) for s in strata(replaced)] == [(s.kind, s.value) for s in strata(prepared)]
+        assert len(strata(replaced)) > 1  # the base's strata, not just "all"
+
+
+def test_notes_follow_the_family_not_the_name(monkeypatch):
+    _register_derived_datasets(monkeypatch)
+
+    def render(dataset: str) -> str:
+        rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
+        return render_markdown(dataset, results_frame(rows))
+
+    assert NOTE_LIBRIVAD_INTERVALS in render("librivad-medium-8k")
+    for note in (NOTE_TASK_DIFFERENCE, NOTE_BG_FAR):
+        assert note in render("openvad-medium-tel")
+
+
 def test_intervals_resample_units(tmp_path):
     # Two units: an inverted Babble file and a perfect Noise1 file. Pooled AUC and P_miss are 0.5; a resample of
     # units draws (perfect, perfect) with probability 1/4 (AUC 1, P_miss 0) and (inverted, inverted) with 1/4
@@ -398,15 +549,79 @@ def test_write_results_replaces_only_the_scored_rows():
         ("silero", 512, "all", "r4", 0.92),
     ]
     assert (results_dir() / "librivad-medium.md").read_text().startswith("# librivad-medium")
-    assert scored_run_ids("librivad-medium") == {("pyannote", None): "r5", ("silero", 320): "r2", ("silero", 512): "r4"}
+    assert scored_run_ids("librivad-medium") == {
+        ("pyannote", None): ("r5", 0.5),
+        ("silero", 320): ("r2", 0.5),
+        ("silero", 512): ("r4", 0.5),
+    }
     assert scored_run_ids("openvad-medium") == {}
 
 
 def test_scored_run_ids_let_the_cli_skip_unchanged_runs():
     write_results("librivad-medium", [results_frame([rich_row("silero", 512, run_id="r1")])])
-    assert scored_run_ids("librivad-medium")[("silero", 512)] == "r1"
+    assert scored_run_ids("librivad-medium")[("silero", 512)] == ("r1", 0.5)
     write_results("librivad-medium", [])  # nothing new: the files are rewritten from what is there
-    assert scored_run_ids("librivad-medium") == {("silero", 512): "r1"}
+    assert scored_run_ids("librivad-medium") == {("silero", 512): ("r1", 0.5)}
+
+
+V2_COLUMNS = ["collar_s", "threshold_source", "resampler_delay_ms"]
+
+
+def write_v1_results():
+    """A results file from before schema v2: two runs, each with an `all` and a `noise` row."""
+    rows = [
+        rich_row(system, chunk, causal=chunk is not None, kind=kind, stratum=stratum)
+        for system, chunk in (("silero", 512), ("pyannote", None))
+        for kind, stratum in (("all", "all"), ("noise", "Babble"))
+    ]
+    results_dir().mkdir(parents=True)
+    results_frame(rows).drop(V2_COLUMNS).write_parquet(results_dir() / "librivad-medium.parquet")
+
+
+def test_results_carry_the_v2_columns_with_defaults():
+    frame = results_frame([rich_row("silero", 512)])
+    assert frame.schema == RESULT_SCHEMA
+    assert frame.select(V2_COLUMNS).row(0) == (0.0, "default", 0.0)
+    assert list(RESULT_SCHEMA)[-3:] == V2_COLUMNS
+    assert list(RESULT_SCHEMA).count("prior") == 1  # the column was there before and is not re-added
+
+
+def test_a_results_file_from_before_the_v2_schema_is_dropped_whole():
+    write_v1_results()
+    assert drop_stale_results("librivad-medium", "any", ["pyannote", "silero"], resamples=50) == 2
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame.schema == RESULT_SCHEMA
+    assert frame.height == 0
+    assert (results_dir() / "librivad-medium.md").exists()
+    assert scored_run_ids("librivad-medium") == {}
+    assert drop_stale_results("librivad-medium", "any", ["pyannote", "silero"], resamples=50) == 0
+
+
+def test_write_results_over_an_old_file_starts_from_nothing():
+    write_v1_results()
+    write_results("librivad-medium", [results_frame([rich_row("silero", 512, run_id="r1")])])
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").select("system", "run_id").rows() == [
+        ("silero", "r1")
+    ]
+
+
+def test_dropping_the_results_of_a_run_from_an_old_file_changes_nothing():
+    write_v1_results()
+    path = results_dir() / "librivad-medium.parquet"
+    before = pl.read_parquet(path)
+    drop_run_results("librivad-medium", "silero", 512)
+    assert before.height == 4
+    assert pl.read_parquet(path).equals(before)  # not even the silero rows went: the file is read as empty
+    assert scored_run_ids("librivad-medium") == {}
+
+
+def test_scored_run_ids_carry_the_threshold_and_ignore_the_collar_pass():
+    rows = [  # the collar row differs and comes last, so it would win the key if the filter let it through
+        rich_row("silero", 512, run_id="r1", threshold=0.4),
+        rich_row("silero", 512, run_id="r2", threshold=0.9, collar_s=0.25),
+    ]
+    write_results("librivad-medium", [results_frame(rows)])
+    assert scored_run_ids("librivad-medium") == {("silero", 512): ("r1", 0.4)}
 
 
 def test_a_scored_run_carries_the_hash_of_its_labels(tmp_path):
@@ -440,10 +655,13 @@ def test_dropping_the_results_of_a_run_takes_every_stratum_of_that_system_and_ch
     ]
     write_results("librivad-medium", [results_frame(rows)], order=["pyannote", "silero"])
     drop_run_results("librivad-medium", "silero", 512, ["pyannote", "silero"], resamples=50)
-    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run", ("pyannote", None): "pyannote-run"}
+    assert scored_run_ids("librivad-medium") == {
+        ("silero", 320): ("silero-run", 0.5),
+        ("pyannote", None): ("pyannote-run", 0.5),
+    }
     assert len(pl.read_parquet(results_dir() / "librivad-medium.parquet")) == 2
     drop_run_results("librivad-medium", "pyannote", None, ["pyannote", "silero"], resamples=50)  # no chunk: null key
-    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run"}
+    assert scored_run_ids("librivad-medium") == {("silero", 320): ("silero-run", 0.5)}
     assert "pyannote" not in (results_dir() / "librivad-medium.md").read_text()
 
 
@@ -468,6 +686,59 @@ def test_markdown_marks_non_causal_and_prints_na():
     assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 32.0 |"
     assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | n/a |"
     assert "## Onset and offset delays" in lines
+
+
+def test_a_16k_table_has_no_resampler_column():
+    frame = results_frame([rich_row("silero", 512)])
+    assert "Resampler delay" not in render_markdown("librivad-medium", frame)
+    with pytest.raises(ValueError, match="unknown dataset"):
+        render_markdown("not-registered", frame)
+
+
+def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
+    header = "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | Latency (ms) |"
+    for condition, dataset in (("8k", "librivad-medium-8k"), ("tel", "librivad-medium-tel")):
+        monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 16_000, condition, True, False))
+        frame = results_frame(
+            [
+                rich_row("silero", 512, dataset=dataset, resampler_delay_ms=2.0625),
+                rich_row("pyannote", None, causal=False, dataset=dataset),
+            ]
+        )
+        lines = render_markdown(dataset, frame, order=["silero", "pyannote"]).splitlines()
+        start = lines.index(f"{header} Resampler delay (ms) |")
+        assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        assert lines[start + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 32.0 | 2.0625 |"
+        assert lines[start + 3] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | n/a | 0 |"
+    native = "librivad-medium-8k-native"
+    monkeypatch.setitem(DATASETS, native, Dataset(native, "librivad-medium", 8_000, "8k-native", True, False))
+    lines = render_markdown(native, results_frame([rich_row("silero", 512, dataset=native)])).splitlines()
+    assert header in lines
+    assert "Resampler delay" not in "\n".join(lines)
+
+
+def test_notes_and_strata_tables_of_a_condition_follow_its_base(monkeypatch):
+    _register_derived_datasets(monkeypatch)
+
+    def render(dataset: str, *extra: dict[str, Any]) -> str:
+        rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
+        return render_markdown(dataset, results_frame([*rows, *extra]))
+
+    competing: dict[str, Any] = {"bg_far": 0.5, "competing_miss": 0.25}
+    noise = rich_row("silero", 512, dataset="librivad-medium-8k", kind="noise", stratum="Babble")
+    librivad = render("librivad-medium-8k", noise)
+    openvad = render(
+        "openvad-medium-tel",
+        rich_row("silero", 512, dataset="openvad-medium-tel", kind="competing", stratum="competing", **competing),
+    )
+    assert "## AUC by noise" in librivad.splitlines()
+    assert NOTE_LIBRIVAD_INTERVALS in librivad
+    assert "## Competing talker" not in librivad
+    for note in (NOTE_TASK_DIFFERENCE, NOTE_BG_FAR):
+        assert note in openvad
+        assert note not in librivad
+    assert "## Competing talker" in openvad.splitlines()
+    assert NOTE_LIBRIVAD_INTERVALS not in openvad
 
 
 def test_markdown_boundary_table():

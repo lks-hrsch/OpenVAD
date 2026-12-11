@@ -6,6 +6,7 @@
 """Dataset preparation: the manifest and labels on the share, and the local audio cache."""
 
 import hashlib
+import importlib
 import logging
 import multiprocessing
 import os
@@ -16,6 +17,7 @@ import numpy as np
 import polars as pl
 import soundfile as sf
 
+from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir
 from openvad_bench_driver import samples_sha256
 from openvad_train.dataset.audio import SHORTFALL_LIMIT, load_audio
@@ -28,8 +30,6 @@ from openvad_train.sources.librivad import adapter_small
 log = logging.getLogger(__name__)
 
 
-DATASETS = ("librivad-medium", "openvad-medium", "librivad-small")
-ACCURACY_DATASETS = DATASETS[:2]
 LIBRIVAD_SOURCES = ("librivad", "librivad-small")
 ITEM_ROWS = 256
 PROCESSED = "datasets/processed/openvad-v1"
@@ -54,6 +54,7 @@ ROWS_SCHEMA = {
     "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
     "codec_delay_ms": pl.Int64,
 }
+OPTIONAL_LABELS = {"stratum": pl.String, "collar": pl.Boolean}  # per-frame lists in the rows, columns of labels.parquet
 MANIFEST_SCHEMA = {
     "file_id": pl.String,
     "path": pl.String,
@@ -309,6 +310,16 @@ def _write_labels(path: Path, rows: pl.DataFrame) -> None:
             "competing": pl.Series(np.concatenate(competing), dtype=pl.Boolean),
         }
     )
+    for name, dtype in OPTIONAL_LABELS.items():  # a dataset with classes of frames or collars passes them as lists
+        if name not in rows.columns:
+            continue
+        for file_id, size, n in zip(ids, rows[name].list.len().fill_null(0).to_list(), lengths, strict=True):
+            if size != n:
+                raise ValueError(f"{file_id}: {name} has {size} values for {n} frames")
+        column = rows[name].explode().cast(dtype)
+        if column.null_count():
+            raise ValueError(f"{name} holds a null value")
+        frame = frame.with_columns(column.alias(name))
     _write_parquet_atomic(frame, path)
 
 
@@ -346,9 +357,11 @@ def _manifest(dataset: str, rows: pl.DataFrame, found: dict[str, tuple[int, str]
 def prepare(dataset: str, workers: int) -> None:
     """Fill the local audio cache of `dataset` and, on the first run, write its labels and then its manifest."""
     if dataset not in DATASETS:
-        raise ValueError(f"unknown dataset {dataset!r}, expected one of {DATASETS}")
+        raise ValueError(f"unknown dataset {dataset!r}, expected one of {tuple(DATASETS)}")
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")
+    if dataset in PREPARERS:
+        return importlib.import_module(PREPARERS[dataset]).prepare(dataset, workers)
     digest = source_digest(dataset)
     out = prepared_dir(dataset)
     manifest_path = out / "manifest.parquet"

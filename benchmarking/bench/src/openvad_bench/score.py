@@ -17,6 +17,7 @@ import numpy as np
 import polars as pl
 
 from openvad_bench import bootstrap, boundaries, metrics
+from openvad_bench.datasets import DATASETS, family
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.systems import Row
 from openvad_bench_driver.digest import file_sha256
@@ -55,7 +56,12 @@ RESULT_SCHEMA: dict[str, Any] = {
     **{f"{name}{suffix}": pl.Float64 for name in METRICS for suffix in ("", "_lo", "_hi")},
     **dict.fromkeys(_BOUNDARY_VALUES, pl.Float64),
     **dict.fromkeys(_BOUNDARY_COUNTS, pl.Int64),
+    "collar_s": pl.Float64,  # 0.0 is the primary pass
+    "threshold_source": pl.String,
+    "resampler_delay_ms": pl.Float64,
 }
+# what `results_frame` fills in before NaN or None; a results file that lacks any column of the schema is stale
+RESULT_DEFAULTS: dict[str, Any] = {"collar_s": 0.0, "threshold_source": "default", "resampler_delay_ms": 0.0}
 
 SPEED_SCHEMA: dict[str, Any] = {
     "system": pl.String,
@@ -113,6 +119,9 @@ class Prepared:
     label: np.ndarray
     competing: np.ndarray
     frame_file: np.ndarray  # the file index of every frame
+    stratum: np.ndarray | None = None  # uint8 per frame, 0 = no class, else 1 + the index in `stratum_names`
+    stratum_names: tuple[str, ...] = ()  # the sorted distinct non-empty values of the labels' `stratum` column
+    collar: np.ndarray | None = None  # bool per frame, from the labels' `collar` column
 
 
 def load_prepared(dataset: str) -> Prepared:
@@ -136,6 +145,16 @@ def load_prepared(dataset: str) -> Prepared:
     frame_file = np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts))
     if not np.array_equal(labels["frame"].to_numpy(), np.arange(starts[-1]) - starts[frame_file]):
         raise ValueError(f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; {rebuild}")
+    names: tuple[str, ...] = ()
+    codes = collar = None
+    if "stratum" in labels.columns:  # the optional columns; absent ones leave a dataset scoring as it always did
+        names = tuple(sorted(v for v in labels["stratum"].unique().to_list() if v))
+        if len(names) > np.iinfo(np.uint8).max:  # a string per frame (13.6 M for AVA) would cost gigabytes
+            raise ValueError(f"{dataset}: {len(names)} distinct stratum values, at most 255 fit the uint8 codes")
+        mapping = {"": 0, **{name: i for i, name in enumerate(names, 1)}}
+        codes = labels["stratum"].replace_strict(mapping, return_dtype=pl.UInt8).to_numpy()
+    if "collar" in labels.columns:
+        collar = labels["collar"].to_numpy()
     return Prepared(
         dataset=dataset,
         labels_sha256=file_sha256(directory / "labels.parquet"),
@@ -145,6 +164,9 @@ def load_prepared(dataset: str) -> Prepared:
         label=labels["label"].to_numpy(),
         competing=labels["competing"].to_numpy(),
         frame_file=frame_file,
+        stratum=codes,
+        stratum_names=names,
+        collar=collar,
     )
 
 
@@ -173,22 +195,29 @@ def read_scores(run_dir: Path, prepared: Prepared) -> np.ndarray:
 class Stratum:
     kind: str
     value: str
-    files: np.ndarray  # bool mask over the manifest's files
+    files: np.ndarray  # bool mask over the manifest's files that hold frames of the stratum
+    frames: np.ndarray | None = None  # bool mask over the frames; None: all frames of `files`
 
 
 def strata(prepared: Prepared) -> list[Stratum]:
     n_files = len(prepared.file_ids)
     out = [Stratum("all", "all", np.ones(n_files, bool))]
-    if prepared.dataset == "librivad-medium":
+    if family(prepared.dataset) == "librivad-medium":
         for kind in ("noise", "snr_db"):
             column = prepared.manifest[kind]
             out += [Stratum(kind, str(v), (column == v).to_numpy()) for v in column.unique().sort()]
         concat = prepared.manifest["concat"].to_numpy()
         out += [Stratum("concat", name, m) for name, m in (("plain", ~concat), ("concat", concat)) if m.any()]
-    elif prepared.dataset == "openvad-medium":
+    elif family(prepared.dataset) == "openvad-medium":
         talker_frames = np.bincount(prepared.frame_file, weights=prepared.competing, minlength=n_files)
         if talker_frames.any():
             out.append(Stratum("competing", "competing", talker_frames > 0))
+    if prepared.stratum is not None:  # a class: its frames and the label-0 frames of the whole dataset
+        for code, name in enumerate(prepared.stratum_names, 1):
+            in_class = prepared.stratum == code
+            if (in_class & (prepared.label == 1)).any():
+                files = np.bincount(prepared.frame_file[in_class], minlength=n_files) > 0
+                out.append(Stratum("stratum", name, files, in_class | (prepared.label == 0)))
     return out
 
 
@@ -295,9 +324,11 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
         for a, b in zip(prepared.starts[:-1], prepared.starts[1:], strict=True)
     ]
     unit_of_file = np.unique(prepared.manifest["unit"].to_numpy(), return_inverse=True)[1].astype(np.int32)
+    no_files = np.zeros(len(prepared.file_ids), bool)  # a class of frames has no boundary statistics
     rows = []
     for stratum in strata(prepared):
-        keep = stratum.files[prepared.frame_file]  # the frames of the stratum, masked ones included
+        # the frames of the stratum, masked ones included
+        keep = stratum.files[prepared.frame_file] if stratum.frames is None else stratum.frames
         scored = int((prepared.label[keep] != metrics.MASKED).sum())
         if scored == 0:
             raise ValueError(f"{run_dir}: stratum {stratum.kind}/{stratum.value} has no scored frames")
@@ -305,6 +336,9 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
             scores[keep], prepared.label[keep], unit_of_file[prepared.frame_file[keep]], prepared.competing[keep],
             threshold=threshold, binary=row.binary, with_competing=stratum.kind == "competing", resamples=resamples,
         )  # fmt: skip
+        if stratum.frames is not None:  # P_FA is reported once, under `all`
+            # shortcut: p_fa and f1 are computed and discarded, drop the work when a frame-stratum dataset shows a cost
+            values |= {f"{name}{suffix}": NAN for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi")}
         rows.append(
             {
                 "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
@@ -313,7 +347,7 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
                 "n_units": len(np.unique(unit_of_file[stratum.files])), "n_frames": scored,
                 "threshold": threshold,
                 "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
-                **values, **_boundary_columns(per_file, stratum.files),
+                **values, **_boundary_columns(per_file, stratum.files if stratum.frames is None else no_files),
             }
         )  # fmt: skip
     return results_frame(rows)
@@ -325,7 +359,7 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
 def results_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
     return pl.DataFrame(
         {
-            name: [row.get(name, NAN if dtype == pl.Float64 else None) for row in rows]
+            name: [row.get(name, RESULT_DEFAULTS.get(name, NAN if dtype == pl.Float64 else None)) for row in rows]
             for name, dtype in RESULT_SCHEMA.items()
         },
         schema=RESULT_SCHEMA,
@@ -345,19 +379,35 @@ def _write_table(name: str, frame: pl.DataFrame, markdown: str) -> str:
     return markdown
 
 
-def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], str]:
+def _is_current(frame: pl.DataFrame) -> bool:
+    return RESULT_SCHEMA.keys() <= set(frame.columns)
+
+
+def _stored(dataset: str) -> pl.DataFrame | None:
+    """The results of `dataset`; None if there is no file or it lacks a column of the current schema."""
     path = results_dir() / f"{dataset}.parquet"
     if not path.exists():
+        return None
+    frame = pl.read_parquet(path)
+    return frame if _is_current(frame) else None
+
+
+def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], tuple[str, float]]:
+    """(system, chunk size) -> (run id, threshold) of the primary pass: stratum `all`, no collar."""
+    stored = _stored(dataset)
+    if stored is None:
         return {}
-    done = pl.read_parquet(path).filter(pl.col("stratum_kind") == "all")
-    return {(system, chunk): run for system, chunk, run in done.select("system", "chunk_samples", "run_id").iter_rows()}
+    done = stored.filter((pl.col("stratum_kind") == "all") & (pl.col("collar_s") == 0.0))
+    columns = done.select("system", "chunk_samples", "run_id", "threshold")
+    return {(system, chunk): (run, threshold) for system, chunk, run, threshold in columns.iter_rows()}
 
 
 def write_results(
     dataset: str, frames: list[pl.DataFrame], order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
 ) -> str:
-    path = results_dir() / f"{dataset}.parquet"
-    old = pl.read_parquet(path) if path.exists() else results_frame([])
+    old = _stored(dataset)
+    if old is None:
+        old = results_frame([])
     new = pl.concat(frames) if frames else results_frame([])
     if new.height:  # replace the rows of the systems and chunk sizes just scored, every stratum of them
         key = ["system", "chunk_samples"]
@@ -369,16 +419,17 @@ def write_results(
 def drop_stale_results(
     dataset: str, labels_sha256: str, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
 ) -> int:
-    """Remove the rows scored against other labels from both results files; return how many runs went."""
+    """Remove the rows scored against other labels from both results files, all of them if the file is of an older
+    schema; return how many runs went."""
     path = results_dir() / f"{dataset}.parquet"
     if not path.exists():
         return 0
     old = pl.read_parquet(path)
-    kept = old.filter(pl.col("labels_sha256") == labels_sha256)
-    dropped = old.filter(pl.col("stratum_kind") == "all").height - kept.filter(pl.col("stratum_kind") == "all").height
+    runs = old.filter(pl.col("stratum_kind") == "all").height
+    kept = old.filter(pl.col("labels_sha256") == labels_sha256) if _is_current(old) else results_frame([])
     if kept.height != old.height:
         _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
-    return dropped
+    return runs - kept.filter(pl.col("stratum_kind") == "all").height
 
 
 def drop_run_results(
@@ -391,10 +442,9 @@ def drop_run_results(
 ) -> None:
     """Remove the rows of one system and chunk size from both results files: the run they were scored from is being
     replaced, and until its successor is scored it must count as not scored."""
-    path = results_dir() / f"{dataset}.parquet"
-    if not path.exists():
+    old = _stored(dataset)
+    if old is None:
         return
-    old = pl.read_parquet(path)
     kept = old.filter(~((pl.col("system") == system) & pl.col("chunk_samples").eq_missing(chunk_samples)))
     if kept.height != old.height:
         _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
@@ -460,6 +510,7 @@ _STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
 def render_markdown(
     dataset: str, frame: pl.DataFrame, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
 ) -> str:
+    base = family(dataset)  # an unregistered name is an error here, before anything is rendered
     rows = _sorted_rows(frame, order)
     overall = [r for r in rows if r["stratum_kind"] == "all"]
     lines = [
@@ -468,8 +519,10 @@ def render_markdown(
         "Scored at each system's default threshold on the raw speech_prob; intervals are 95% bootstrap intervals over "
         f"units ({resamples:,} resamples, seed {bootstrap.SEED}).",
     ]
+    narrowband = DATASETS[dataset].condition in ("8k", "tel")  # the 2:1 resampler's delay only exists there
     lines += _table(
-        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "Latency (ms)"),
+        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "Latency (ms)")
+        + (("Resampler delay (ms)",) if narrowband else ()),
         (
             [
                 *_system_cells(r),
@@ -477,6 +530,7 @@ def render_markdown(
                 *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
                 _cell(r["prior"], ".3f"),
                 _cell(r["algorithmic_latency_ms"], ".1f"),
+                *([_cell(r["resampler_delay_ms"], "g")] if narrowband else []),
             ]
             for r in overall
         ),
@@ -487,7 +541,7 @@ def render_markdown(
         ([*_system_cells(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)] for r in overall),
     )
     lines += ["", NOTE_BOUNDARIES]
-    if dataset == "librivad-medium":
+    if base == "librivad-medium":
         for kind, title, value_order in _STRATUM_TABLES:
             of_kind = [r for r in rows if r["stratum_kind"] == kind]
             if not of_kind:
@@ -515,9 +569,9 @@ def render_markdown(
             ([*_system_cells(r), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
         )
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
-    if dataset == "openvad-medium":
+    if base == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
-    if dataset == "librivad-medium":
+    if base == "librivad-medium":
         notes.append(NOTE_LIBRIVAD_INTERVALS)
     if notes:
         lines += ["", "## Notes", "", *(f"- {note}" for note in notes)]

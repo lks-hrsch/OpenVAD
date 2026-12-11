@@ -39,6 +39,9 @@ def test_load_rows_reads_every_row_of_every_adapter(tmp_path):
         peak_rss_mb=400,
         version="6.3",
         weights_sha256="ab" * 32,
+        upstream="https://example.invalid/silero",
+        pin="1.0",
+        default=True,
     )
     assert [row.variant for row in rows[1:]] == [{"mode": 0}, {"mode": 1}]
     assert [(row.binary, row.needs_weights, row.weights_sha256, row.peak_rss_mb) for row in rows[1:]] == [
@@ -123,12 +126,52 @@ def test_row_must_be_a_list_of_tables(tmp_path, tail):
         load_rows(tmp_path)
 
 
-def test_a_row_may_only_carry_name_and_variant(tmp_path):
+def test_a_row_may_only_carry_name_variant_and_default(tmp_path):
     adapter = write_adapter(tmp_path, "silero")
     path = adapter / "system.toml"
-    path.write_text(path.read_text() + "causal = false\n")
-    with pytest.raises(ValueError, match=r"silero/system\.toml.*causal"):
+    text = path.read_text()
+    path.write_text(text + "default = false\n")
+    assert [row.default for row in load_rows(tmp_path)] == [False]
+    for key in ("causal = false", 'upstream = "x"'):
+        path.write_text(text + key + "\n")
+        with pytest.raises(ValueError, match=rf"silero/system\.toml.*{key.split()[0]}"):
+            load_rows(tmp_path)
+
+
+def test_a_row_with_default_false_is_selected_only_by_name(tmp_path):
+    write_adapter(tmp_path, "vit", rows=[("vit", "{}"), ("vit-logit", '{ kind = "logit" }', False)])
+    rows = load_rows(tmp_path)
+    assert [row.default for row in rows] == [True, False]
+    assert [row.name for row in select_rows(rows, None)] == ["vit"]
+    assert [row.name for row in select_rows(rows, [])] == ["vit"]
+    assert select_rows(rows, ["vit-logit"]) == [rows[1]]
+    assert find_row(rows, "vit-logit") is rows[1]
+
+
+def test_default_must_be_a_bool(tmp_path):
+    adapter = write_adapter(tmp_path, "vit", rows=[("vit-logit", "{}", False)])
+    path = adapter / "system.toml"
+    path.write_text(path.read_text().replace("default = false", 'default = "no"'))
+    with pytest.raises(ValueError, match=r"vit/system\.toml: row 'vit-logit': default must be true or false"):
         load_rows(tmp_path)
+
+
+def test_upstream_and_pin_are_required_text(tmp_path):
+    adapter = write_adapter(tmp_path, "silero")
+    path = adapter / "system.toml"
+    text = path.read_text()
+    path.write_text(text.replace('pin = "1.0"\n', ""))
+    with pytest.raises(ValueError, match=r"silero/system\.toml: missing key 'pin'"):
+        load_rows(tmp_path)
+    path.write_text(text.replace('upstream = "https://example.invalid/silero"', 'upstream = ""'))
+    with pytest.raises(ValueError, match=r"silero/system\.toml: row 'silero': upstream must be a non-empty string"):
+        load_rows(tmp_path)
+
+
+def test_the_real_adapters_load():
+    rows = load_rows(ADAPTERS_ROOT)
+    assert all(row.upstream and row.pin for row in rows)
+    assert len({row.name for row in rows}) == len(rows)
 
 
 def test_a_row_without_a_name_is_an_error(tmp_path):

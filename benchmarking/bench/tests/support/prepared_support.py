@@ -30,6 +30,8 @@ class FakeFile:
     noise: str | None = None
     snr_db: int | None = None
     concat: bool | None = None
+    stratum: tuple[str, ...] | None = None  # the class of every frame, "" for none; absent: the dataset has no classes
+    collar: tuple[bool, ...] | None = None
 
 
 def labels_of(n_frames: int = 40, masked: bool = True) -> np.ndarray:
@@ -76,6 +78,22 @@ def openvad_files() -> list[FakeFile]:
     return files
 
 
+def class_files() -> list[FakeFile]:
+    """Four files, one unit each (u:a to u:d), 40 frames, speech in frames 10 to 29 of a, b, c.
+    a and b: class "x" on frames 10-29. c: "y" on 10-19, "both" on 20-29. d: silence only."""
+    none = ("",) * 10
+
+    def file(name: str, labels: np.ndarray, classes: tuple[str, ...]) -> FakeFile:
+        return FakeFile(f"cls/{name}", f"u:{name}", labels, np.zeros(40, bool), "cls", stratum=classes)
+
+    return [
+        file("a", labels_of(masked=False), (*none, *("x",) * 20, *none)),
+        file("b", labels_of(masked=False), (*none, *("x",) * 20, *none)),
+        file("c", labels_of(masked=False), (*none, *("y",) * 10, *("both",) * 10, *none)),
+        file("d", np.zeros(40, np.uint8), ("",) * 40),
+    ]
+
+
 def write_prepared(dataset: str, files: Sequence[FakeFile]) -> Path:
     ordered = sorted(files, key=lambda f: f.file_id)
     manifest = pl.DataFrame(
@@ -101,6 +119,12 @@ def write_prepared(dataset: str, files: Sequence[FakeFile]) -> Path:
             "competing": pl.Series([bool(v) for f in ordered for v in f.competing], dtype=pl.Boolean),
         }
     )
+    if any(f.stratum is not None for f in ordered):  # a file without gets no class
+        values = [f.stratum or ("",) * len(f.labels) for f in ordered]
+        labels = labels.with_columns(stratum=pl.Series([v for per_file in values for v in per_file], dtype=pl.String))
+    if any(f.collar is not None for f in ordered):
+        values = [f.collar or (False,) * len(f.labels) for f in ordered]
+        labels = labels.with_columns(collar=pl.Series([v for per_file in values for v in per_file], dtype=pl.Boolean))
     directory = prepared_dir(dataset)
     directory.mkdir(parents=True, exist_ok=True)
     manifest.write_parquet(directory / "manifest.parquet")

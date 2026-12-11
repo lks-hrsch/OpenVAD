@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import shutil
+import sys
+import types
 import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -18,10 +20,10 @@ import pytest
 import soundfile as sf
 
 import openvad_bench.prepare as prep
+from openvad_bench import datasets
+from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import (
-    ACCURACY_DATASETS,
-    DATASETS,
     cache_relpath,
     competing_frames,
     librivad_strata,
@@ -34,11 +36,6 @@ from openvad_bench_driver import samples_sha256
 from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.schema import Clip, Split
 from openvad_train.raw import MANIFEST, raw_dir
-
-
-def test_dataset_names():
-    assert DATASETS == ("librivad-medium", "openvad-medium", "librivad-small")
-    assert ACCURACY_DATASETS == ("librivad-medium", "openvad-medium")
 
 
 def test_cache_path_is_16_hex_of_the_file_id_hash():
@@ -640,6 +637,54 @@ def test_labels_parquet_columns_values_and_competing(published, decoded):
     assert not labels.filter(pl.col("file_id") != CLIP)["competing"].any()
 
 
+LABEL_ROWS = {
+    "file_id": pl.String,
+    "labels": pl.List(pl.UInt8),
+    "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
+    "codec_delay_ms": pl.Int64,
+}
+
+
+def label_rows(**optional) -> pl.DataFrame:
+    """One file of labels 0, 1, 1, 2; `optional` maps a column name to its (dtype, per-frame values)."""
+    row = {"file_id": ["f"], "labels": [[0, 1, 1, 2]], "segments": [[]], "codec_delay_ms": [0]}
+    schema = LABEL_ROWS | {name: pl.List(dtype) for name, (dtype, _) in optional.items()}
+    return pl.DataFrame(row | {name: [values] for name, (_, values) in optional.items()}, schema=schema)
+
+
+def test_write_labels_adds_the_optional_columns_only_when_the_rows_carry_them(tmp_path):
+    plain = tmp_path / "plain.parquet"
+    prep._write_labels(plain, label_rows())
+    assert pl.read_parquet(plain).schema == {
+        "file_id": pl.String, "frame": pl.Int32, "label": pl.UInt8, "competing": pl.Boolean
+    }  # fmt: skip
+
+    path = tmp_path / "labels.parquet"
+    rows = label_rows(stratum=(pl.String, ["", "a", "a", ""]), collar=(pl.Boolean, [False, False, True, True]))
+    prep._write_labels(path, rows)
+    labels = pl.read_parquet(path)
+    assert labels.schema["stratum"] == pl.String
+    assert labels.schema["collar"] == pl.Boolean
+    assert labels["stratum"].to_list() == ["", "a", "a", ""]
+    assert labels["collar"].to_list() == [False, False, True, True]
+    assert labels["label"].to_list() == [0, 1, 1, 2]
+    stratum_only = tmp_path / "stratum.parquet"
+    prep._write_labels(stratum_only, label_rows(stratum=(pl.String, ["", "a", "a", ""])))
+    assert pl.read_parquet(stratum_only).columns == [*pl.read_parquet(plain).columns, "stratum"]
+
+
+@pytest.mark.parametrize(
+    ("optional", "message"),
+    [
+        ({"stratum": (pl.String, ["a", "a", "a"])}, "f: stratum has 3 values for 4 frames"),
+        ({"collar": (pl.Boolean, [False, None, False, False])}, "collar holds a null value"),
+    ],
+)
+def test_write_labels_refuses_optional_columns_that_do_not_fit_the_frames(tmp_path, optional, message):
+    with pytest.raises(ValueError, match=message):
+        prep._write_labels(tmp_path / "labels.parquet", label_rows(**optional))
+
+
 def test_librivad_small_has_no_labels_file(small_share, decoded, monkeypatch):
     monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.0)])
     prepare("librivad-small", 1)
@@ -1029,6 +1074,21 @@ def test_unknown_dataset_and_workers_are_refused(share):
         prepare("librivad-large", 1)
     with pytest.raises(ValueError, match="at least 1"):
         prepare("librivad-medium", 0)
+
+
+def test_prepare_dispatches_to_the_registered_preparer(monkeypatch):
+    calls = []
+    module = types.ModuleType("fake_preparer")
+    monkeypatch.setattr(module, "prepare", lambda dataset, workers: calls.append((dataset, workers)), raising=False)
+    monkeypatch.setitem(sys.modules, "fake_preparer", module)
+    monkeypatch.setitem(
+        datasets.DATASETS,
+        "librivad-medium-8k",
+        Dataset("librivad-medium-8k", "librivad-medium", 8_000, "8k", True, False),
+    )
+    monkeypatch.setitem(datasets.PREPARERS, "librivad-medium-8k", "fake_preparer")
+    prepare("librivad-medium-8k", 3)
+    assert calls == [("librivad-medium-8k", 3)]
 
 
 def test_a_dataset_without_rows_is_refused_and_nothing_is_written(small_share, monkeypatch):
