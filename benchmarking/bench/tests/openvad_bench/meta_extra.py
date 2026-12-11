@@ -103,7 +103,8 @@ def test_the_real_adapters_resolve():
     for adapter in adapters:
         versions = runtime_versions(adapter)
         assert "numpy" in versions, adapter.name
-        assert len(versions) >= 2, adapter.name
+        # every adapter but `trivial` (the driver alone, so numpy only) names a model runtime too
+        assert len(versions) >= (1 if adapter.name == "trivial" else 2), adapter.name
 
 
 FILES = librivad_files(noises=("Babble",), snrs=(0,))
