@@ -92,11 +92,12 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
     return added
 
 
-def complete_runs(jobs: Sequence[Job], ran: set[Path]) -> None:
-    """add_static_fields for every job whose out_dir is in `ran` (the runs this command produced), with the manifest
-    the run id covers. Nothing is caught: any failure means the run is not what its id says."""
+def complete_runs(jobs: Sequence[Job]) -> None:
+    """add_static_fields for every finished job of the plan, with the manifest its run id covers, so that a run left by
+    a stopped or failed command gets the keys with the next command. A job without meta.json is left alone. Nothing is
+    caught: any failure means the run is not what its id says."""
     for job in jobs:
-        if job.out_dir in ran:
+        if job.finished:
             add_static_fields(job.out_dir, job.row, job.manifest)
 
 

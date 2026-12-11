@@ -73,7 +73,9 @@ def test_a_finished_run_gets_the_static_fields_before_scoring(monkeypatch, tmp_p
         before.out_dir, scene.files[before.dataset], perfect, system=before.row.name,
         chunk_samples=before.chunk_samples, causal=before.row.causal, manifest=before.manifest,
     )  # fmt: skip
-    kept = (before.out_dir / "meta.json").read_bytes()
+    path = before.out_dir / "meta.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"pin": "kept"}))  # a key already there stays
+    earlier = json.loads(path.read_text())
     seen: dict[Path, set[str]] = {}
     scoring = score.score_run
 
@@ -86,14 +88,54 @@ def test_a_finished_run_gets_the_static_fields_before_scoring(monkeypatch, tmp_p
     assert {job.out_dir for job in jobs} == set(seen)  # every run was scored, the earlier one too
     for job in jobs:
         meta = json.loads((job.out_dir / "meta.json").read_text())
-        if job is before:
-            assert (job.out_dir / "meta.json").read_bytes() == kept
-            assert not STATIC_KEYS & meta.keys()
-            continue
         assert seen[job.out_dir] >= STATIC_KEYS
-        assert (meta["upstream"], meta["pin"]) == (job.row.upstream, job.row.pin)
+        if job is before:
+            assert {key: meta[key] for key in earlier} == earlier  # nothing it had is changed, `pin` included
+            assert meta["upstream"] == job.row.upstream
+        else:
+            assert (meta["upstream"], meta["pin"]) == (job.row.upstream, job.row.pin)
         assert meta["runtime_versions"] == {"numpy": "2.5.5"}
         assert meta["upsampling"] == "none"
+
+
+def test_a_second_command_changes_nothing(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path)
+    args = ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    before = {path: path.read_bytes() for path in runs_dir().rglob("meta.json")}
+    assert len(before) == 4
+    assert cli.main(args) == 0  # nothing pending: every meta.json is complete and is not written again
+    assert {path: path.read_bytes() for path in runs_dir().rglob("meta.json")} == before
+
+
+def test_the_next_command_completes_the_runs_a_stopped_one_left(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    jobs = schedule.plan_jobs(rows, ["librivad-medium"], [schedule.CHUNK_SAMPLES[32]])
+    left = [job for job in jobs if job.row.name in {"silero", "webrtc-m0"}]  # finished, then the command was stopped
+    for job in left:
+        write_run(
+            job.out_dir, scene.files[job.dataset], perfect, system=job.row.name,
+            chunk_samples=job.chunk_samples, causal=job.row.causal, manifest=job.manifest,
+        )  # fmt: skip
+    assert not any(STATIC_KEYS & json.loads((job.out_dir / "meta.json").read_text()).keys() for job in left)
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    assert {job.row.name for job, _ in scene.launched} == {"pyannote", "webrtc-m3"}  # the left runs are not rerun
+    for job in jobs:
+        assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
+
+
+def test_a_failed_job_gets_no_meta_json_and_no_static_fields(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    scene.codes["silero"] = 3
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 1
+    [failed] = [job for job, _ in scene.launched if job.row.name == "silero"]
+    assert not (failed.out_dir / "meta.json").exists()
+    assert not any(row == "silero" for row, _ in scene.scored)
+    done = [job for job, _ in scene.launched if job.row.name != "silero"]
+    assert len(done) == 3
+    for job in done:
+        assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
 
 
 def test_run_prints_the_results_table_of_each_selected_dataset(monkeypatch, tmp_path, capsys):

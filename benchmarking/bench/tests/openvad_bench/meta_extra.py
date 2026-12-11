@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 
 from adapters_support import write_adapter
-from openvad_bench.meta_extra import BackfillReport, add_static_fields, backfill_meta, runtime_versions
+from openvad_bench.meta_extra import BackfillReport, add_static_fields, backfill_meta, complete_runs, runtime_versions
 from openvad_bench.paths import prepared_dir, runs_dir
 from openvad_bench.schedule import current_run_id, plan_jobs
 from openvad_bench.systems import ADAPTERS_ROOT, load_rows
@@ -106,6 +106,7 @@ def test_the_real_adapters_resolve():
 
 
 FILES = librivad_files(noises=("Babble",), snrs=(0,))
+STATIC_KEYS = {"upstream", "pin", "runtime_versions", "upsampling"}
 
 
 def _finished_run(tmp_path: Path, dataset: str = "librivad-medium", metadata: dict[str, str] | None = None):
@@ -291,6 +292,16 @@ def test_backfill_adds_the_keys_to_every_current_run(tmp_path):
         }  # fmt: skip
     again = backfill_meta(rows, ["librivad-medium"], CHUNKS)
     assert again == BackfillReport(updated=[], current=3, skipped=[])
+
+
+def test_complete_runs_completes_every_finished_job_and_leaves_an_unfinished_one(tmp_path):
+    _, jobs = _campaign(tmp_path)
+    partial = jobs[0]
+    (partial.out_dir / "meta.json").unlink()
+    complete_runs(jobs)
+    assert not (partial.out_dir / "meta.json").exists()
+    for job in jobs[1:]:
+        assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
 
 
 def test_stale_run_directory_is_not_backfilled(tmp_path):
