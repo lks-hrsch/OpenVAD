@@ -785,7 +785,10 @@ def test_a_16k_table_has_no_resampler_column():
 
 
 def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
-    header = "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | Latency (ms) |"
+    header = (
+        "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | DetER "
+        "| Latency (ms) |"
+    )
     for condition, dataset in (("8k", "librivad-medium-8k"), ("tel", "librivad-medium-tel")):
         monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 16_000, condition, True, False))
         frame = results_frame(
@@ -796,9 +799,11 @@ def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
         )
         lines = render_markdown(dataset, frame, order=["silero", "pyannote"]).splitlines()
         start = lines.index(f"{header} Resampler delay (ms) |")
-        assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-        assert lines[start + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 32.0 | 2.0625 |"
-        assert lines[start + 3] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | n/a | 0 |"
+        assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        assert lines[start + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 | 2.0625 |"
+        assert (
+            lines[start + 3] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | n/a | 0 |"
+        )
     native = "librivad-medium-8k-native"
     monkeypatch.setitem(DATASETS, native, Dataset(native, "librivad-medium", 8_000, "8k-native", True, False))
     lines = render_markdown(native, results_frame([rich_row("silero", 512, dataset=native)])).splitlines()
