@@ -81,8 +81,8 @@ def condition_digest(base: str, condition: str) -> str:
     bytes of the three `TRANSFORM_FILES` (`narrowband.py`, `g711.py`, `render.py`), the openvad-rs version and the
     resampler's taps. Code reached only through those files (for example `schema._blake2_64` behind `eval_seed`) is not
     hashed. Editing a comment in a transform file changes the digest too: it says "these files", not "this behaviour".
-    An edit of this module changes nothing: the law is its own line, so the `8k` digest ignores the law setting, which
-    has no meaning for that render.
+    The bytes of this module are not hashed: an edit of it moves a digest only through the law line, so the `8k` digest
+    ignores the law setting, which has no meaning for that render.
     """
     # law_of validates the condition and the fixed law; `base` is a dummy file id, the per-file mix is handled here
     law = f"mix{narrowband._P_ALAW}" if condition == "tel" and TEL_LAW is None else law_of(condition, base)
