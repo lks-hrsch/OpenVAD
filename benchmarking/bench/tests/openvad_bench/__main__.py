@@ -125,6 +125,29 @@ def test_the_next_command_completes_the_runs_a_stopped_one_left(monkeypatch, tmp
         assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
 
 
+def test_a_run_whose_manifest_digest_is_wrong_is_reported_and_the_others_are_scored(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    jobs = schedule.plan_jobs(rows, ["librivad-medium"], [schedule.CHUNK_SAMPLES[32]])
+    bad = next(job for job in jobs if job.row.name == "silero")
+    write_run(
+        bad.out_dir, scene.files[bad.dataset], perfect, system=bad.row.name,
+        chunk_samples=bad.chunk_samples, causal=bad.row.causal, manifest=bad.manifest,
+    )  # fmt: skip
+    path = bad.out_dir / "meta.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"manifest_sha256": "0" * 64}))
+    kept = path.read_bytes()
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    warnings = [line for line in capsys.readouterr().err.splitlines() if line.startswith("warning:")]
+    assert len(warnings) == 1
+    assert str(bad.out_dir) in warnings[0]
+    assert path.read_bytes() == kept  # left as it was
+    for job in jobs:
+        if job is not bad:
+            assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
+            assert (job.row.name, "librivad-medium") in scene.scored
+
+
 def test_a_failed_job_gets_no_meta_json_and_no_static_fields(monkeypatch, tmp_path):
     scene = make_scene(monkeypatch, tmp_path)
     scene.codes["silero"] = 3

@@ -218,6 +218,17 @@ def test_a_run_that_names_no_manifest_is_refused(tmp_path):
     assert json.loads(path.read_text()) == {"system": "silero"}
 
 
+@pytest.mark.parametrize("text", ["[]", "3", '"meta"', "null"], ids=["list", "number", "string", "null"])
+def test_a_meta_json_that_is_not_an_object_is_refused(tmp_path, text):
+    row, job = _finished_run(tmp_path)
+    path = job.out_dir / "meta.json"
+    path.write_text(text)
+    with pytest.raises(ValueError, match=r"meta\.json is not a JSON object") as raised:
+        add_static_fields(job.out_dir, row, job.manifest)
+    assert str(path) in str(raised.value)
+    assert path.read_text() == text
+
+
 def test_a_failure_leaves_meta_json_untouched(tmp_path):
     row, job = _finished_run(tmp_path)
     (row.adapter_dir / "uv.lock").write_text("version = 1\n")  # numpy has no entry: runtime_versions raises
@@ -302,6 +313,42 @@ def test_complete_runs_completes_every_finished_job_and_leaves_an_unfinished_one
     assert not (partial.out_dir / "meta.json").exists()
     for job in jobs[1:]:
         assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
+
+
+def test_complete_runs_warns_about_a_bad_run_and_completes_the_others(tmp_path, capsys):
+    _, jobs = _campaign(tmp_path)
+    corrupt, wrong, healthy = jobs
+    (corrupt.out_dir / "meta.json").write_text("{")
+    path = wrong.out_dir / "meta.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"manifest_sha256": "0" * 64}))
+    kept = {job.out_dir: (job.out_dir / "meta.json").read_bytes() for job in (corrupt, wrong)}
+    complete_runs(jobs)  # no raise
+    for job in (corrupt, wrong):
+        assert (job.out_dir / "meta.json").read_bytes() == kept[job.out_dir]
+    assert json.loads((healthy.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 2
+    for line, job in zip(lines, (corrupt, wrong), strict=True):
+        assert line.startswith(f"warning: static fields not added to {job.out_dir}: ")
+        assert f"just bench --system {job.row.name} --dataset {job.dataset} --force" in line
+
+
+def test_complete_runs_prints_one_line_per_warning(tmp_path, capsys):
+    _, jobs = _campaign(tmp_path)
+    (jobs[0].out_dir / "meta.json").write_text('{\n"a": \n')  # the JSON error names a line and a column
+    complete_runs(jobs[:1])
+    assert len(capsys.readouterr().err.splitlines()) == 1
+
+
+def test_complete_runs_warns_about_an_unreadable_meta_json(tmp_path, capsys):
+    _, jobs = _campaign(tmp_path)
+    path = jobs[0].out_dir / "meta.json"
+    path.chmod(0)
+    try:
+        complete_runs(jobs[:1])
+    finally:
+        path.chmod(0o644)
+    assert capsys.readouterr().err.startswith(f"warning: static fields not added to {jobs[0].out_dir}: ")
 
 
 def test_stale_run_directory_is_not_backfilled(tmp_path):

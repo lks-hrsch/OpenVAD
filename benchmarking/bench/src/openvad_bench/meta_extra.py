@@ -64,9 +64,12 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
     run_dir/meta.json, never overwriting a key already there; return the keys added (empty: nothing written).
     `upsampling` is "none" when the manifest metadata has no such key. The write is atomic (meta.json.tmp, then
     os.replace) with the driver's serialisation, and a failure leaves meta.json untouched.
-    Raises ValueError when meta['manifest_sha256'] is not file_sha256(manifest) or the delay is not a finite number."""
+    Raises ValueError when meta.json is not a JSON object, meta['manifest_sha256'] is not file_sha256(manifest) or the
+    delay is not a finite number."""
     path = run_dir / "meta.json"
     meta = json.loads(path.read_text())
+    if not isinstance(meta, dict):
+        raise ValueError(f"{path}: meta.json is not a JSON object")
     if meta.get("manifest_sha256") != file_sha256(manifest):
         raise ValueError(f"{path}: manifest_sha256 is not the digest of {manifest}")
     recorded = pl.read_parquet_metadata(manifest)
@@ -94,11 +97,21 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
 
 def complete_runs(jobs: Sequence[Job]) -> None:
     """add_static_fields for every finished job of the plan, with the manifest its run id covers, so that a run left by
-    a stopped or failed command gets the keys with the next command. A job without meta.json is left alone. Nothing is
-    caught: any failure means the run is not what its id says."""
+    a stopped or failed command gets the keys with the next command. A job without meta.json is left alone. A run
+    whose meta.json or manifest disagrees with its id (ValueError, OSError) is left as it is and reported with one
+    warning on stderr, so that scoring still happens."""
     for job in jobs:
-        if job.finished:
+        if not job.finished:
+            continue
+        try:
             add_static_fields(job.out_dir, job.row, job.manifest)
+        except (ValueError, OSError) as error:  # JSONDecodeError is a ValueError
+            reason = str(error).replace("\n", " ")
+            print(
+                f"warning: static fields not added to {job.out_dir}: {reason}; check its meta.json, or rerun it with: "
+                f"just bench --system {job.row.name} --dataset {job.dataset} --force",
+                file=sys.stderr,
+            )
 
 
 @dataclass(frozen=True)
