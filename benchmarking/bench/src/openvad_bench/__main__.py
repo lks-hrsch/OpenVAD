@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
-from openvad_bench import paper_check, prepare, schedule, score, speed, systems, topology
+from openvad_bench import meta_extra, paper_check, prepare, schedule, score, speed, systems, topology
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
 from openvad_bench_driver.digest import file_sha256
@@ -238,6 +238,26 @@ def cmd_check_librivad(args: argparse.Namespace) -> int:
     return paper_check.check(args.system)
 
 
+def cmd_backfill_meta(args: argparse.Namespace) -> int:
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)  # not select_rows: a `default = false` row has runs too
+    wanted = {systems.find_row(rows, name).name for name in args.system or [row.name for row in rows]}
+    chosen = [row for row in rows if row.name in wanted]
+    datasets: list[str] = args.dataset or [d for d in DATASETS if (prepared_dir(d) / "manifest.parquet").is_file()]
+    with schedule.bench_lock("backfill-meta"):
+        schedule.require_no_drivers()
+        report = meta_extra.backfill_meta(chosen, datasets, list(schedule.CHUNK_SAMPLES.values()))
+    for path in report.updated:
+        print(f"updated {path}")
+    for path in report.skipped:
+        print(
+            f"skipping {path}: not the current run id of any selected dataset and chunk "
+            "(another dataset, or its adapter, driver, manifest or lock changed)",
+            file=sys.stderr,
+        )
+    print(f"updated {len(report.updated)} runs, {report.current} already complete, {len(report.skipped)} skipped")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m openvad_bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -275,6 +295,9 @@ def build_parser() -> argparse.ArgumentParser:
         "check-librivad", help="compare librivad-small AUC per noise and SNR with the paper's Table 11(a)"
     )
     p.add_argument("--system", default="librivad-vit", metavar="ROW", help="a non-causal row (default: librivad-vit)")
+    p = sub.add_parser("backfill-meta", help="add the static fields to the meta.json of the current runs")
+    p.add_argument("--system", action="append", metavar="ROW", help="a row name; repeat for several (default: all)")
+    p.add_argument("--dataset", action="append", choices=DATASETS, help="default: every prepared dataset")
     return parser
 
 
@@ -301,8 +324,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _check_flags(parser, args)
-    handlers = {"prepare": cmd_prepare, "fetch": cmd_fetch, "verify": cmd_verify, "run": cmd_run, "speed": cmd_speed}
-    handlers["check-librivad"] = cmd_check_librivad
+    handlers = {
+        "prepare": cmd_prepare,
+        "fetch": cmd_fetch,
+        "verify": cmd_verify,
+        "run": cmd_run,
+        "speed": cmd_speed,
+        "check-librivad": cmd_check_librivad,
+        "backfill-meta": cmd_backfill_meta,
+    }
     previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
     try:
         for signum, handler in previous.items():  # as SystemExit, so that the children are taken down

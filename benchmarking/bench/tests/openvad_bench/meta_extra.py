@@ -10,8 +10,8 @@ import polars as pl
 import pytest
 
 from adapters_support import write_adapter
-from openvad_bench.meta_extra import add_static_fields, runtime_versions
-from openvad_bench.paths import prepared_dir
+from openvad_bench.meta_extra import BackfillReport, add_static_fields, backfill_meta, runtime_versions
+from openvad_bench.paths import prepared_dir, runs_dir
 from openvad_bench.schedule import current_run_id, plan_jobs
 from openvad_bench.systems import ADAPTERS_ROOT, load_rows
 from openvad_bench_driver.digest import file_sha256
@@ -92,7 +92,7 @@ def test_runtime_versions_skip_a_lock_entry_without_a_version(tmp_path):
         'version = 1\n\n[[package]]\nname = "thing"\nsource = { editable = "." }\n\n'
         '[[package]]\nname = "numpy"\nversion = "2.5.5"\n'
     )
-    with pytest.raises(ValueError, match="no entry for thing"):
+    with pytest.raises(ValueError, match="no entry with a version for thing"):
         runtime_versions(adapter)
 
 
@@ -246,3 +246,107 @@ def test_a_run_without_meta_json_raises_file_not_found(tmp_path):
     with pytest.raises(FileNotFoundError):
         add_static_fields(job.out_dir, row, job.manifest)
     assert not (job.out_dir / "meta.json").exists()
+
+
+def test_a_kept_upsampling_decides_whether_a_delay_is_added(tmp_path):
+    row, job = _finished_run(tmp_path, "plain", {"upsampling": "interpolate_2x", "resampler_delay_ms": "2.0625"})
+    path = job.out_dir / "meta.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"upsampling": "none"}))
+    assert sorted(add_static_fields(job.out_dir, row, job.manifest)) == ["pin", "runtime_versions", "upstream"]
+    meta = json.loads(path.read_text())
+    assert meta["upsampling"] == "none"
+    assert "resampler_delay_ms" not in meta
+
+
+# backfill_meta
+
+CHUNKS = [512, 320]
+
+
+def _campaign(tmp_path: Path, datasets: tuple[str, ...] = ("librivad-medium",)):
+    """Rows (silero causal, pyannote not) and the finished run of every job on `datasets`, without the static keys."""
+    adapters = tmp_path / "adapters"
+    write_adapter(adapters, "silero")
+    write_adapter(adapters, "pyannote", causal=False)
+    rows = load_rows(adapters)
+    for dataset in datasets:
+        write_prepared(dataset, FILES)
+    jobs = plan_jobs(rows, list(datasets), CHUNKS)
+    for job in jobs:
+        write_run(
+            job.out_dir, FILES, perfect, system=job.row.name, chunk_samples=job.chunk_samples,
+            causal=job.row.causal, manifest=job.manifest,
+        )  # fmt: skip
+    return rows, jobs
+
+
+def test_backfill_adds_the_keys_to_every_current_run(tmp_path):
+    rows, jobs = _campaign(tmp_path)
+    assert len(jobs) == 3  # silero at two chunks, pyannote once
+    report = backfill_meta(rows, ["librivad-medium"], CHUNKS)
+    assert report == BackfillReport(updated=[job.out_dir for job in jobs], current=0, skipped=[])
+    for job in jobs:
+        assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= {
+            "upstream", "pin", "runtime_versions", "upsampling",
+        }  # fmt: skip
+    again = backfill_meta(rows, ["librivad-medium"], CHUNKS)
+    assert again == BackfillReport(updated=[], current=3, skipped=[])
+
+
+def test_stale_run_directory_is_not_backfilled(tmp_path):
+    rows, _ = _campaign(tmp_path)
+    stale = runs_dir() / "silero" / "an-older-run-id"
+    stale.mkdir()
+    (stale / "meta.json").write_text('{"system": "silero"}')  # no manifest_sha256: touching it would raise
+    report = backfill_meta(rows, ["librivad-medium"], CHUNKS)
+    assert report.skipped == [stale]
+    assert (stale / "meta.json").read_text() == '{"system": "silero"}'
+    assert len(report.updated) == 3
+
+
+def test_skipped_lists_only_directories_one_level_down(tmp_path):
+    rows, _ = _campaign(tmp_path)
+    nested = runs_dir() / "silero" / "an-older-run-id" / "predictions"
+    nested.mkdir(parents=True)
+    (runs_dir() / "silero" / "notes.txt").write_text("a file, not a run")
+    (runs_dir() / "unrelated-row").mkdir()  # a directory of no row
+    assert backfill_meta(rows, ["librivad-medium"], CHUNKS).skipped == [nested.parent]
+
+
+def test_unfinished_run_is_left_alone(tmp_path):
+    rows, jobs = _campaign(tmp_path)
+    partial = next(job for job in jobs if job.chunk_samples == 320)
+    (partial.out_dir / "meta.json").unlink()
+    report = backfill_meta(rows, ["librivad-medium"], CHUNKS)
+    assert not (partial.out_dir / "meta.json").exists()
+    assert partial.out_dir not in report.updated + report.skipped
+    assert (len(report.updated), report.current) == (2, 0)  # counted nowhere
+
+
+def test_discard_directories_are_not_listed(tmp_path):
+    rows, jobs = _campaign(tmp_path)
+    (runs_dir() / "silero" / f"{jobs[0].run_id}.discard").mkdir()
+    (runs_dir() / "silero" / ".hidden").mkdir()
+    assert backfill_meta(rows, ["librivad-medium"], CHUNKS).skipped == []
+
+
+def test_a_run_of_a_dataset_not_selected_is_skipped(tmp_path):
+    rows, jobs = _campaign(tmp_path, ("librivad-medium", "openvad-medium"))
+    report = backfill_meta(rows, ["librivad-medium"], CHUNKS)
+    other = {job.out_dir for job in jobs if job.dataset == "openvad-medium"}
+    assert set(report.skipped) == other
+    assert not any("upsampling" in json.loads((path / "meta.json").read_text()) for path in other)
+
+
+def test_unprepared_dataset_is_skipped_with_a_message(tmp_path, capsys):
+    rows, jobs = _campaign(tmp_path)
+    report = backfill_meta(rows, ["librivad-medium", "openvad-medium"], CHUNKS)
+    assert capsys.readouterr().err == "skipping openvad-medium: no manifest; run: just bench-prepare openvad-medium\n"
+    assert report.updated == [job.out_dir for job in jobs]
+
+
+def test_a_corrupt_meta_json_stops_the_backfill(tmp_path):
+    rows, jobs = _campaign(tmp_path)
+    jobs[0].out_dir.joinpath("meta.json").write_text("{")
+    with pytest.raises(json.JSONDecodeError):
+        backfill_meta(rows, ["librivad-medium"], CHUNKS)

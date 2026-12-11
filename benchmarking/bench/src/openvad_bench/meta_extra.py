@@ -9,11 +9,16 @@ import json
 import math
 import os
 import re
+import sys
 import tomllib
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import polars as pl
 
+from openvad_bench.paths import prepared_dir, runs_dir
+from openvad_bench.schedule import plan_jobs
 from openvad_bench.systems import Row
 from openvad_bench_driver.digest import file_sha256
 
@@ -50,7 +55,7 @@ def runtime_versions(adapter_dir: Path) -> dict[str, str]:
             locked.setdefault(_normalise(package["name"]), set()).add(package["version"])
     missing = sorted(wanted - locked.keys())
     if missing:
-        raise ValueError(f"{lock}: no entry for {', '.join(missing)}")
+        raise ValueError(f"{lock}: no entry with a version for {', '.join(missing)}")
     return {name: " | ".join(sorted(locked[name])) for name in sorted(wanted)}
 
 
@@ -71,7 +76,7 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
         "runtime_versions": runtime_versions(row.adapter_dir),
         UPSAMPLING_KEY: recorded.get(UPSAMPLING_KEY, "none"),
     }
-    if fields[UPSAMPLING_KEY] == INTERPOLATE_2X:
+    if meta.get(UPSAMPLING_KEY, fields[UPSAMPLING_KEY]) == INTERPOLATE_2X:  # a kept value wins
         try:
             delay = float(recorded[RESAMPLER_DELAY_KEY])
         except (KeyError, ValueError):
@@ -85,3 +90,43 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
         tmp.write_text(json.dumps(meta | {key: fields[key] for key in added}, indent=2, sort_keys=True))
         os.replace(tmp, path)
     return added
+
+
+@dataclass(frozen=True)
+class BackfillReport:
+    updated: list[Path]  # run directories that gained keys
+    current: int  # finished current run directories that already had every key
+    skipped: list[Path]  # directories under runs/<row>/ that are not the current run id of any planned job
+
+
+def backfill_meta(rows: list[Row], datasets: list[str], chunks: Sequence[int]) -> BackfillReport:
+    """Run add_static_fields on every finished run whose directory name is today's run id of a row, dataset and chunk
+    (so its sources are the ones on disk and the lock read now is the one it ran with). A dataset without a prepared
+    manifest is left out with a message. An unfinished run is left alone and counted nowhere. Every other directory
+    directly under runs/<row>/ is in `skipped`, except hidden ones and those ending `.discard`. Nothing is caught: a
+    corrupt meta.json or a lock that lacks a package stops the backfill with its error."""
+    prepared = []
+    for dataset in dict.fromkeys(datasets):
+        if (prepared_dir(dataset) / "manifest.parquet").is_file():
+            prepared.append(dataset)
+        else:
+            print(f"skipping {dataset}: no manifest; run: just bench-prepare {dataset}", file=sys.stderr)
+    jobs = plan_jobs(rows, prepared, list(chunks))
+    updated: list[Path] = []
+    current = 0
+    for job in jobs:
+        if not job.finished:
+            continue
+        if add_static_fields(job.out_dir, job.row, job.manifest):
+            updated.append(job.out_dir)
+        else:
+            current += 1
+    skipped = []
+    for row in rows:
+        known = {job.run_id for job in jobs if job.row.name == row.name}
+        row_dir = runs_dir() / row.name
+        for path in sorted(row_dir.iterdir()) if row_dir.is_dir() else []:
+            ignored = path.name.startswith(".") or path.name.endswith(".discard")
+            if path.is_dir() and path.name not in known and not ignored:
+                skipped.append(path)
+    return BackfillReport(updated, current, skipped)
