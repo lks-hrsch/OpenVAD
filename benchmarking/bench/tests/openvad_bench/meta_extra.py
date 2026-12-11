@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 
 from adapters_support import write_adapter
+from openvad_bench import meta_extra
 from openvad_bench.meta_extra import BackfillReport, add_static_fields, backfill_meta, complete_runs, runtime_versions
 from openvad_bench.paths import prepared_dir, runs_dir
 from openvad_bench.schedule import current_run_id, plan_jobs
@@ -333,22 +334,28 @@ def test_complete_runs_warns_about_a_bad_run_and_completes_the_others(tmp_path, 
         assert f"just bench --system {job.row.name} --dataset {job.dataset} --force" in line
 
 
-def test_complete_runs_prints_one_line_per_warning(tmp_path, capsys):
+def test_complete_runs_prints_one_line_per_warning(monkeypatch, tmp_path, capsys):
     _, jobs = _campaign(tmp_path)
-    (jobs[0].out_dir / "meta.json").write_text('{\n"a": \n')  # the JSON error names a line and a column
+
+    def failing(*_args):
+        raise ValueError("a\nb")
+
+    monkeypatch.setattr(meta_extra, "add_static_fields", failing)
     complete_runs(jobs[:1])
-    assert len(capsys.readouterr().err.splitlines()) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert "a b" in lines[0]
 
 
-def test_complete_runs_warns_about_an_unreadable_meta_json(tmp_path, capsys):
+def test_complete_runs_warns_about_a_missing_manifest(tmp_path, capsys):
     _, jobs = _campaign(tmp_path)
-    path = jobs[0].out_dir / "meta.json"
-    path.chmod(0)
-    try:
-        complete_runs(jobs[:1])
-    finally:
-        path.chmod(0o644)
-    assert capsys.readouterr().err.startswith(f"warning: static fields not added to {jobs[0].out_dir}: ")
+    before = (jobs[0].out_dir / "meta.json").read_bytes()
+    jobs[0].manifest.unlink()  # file_sha256 raises FileNotFoundError, an OSError
+    complete_runs(jobs[:1])
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f"warning: static fields not added to {jobs[0].out_dir}: ")
+    assert (jobs[0].out_dir / "meta.json").read_bytes() == before
 
 
 def test_stale_run_directory_is_not_backfilled(tmp_path):
