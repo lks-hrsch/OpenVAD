@@ -745,16 +745,31 @@ def test_markdown_boundary_table():
     boundary = {
         "onset_median_ms": 30.0, "onset_p90_ms": 80.0, "offset_median_ms": -10.0, "offset_p90_ms": 120.0,
         "missed_onset_share": 0.05, "missed_offset_share": 0.0132, "merged_onsets": 7, "premature_offsets": 3,
+        "onsets_scored": 40, "offsets_scored": 38,
     }  # fmt: skip
     frame = results_frame([rich_row("silero", 512, **boundary), rich_row("pyannote", None, causal=False)])
     lines = render_markdown("librivad-medium", frame, order=["silero", "pyannote"]).splitlines()
     header = (
-        "| System | Chunk (ms) | Onset median (ms) | Onset p90 (ms) | Offset median (ms) | Offset p90 (ms) "
-        "| Missed onsets | Missed offsets | Merged onsets | Premature offsets |"
+        "| System | Chunk (ms) | Onset median (ms) | Onset p90 (ms) | Onsets scored | Offset median (ms) "
+        "| Offset p90 (ms) | Offsets scored | Missed onsets | Missed offsets | Merged onsets | Premature offsets |"
     )
     start = lines.index(header)
-    assert lines[start + 2] == "| silero | 32 | 30 | 80 | -10 | 120 | 5.0% | 1.3% | 7 | 3 |"
-    assert lines[start + 3] == "| pyannote (non-causal) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |"
+    assert lines[start + 2] == "| silero | 32 | 30 | 80 | 40 | -10 | 120 | 38 | 5.0% | 1.3% | 7 | 3 |"
+    assert lines[start + 3] == f"| pyannote (non-causal) | n/a |{' n/a |' * 10}"
+
+
+def test_the_counts_are_the_scored_counts_of_the_results(tmp_path):
+    # a detector that never fires: every onset is scored, no offset is, so a swapped column would show
+    files = librivad_files(("Noise1",), (0, 5), n_frames=60, masked=False)
+    frame = run_and_score(tmp_path, "librivad-medium", files, never, make_row("silero"), resamples=20)
+    everything = by_stratum(frame)[("all", "all")]
+    assert (everything["onsets_scored"], everything["offsets_scored"]) == (4, 0)
+    lines = render_markdown("librivad-medium", frame).splitlines()
+    start = lines.index("## Onset and offset delays")
+    header = [cell.strip() for cell in lines[start + 2].strip("|").split("|")]
+    printed = [cell.strip() for cell in lines[start + 4].strip("|").split("|")]
+    assert printed[0] == "silero"
+    assert (printed[header.index("Onsets scored")], printed[header.index("Offsets scored")]) == ("4", "0")
 
 
 def test_markdown_has_one_table_per_stratum_kind():

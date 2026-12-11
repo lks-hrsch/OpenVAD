@@ -491,8 +491,10 @@ def _table(columns: Sequence[str], body: Iterable[Sequence[str]]) -> list[str]:
 _DELAY_COLUMNS = (
     ("Onset median (ms)", "onset_median_ms", ".0f"),
     ("Onset p90 (ms)", "onset_p90_ms", ".0f"),
+    ("Onsets scored", "onsets_scored", "d"),
     ("Offset median (ms)", "offset_median_ms", ".0f"),
     ("Offset p90 (ms)", "offset_p90_ms", ".0f"),
+    ("Offsets scored", "offsets_scored", "d"),
     ("Missed onsets", "missed_onset_share", ".1%"),
     ("Missed offsets", "missed_offset_share", ".1%"),
     ("Merged onsets", "merged_onsets", "d"),
