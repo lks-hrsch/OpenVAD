@@ -141,9 +141,12 @@ class Prepared:
     collar: np.ndarray | None = None  # bool per frame, from the labels' `collar` column
 
 
-def _resampler_delay_ms(manifest: Path) -> float:
-    raw = pl.read_parquet_metadata(manifest).get("resampler_delay_ms")  # written as repr(float) at build time
+def _resampler_delay_ms(manifest: Path, rebuild: str) -> float:
+    metadata = pl.read_parquet_metadata(manifest)
+    raw = metadata.get("resampler_delay_ms")  # written as repr(float) at build time
     if raw is None:
+        if metadata.get("upsampling") == "interpolate_2x":  # an upsampled dataset always has a delay, never default it
+            raise ValueError(f"{manifest}: upsampling is interpolate_2x but resampler_delay_ms is missing; {rebuild}")
         return 0.0
     try:
         delay = float(raw)
@@ -194,7 +197,7 @@ def load_prepared(dataset: str) -> Prepared:
         label=labels["label"].to_numpy(),
         competing=labels["competing"].to_numpy(),
         frame_file=frame_file,
-        resampler_delay_ms=_resampler_delay_ms(directory / "manifest.parquet"),
+        resampler_delay_ms=_resampler_delay_ms(directory / "manifest.parquet", rebuild),
         stratum=codes,
         stratum_names=names,
         collar=collar,

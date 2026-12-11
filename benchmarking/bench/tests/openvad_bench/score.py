@@ -614,6 +614,20 @@ def test_the_manifest_metadata_sets_the_resampler_delay_column(tmp_path):
     assert frame["resampler_delay_ms"].to_list() == [2.0625] * frame.height
 
 
+def test_an_upsampled_manifest_without_the_resampler_delay_is_an_error():
+    write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
+    set_manifest_metadata("librivad-medium", upsampling="interpolate_2x")
+    with pytest.raises(ValueError, match=r"manifest\.parquet.*resampler_delay_ms.*just bench-prepare librivad-medium$"):
+        load_prepared("librivad-medium")
+
+
+def test_a_manifest_without_upsampling_has_no_resampler_delay():
+    write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
+    assert load_prepared("librivad-medium").resampler_delay_ms == 0.0
+    set_manifest_metadata("librivad-medium", upsampling="none")  # any value but interpolate_2x is not checked
+    assert load_prepared("librivad-medium").resampler_delay_ms == 0.0
+
+
 def test_a_non_numeric_resampler_delay_is_an_error():
     write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
     set_manifest_metadata("librivad-medium", resampler_delay_ms="two ms")
