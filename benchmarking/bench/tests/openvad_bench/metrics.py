@@ -282,3 +282,22 @@ def test_inputs_are_checked():
         auc(f32([0.1, 0.2]), u8([0, 1, 1]))
     with pytest.raises(TypeError, match="floating point"):
         confusion(np.array([0, 1]), u8([0, 1]), 0.5)
+
+
+@pytest.mark.parametrize("value", [0.0, 0.5, 1.0])
+def test_constant_scores_are_chance_for_any_prior(value):
+    # one operating point: AUC and EER are chance, AP is the prior (not 0.5), min DCF is the always-reject cost
+    scores, labels = f32([value] * 10), u8([1, 1, 1, 0, 0, 0, 0, 0, 0, 0])  # prior 0.3
+    assert auc(scores, labels) == pytest.approx(0.5, abs=1e-12)
+    assert average_precision(scores, labels) == pytest.approx(0.3, abs=1e-12)
+    assert eer(scores, labels) == pytest.approx(0.5, abs=1e-12)
+    assert min_dcf(scores, labels, **LIBRIVAD_DCF) == pytest.approx(0.1, abs=1e-12)  # min(10 * 0.01, 0.99)
+
+
+def test_constant_scores_at_the_default_threshold():
+    labels = u8([1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+    everything = confusion(f32([1.0] * 10), labels, 0.5)
+    assert (p_miss(everything), p_fa(everything)) == (0.0, 1.0)
+    assert f1(everything) == pytest.approx(6 / 13)
+    nothing = confusion(f32([0.0] * 10), labels, 0.5)
+    assert (p_miss(nothing), p_fa(nothing), f1(nothing)) == (1.0, 0.0, 0.0)

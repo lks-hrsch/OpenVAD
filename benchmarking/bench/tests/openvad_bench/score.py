@@ -640,3 +640,21 @@ def test_speed_markdown_and_files():
     assert NOTE_FEWER_RUNS in markdown
     assert (results_dir() / "speed.md").read_text().strip() == markdown.strip()
     assert pl.read_parquet(results_dir() / "speed.parquet").height == 2
+
+
+def test_a_constant_system_is_scored_at_chance_with_a_point_interval(tmp_path):
+    # every resample of units holds both classes and one operating point, so each threshold-free metric is a point
+    files = librivad_files(("Babble",), (0, 5))
+    frame = run_and_score(
+        tmp_path,
+        "librivad-medium",
+        files,
+        lambda f: np.ones(len(f.labels), np.float32),
+        make_row("silero"),
+        resamples=20,
+    )
+    everything = by_stratum(frame)[("all", "all")]
+    assert (everything["auc"], everything["auc_lo"], everything["auc_hi"]) == pytest.approx((0.5, 0.5, 0.5))
+    assert everything["eer"] == pytest.approx(0.5)
+    assert everything["ap"] == pytest.approx(everything["prior"], abs=1e-12)
+    assert (everything["p_miss"], everything["p_fa"]) == (0.0, 1.0)
