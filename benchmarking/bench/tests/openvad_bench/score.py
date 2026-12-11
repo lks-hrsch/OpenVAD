@@ -19,8 +19,10 @@ from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, 
 from openvad_bench.prepare import DIGEST_KEY
 from openvad_bench.score import (
     BOUNDARY_COLUMNS,
+    COLLAR_S,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
+    NOTE_COLLAR,
     NOTE_FEWER_RUNS,
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
@@ -643,6 +645,110 @@ def test_a_non_finite_or_negative_resampler_delay_is_an_error(value):
         load_prepared("librivad-medium")
 
 
+# the collar pass
+
+
+def collared(*spans: slice, n_frames: int = 40) -> tuple[bool, ...]:
+    mask = np.zeros(n_frames, bool)
+    for span in spans:
+        mask[span] = True
+    return tuple(mask.tolist())
+
+
+def collar_file(*spans: slice) -> FakeFile:
+    """One 40-frame file (silence 0-9, speech 10-29, silence 30-38, masked 39) with a collar on `spans`."""
+    return FakeFile("cls/a", "u:a", labels_of(), np.zeros(40, bool), "cls", collar=collared(*spans))
+
+
+def collar_rows(frame: pl.DataFrame, collar_s: float) -> dict[tuple[str, str], dict[str, Any]]:
+    return by_stratum(frame.filter(pl.col("collar_s") == collar_s))
+
+
+def wrong_on_the_collar(file: FakeFile) -> np.ndarray:
+    """Perfect, but every collar frame is wrong."""
+    assert file.collar is not None
+    wrong = np.array(file.collar)
+    probs = ideal(file.labels)
+    probs[wrong] = 1 - probs[wrong]
+    return probs
+
+
+def test_a_dataset_with_a_collar_column_gets_a_second_pass(tmp_path, frame_test):
+    files = class_files()
+    files[0] = dataclasses.replace(files[0], collar=collared(slice(10, 15)))
+    files[2] = dataclasses.replace(files[2], collar=collared(slice(10, 13), slice(27, 30)))  # y and both keep frames
+    frame = run_and_score(tmp_path, "frame-test", files, perfect, make_row("silero"))
+    assert COLLAR_S == 0.25
+    assert set(frame["collar_s"]) == {0.0, COLLAR_S}
+    first, second = collar_rows(frame, 0.0), collar_rows(frame, COLLAR_S)
+    assert set(first) == {("all", "all"), ("stratum", "both"), ("stratum", "x"), ("stratum", "y")}
+    assert set(second) == set(first)
+    assert frame.height == 2 * len(first)
+
+
+def test_the_second_pass_leaves_out_the_errors_on_collar_frames(tmp_path, frame_test):
+    # frames 8-11 and 28-31 hold two speech and two silence frames each, frame 39 is masked (label 2) and in the collar
+    files = [collar_file(slice(8, 12), slice(28, 32), slice(39, 40))]
+    frame = run_and_score(tmp_path, "frame-test", files, wrong_on_the_collar, make_row("silero"))
+    first, second = collar_rows(frame, 0.0)[("all", "all")], collar_rows(frame, COLLAR_S)[("all", "all")]
+    assert (first["p_miss"], first["p_fa"]) == (pytest.approx(4 / 20), pytest.approx(4 / 19))  # 19 silence frames
+    assert (second["p_miss"], second["p_fa"]) == (0.0, 0.0)
+    assert (first["n_frames"], second["n_frames"]) == (39, 39 - 8)  # the masked collar frame was out of the count
+
+
+def test_both_passes_report_the_boundaries_of_the_labels_without_the_collar(tmp_path, frame_test):
+    files = [collar_file(slice(5, 15), slice(25, 35))]  # the onset at frame 10 and the offset at frame 30 are inside
+    frame = run_and_score(tmp_path, "frame-test", files, delayed(3), make_row("silero"))
+    first, second = collar_rows(frame, 0.0)[("all", "all")], collar_rows(frame, COLLAR_S)[("all", "all")]
+    assert first["onsets_scored"] >= 1
+    assert second["onsets_scored"] >= 1
+    assert first["onset_median_ms"] == 30.0
+    for name in BOUNDARY_COLUMNS:
+        assert first[name] == second[name] or (math.isnan(first[name]) and math.isnan(second[name])), name
+
+
+def test_a_dataset_without_a_collar_column_has_one_pass(tmp_path):
+    frame = run_and_score(
+        tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"), resamples=20
+    )
+    assert frame["collar_s"].to_list() == [0.0] * frame.height
+    assert frame.height == len(strata(load_prepared("librivad-medium")))
+
+
+def test_a_stratum_without_positives_in_the_collar_pass_is_skipped(tmp_path, frame_test):
+    files = class_files()
+    files[2] = dataclasses.replace(files[2], collar=collared(slice(10, 20)))  # every positive frame of y
+    frame = run_and_score(tmp_path, "frame-test", files, perfect, make_row("silero"))
+    assert ("stratum", "y") in collar_rows(frame, 0.0)
+    assert set(collar_rows(frame, COLLAR_S)) == {("all", "all"), ("stratum", "both"), ("stratum", "x")}
+
+
+def test_a_collar_pass_without_negative_frames_gets_a_row_without_the_false_alarm_figures(tmp_path, frame_test):
+    files = [collar_file(slice(0, 10), slice(30, 40))]  # every silence frame, the masked one too
+    frame = run_and_score(tmp_path, "frame-test", files, perfect, make_row("silero"))
+    second = collar_rows(frame, COLLAR_S)[("all", "all")]
+    assert (second["n_frames"], second["p_miss"], second["prior"]) == (20, 0.0, 1.0)
+    assert all(math.isnan(second[name]) for name in ("p_fa", "auc", "eer"))
+
+
+def test_the_collar_rows_carry_the_threshold_of_the_pass_and_the_resampler_delay(tmp_path, frame_test):
+    files = class_files()
+    files[0] = dataclasses.replace(files[0], collar=collared(slice(10, 15)))
+    row = make_row("silero")
+    run_and_score(tmp_path, "frame-test", files, perfect, row)
+    set_manifest_metadata("frame-test", upsampling="interpolate_2x", resampler_delay_ms=repr(2.0625))
+    prepared = load_prepared("frame-test")
+    for kwargs, threshold, source, height in (
+        ({}, 0.5, "default", 8),
+        ({"threshold": 0.3, "only_all": True}, 0.3, "dev", 2),  # both passes over `all` alone
+    ):
+        frame = score_run(tmp_path / "run", prepared, row, resamples=20, **kwargs)
+        assert (frame.height, set(frame["collar_s"])) == (height, {0.0, COLLAR_S})
+        assert frame["resampler_delay_ms"].to_list() == [2.0625] * height
+        assert frame["threshold"].to_list() == [threshold] * height
+        assert frame["threshold_source"].to_list() == [source] * height
+
+
 def _register_derived_datasets(monkeypatch):
     for name, base in (("librivad-medium-8k", "librivad-medium"), ("openvad-medium-tel", "openvad-medium")):
         monkeypatch.setitem(DATASETS, name, Dataset(name, base, 16_000, "8k", True, False))
@@ -990,6 +1096,44 @@ def test_a_run_scored_at_two_thresholds_is_dropped_as_one_run():
     assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 2
 
 
+def test_collar_rows_do_not_change_what_the_cli_reads_of_a_results_file():
+    primary = [
+        rich_row("silero", 512, run_id="r1", threshold=0.4, threshold_source="dev"),
+        rich_row("silero", 512, run_id="r1", kind="noise", stratum="Babble", threshold=0.4, threshold_source="dev"),
+        rich_row("pyannote", None, causal=False),
+    ]
+    collar = [dict(r, run_id="r2", collar_s=COLLAR_S, threshold=0.9, threshold_source="default") for r in primary]
+
+    def read() -> tuple[Any, Any, Any]:
+        return (
+            scored_run_ids("librivad-medium"),
+            scored_settings("librivad-medium"),
+            scored_strata_thresholds("librivad-medium"),
+        )
+
+    write_results("librivad-medium", [results_frame(primary)])
+    without = read()
+    assert without[2] == {("silero", 512): 0.4}
+    write_results("librivad-medium", [results_frame([*primary, *collar])])
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").height == 6
+    assert read() == without
+
+
+def test_a_run_with_collar_rows_is_dropped_and_replaced_as_one_run():
+    def run(system: str, chunk: int | None, **extra: Any) -> list[dict[str, Any]]:
+        row = rich_row(system, chunk, causal=chunk is not None, **extra)
+        return [row, dict(row, collar_s=COLLAR_S)]
+
+    stale = [*run("silero", 512, labels_sha256="old"), *run("pyannote", None, labels_sha256="old")]
+    write_results("librivad-medium", [results_frame(stale)], order=["pyannote", "silero"])
+    assert drop_stale_results("librivad-medium", "new", ["pyannote", "silero"], resamples=50) == 2  # runs, not rows
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").height == 0
+
+    write_results("librivad-medium", [results_frame(run("silero", 512, run_id="r1"))])
+    write_results("librivad-medium", [results_frame([rich_row("silero", 512, run_id="r2")])])  # no collar rows now
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet")["run_id"].to_list() == ["r2"]
+
+
 def test_dropping_stale_results_without_a_results_file_does_nothing():
     assert drop_stale_results("librivad-medium", "new", ()) == 0
     assert not results_dir().exists()
@@ -1065,6 +1209,68 @@ def test_markdown_marks_a_dev_threshold_and_notes_the_default():
     assert NOTE_THRESHOLDS in text
 
 
+COLLAR_TITLE = "## Frame metrics with a collar of 0.25 s"
+MAIN_HEADER = (
+    "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | DetER | Latency (ms) |"
+)
+
+
+def test_markdown_prints_the_main_tables_from_the_uncollared_rows_and_a_collar_section():
+    collar: dict[str, Any] = {
+        "collar_s": COLLAR_S,
+        "auc": 0.9951,
+        "auc_lo": 0.9902,
+        "auc_hi": 0.9983,
+        "onset_median_ms": 99.0,
+    }
+    frame = results_frame(
+        [
+            rich_row("silero", 512, onset_median_ms=30.0),
+            rich_row("silero", 512, threshold=0.42, threshold_source="dev", **collar),
+            rich_row("silero", 512, kind="noise", stratum="Babble", **collar),  # collar rows of strata: not shown
+            rich_row("silero", 512, kind="style", stratum="read", **collar),
+        ]
+    )
+    text = render_markdown("librivad-medium", frame, order=["silero"])
+    lines = text.splitlines()
+    main = lines.index(MAIN_HEADER)
+    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 |"
+    assert lines[main + 3] == ""  # no second row: the table is that of the primary pass
+    delays = lines.index("## Onset and offset delays")
+    assert lines[delays + 4].startswith("| silero | 32 | 0.50 | 30 |")
+    assert lines[delays + 5] == ""
+    start = lines.index(COLLAR_TITLE)
+    assert start > delays
+    collar_threshold_free = THRESHOLD_FREE.replace("0.988 [0.981, 0.992]", "0.995 [0.990, 0.998]")
+    assert lines[start + 1 : start + 6] == [
+        "",
+        MAIN_HEADER,
+        f"|{'---|' * 13}",
+        f"| silero | 32 | 0.42 (dev) | {collar_threshold_free} | {RATES} | 0.051 | 32.0 |",
+        "",
+    ]
+    assert lines[start + 6] == NOTE_COLLAR
+    assert text.count(NOTE_COLLAR) == 1
+    assert "## AUC by noise" not in lines  # the strata tables and the notes come from the primary pass
+    assert "## AUC by read or spontaneous" not in lines
+    assert NOTE_STYLE not in text
+
+    without = render_markdown("librivad-medium", results_frame([rich_row("silero", 512)]))
+    assert COLLAR_TITLE not in without
+    assert NOTE_COLLAR not in without
+
+
+def test_the_collar_table_of_a_narrowband_dataset_has_the_resampler_delay(monkeypatch):
+    dataset = "librivad-medium-8k"
+    monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 16_000, "8k", True, False))
+    extras: list[dict[str, Any]] = [{}, {"collar_s": COLLAR_S}]
+    both = [rich_row("silero", 512, dataset=dataset, resampler_delay_ms=2.0625, **extra) for extra in extras]
+    lines = render_markdown(dataset, results_frame(both)).splitlines()
+    start = lines.index(COLLAR_TITLE)
+    assert lines[start + 2] == f"{MAIN_HEADER} Resampler delay (ms) |"
+    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 | 2.0625 |"
+
+
 def test_a_16k_table_has_no_resampler_column():
     frame = results_frame([rich_row("silero", 512)])
     assert "Resampler delay" not in render_markdown("librivad-medium", frame)
@@ -1132,13 +1338,27 @@ def test_markdown_boundary_table():
     frame = results_frame([rich_row("silero", 512, **boundary), rich_row("pyannote", None, causal=False)])
     lines = render_markdown("librivad-medium", frame, order=["silero", "pyannote"]).splitlines()
     header = (
-        "| System | Chunk (ms) | Onset median (ms) | Onset p90 (ms) | Onsets scored | Offset median (ms) "
-        "| Offset p90 (ms) | Offsets scored | Missed onsets | Missed offsets | Merged onsets | Premature offsets "
-        "| False speech-offs (/s) |"
+        "| System | Chunk (ms) | Threshold | Onset median (ms) | Onset p90 (ms) | Onsets scored "
+        "| Offset median (ms) | Offset p90 (ms) | Offsets scored | Missed onsets | Missed offsets | Merged onsets "
+        "| Premature offsets | False speech-offs (/s) |"
     )
     start = lines.index(header)
-    assert lines[start + 2] == "| silero | 32 | 30 | 80 | 40 | -10 | 120 | 38 | 5.0% | 1.3% | 7 | 3 | 0.123 |"
-    assert lines[start + 3] == f"| pyannote (non-causal) | n/a |{' n/a |' * 11}"
+    assert lines[start + 2] == "| silero | 32 | 0.50 | 30 | 80 | 40 | -10 | 120 | 38 | 5.0% | 1.3% | 7 | 3 | 0.123 |"
+    assert lines[start + 3] == f"| pyannote (non-causal) | n/a | 0.50 |{' n/a |' * 11}"
+
+
+def test_the_delay_table_tells_two_all_rows_of_a_system_apart_by_threshold():
+    frame = results_frame(
+        [
+            rich_row("silero", 512, onset_median_ms=30.0),
+            rich_row("silero", 512, threshold=0.42, threshold_source="dev", onset_median_ms=50.0),
+        ]
+    )
+    lines = render_markdown("librivad-medium", frame, order=["silero"]).splitlines()
+    start = lines.index("## Onset and offset delays")
+    assert lines[start + 2].startswith("| System | Chunk (ms) | Threshold | Onset median (ms) |")
+    assert lines[start + 4].startswith("| silero | 32 | 0.50 | 30 |")
+    assert lines[start + 5].startswith("| silero | 32 | 0.42 (dev) | 50 |")
 
 
 def test_the_counts_are_the_scored_counts_of_the_results(tmp_path):

@@ -37,6 +37,8 @@ _BOUNDARY_COUNTS = (
 )  # fmt: skip
 BOUNDARY_COLUMNS = (*_BOUNDARY_VALUES, *_BOUNDARY_COUNTS)
 
+COLLAR_S = 0.25  # the width of the second pass around a turn boundary; `collar_s` is 0.0 on the primary pass
+
 RESULT_SCHEMA: dict[str, Any] = {
     "dataset": pl.String,
     "system": pl.String,
@@ -116,6 +118,11 @@ NOTE_THRESHOLDS = (
     "decisions depends on it (P_miss, P_FA, F1, DetER, the boundary delays and counts, the false speech-off rate, "
     "BG-FAR and the competing-talker P_miss); AUC, AP, EER and minDCF do not. (dev) marks the threshold that maximises "
     "F1 on the development split."
+)
+NOTE_COLLAR = (
+    f"Rows with a collar mask the frames within {COLLAR_S} s of a turn boundary and report frame metrics only; the "
+    "boundary delays are those of the labels without the collar, because a masked frame ends a reference segment and "
+    "no edge would border a non-speech frame."
 )
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 
@@ -364,7 +371,9 @@ def score_run(
     only_all: bool = False,
 ) -> pl.DataFrame:
     """Score one run at the row's default threshold, or at `threshold` (source "dev"; the row definition stays);
-    `only_all` scores the `all` stratum alone."""
+    `only_all` scores the `all` stratum alone. A dataset with a collar gets a second pass (`collar_s` is COLLAR_S) of
+    frame metrics over the labels with the collar frames masked; its boundary columns are those of the first pass,
+    because on the collared labels no edge would border a label-0 frame."""
     meta = json.loads((run_dir / "meta.json").read_text())
     if meta["system"] != row.name:
         raise ValueError(f"{run_dir}: meta.json is for system '{meta['system']}', not '{row.name}'")
@@ -387,33 +396,44 @@ def score_run(
     ]
     unit_of_file = np.unique(prepared.manifest["unit"].to_numpy(), return_inverse=True)[1].astype(np.int32)
     no_files = np.zeros(len(prepared.file_ids), bool)  # a class of frames has no boundary statistics
+    collar = prepared.collar
+    passes = (0.0, COLLAR_S) if collar is not None else (0.0,)
     rows = []
     for stratum in strata(prepared):
         if only_all and stratum.kind != "all":
             continue
         # the frames of the stratum, masked ones included
         keep = stratum.files[prepared.frame_file] if stratum.frames is None else stratum.frames
-        scored = int((prepared.label[keep] != metrics.MASKED).sum())
-        if scored == 0:
-            raise ValueError(f"{run_dir}: stratum {stratum.kind}/{stratum.value} has no scored frames")
-        values = _frame_metrics(
-            scores[keep], prepared.label[keep], unit_of_file[prepared.frame_file[keep]], prepared.competing[keep],
-            threshold=threshold, binary=row.binary, with_competing=stratum.kind == "competing", resamples=resamples,
-        )  # fmt: skip
-        if stratum.frames is not None:  # P_FA is reported once, under `all`
-            # shortcut: p_fa and f1 are computed and discarded, drop the work when a frame-stratum dataset shows a cost
-            values |= {f"{name}{suffix}": NAN for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi")}
-        rows.append(
-            {
-                "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
-                "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind, "stratum": stratum.value,
-                "run_id": run_dir.name, "labels_sha256": prepared.labels_sha256, "n_files": int(stratum.files.sum()),
-                "n_units": len(np.unique(unit_of_file[stratum.files])), "n_frames": scored,
-                "threshold": threshold, "threshold_source": source, "resampler_delay_ms": prepared.resampler_delay_ms,
-                "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
-                **values, **_boundary_columns(per_file, stratum.files if stratum.frames is None else no_files),
-            }
-        )  # fmt: skip
+        boundary = _boundary_columns(per_file, stratum.files if stratum.frames is None else no_files)
+        for collar_s in passes:
+            labels = prepared.label[keep]
+            if collar is not None and collar_s:  # a masked frame is out of every count and rate
+                labels = np.where(collar[keep], np.uint8(metrics.MASKED), labels)
+            scored = int((labels != metrics.MASKED).sum())
+            if not collar_s and scored == 0:
+                raise ValueError(f"{run_dir}: stratum {stratum.kind}/{stratum.value} has no scored frames")
+            if collar_s and not (labels == 1).any():  # every positive frame is a collar frame: nothing to report
+                continue
+            values = _frame_metrics(
+                scores[keep], labels, unit_of_file[prepared.frame_file[keep]], prepared.competing[keep],
+                threshold=threshold, binary=row.binary, with_competing=stratum.kind == "competing",
+                resamples=resamples,
+            )  # fmt: skip
+            if stratum.frames is not None:  # P_FA is reported once, under `all`
+                # shortcut: p_fa and f1 are computed and discarded, drop the work when a frame-stratum dataset costs
+                values |= {f"{name}{suffix}": NAN for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi")}
+            rows.append(
+                {
+                    "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
+                    "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind,
+                    "stratum": stratum.value, "run_id": run_dir.name, "labels_sha256": prepared.labels_sha256,
+                    "n_files": int(stratum.files.sum()), "n_units": len(np.unique(unit_of_file[stratum.files])),
+                    "n_frames": scored, "threshold": threshold, "threshold_source": source, "collar_s": collar_s,
+                    "resampler_delay_ms": prepared.resampler_delay_ms,
+                    "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
+                    **values, **boundary,
+                }
+            )  # fmt: skip
     return results_frame(rows)
 
 
@@ -606,12 +626,38 @@ _STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
 )
 
 
+def _threshold_cell(row: dict[str, Any]) -> str:
+    return _cell(row["threshold"], ".2f") + (" (dev)" if row["threshold_source"] == "dev" else "")
+
+
+def _frame_metric_table(rows: Iterable[dict[str, Any]], *, narrowband: bool) -> list[str]:
+    """The main table: the frame metrics of `rows`, the 2:1 resampler's delay only on a narrowband dataset."""
+    return _table(
+        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "DetER", "Latency (ms)")
+        + (("Resampler delay (ms)",) if narrowband else ()),
+        (
+            [
+                *_system_cells(r),
+                _threshold_cell(r),
+                *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
+                _cell(r["prior"], ".3f"),
+                _cell(deter(r["p_miss"], r["p_fa"], r["prior"]), ".3f"),
+                _cell(r["algorithmic_latency_ms"], ".1f"),
+                *([_cell(r["resampler_delay_ms"], "g")] if narrowband else []),
+            ]
+            for r in rows
+        ),
+    )
+
+
 def render_markdown(
     dataset: str, frame: pl.DataFrame, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
 ) -> str:
     base = family(dataset)  # an unregistered name is an error here, before anything is rendered
-    rows = _sorted_rows(frame, order)
+    primary = pl.col("collar_s") == 0.0  # every table and note comes from the primary pass; the collar rows add one
+    rows = _sorted_rows(frame.filter(primary), order)
     overall = [r for r in rows if r["stratum_kind"] == "all"]
+    collared = _sorted_rows(frame.filter(~primary & (pl.col("stratum_kind") == "all")), order)
     lines = [
         f"# {dataset}",
         "",
@@ -619,28 +665,20 @@ def render_markdown(
         f"over units ({resamples:,} resamples, seed {bootstrap.SEED}).",
     ]
     narrowband = DATASETS[dataset].condition in ("8k", "tel")  # the 2:1 resampler's delay only exists there
-    lines += _table(
-        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "DetER", "Latency (ms)")
-        + (("Resampler delay (ms)",) if narrowband else ()),
+    lines += _frame_metric_table(overall, narrowband=narrowband)
+    lines += ["", "## Onset and offset delays"]
+    lines += _table(  # the Threshold column tells apart the two `all` rows a run has at two thresholds
+        ["Threshold", *(title for title, _, _ in _DELAY_COLUMNS)],
         (
-            [
-                *_system_cells(r),
-                _cell(r["threshold"], ".2f") + (" (dev)" if r["threshold_source"] == "dev" else ""),
-                *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
-                _cell(r["prior"], ".3f"),
-                _cell(deter(r["p_miss"], r["p_fa"], r["prior"]), ".3f"),
-                _cell(r["algorithmic_latency_ms"], ".1f"),
-                *([_cell(r["resampler_delay_ms"], "g")] if narrowband else []),
-            ]
+            [*_system_cells(r), _threshold_cell(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)]
             for r in overall
         ),
     )
-    lines += ["", "## Onset and offset delays"]
-    lines += _table(
-        [title for title, _, _ in _DELAY_COLUMNS],
-        ([*_system_cells(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)] for r in overall),
-    )
     lines += ["", NOTE_BOUNDARIES]
+    if collared:
+        lines += ["", f"## Frame metrics with a collar of {COLLAR_S} s"]
+        lines += _frame_metric_table(collared, narrowband=narrowband)
+        lines += ["", NOTE_COLLAR]
     for kind, title, value_order in _STRATUM_TABLES:
         of_kind = [r for r in rows if r["stratum_kind"] == kind]
         if not of_kind:
