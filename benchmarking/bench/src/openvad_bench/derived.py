@@ -37,6 +37,7 @@ from openvad_bench.prepare import (
     cache_relpath,
 )
 from openvad_bench_driver import samples_sha256
+from openvad_train.dataset.labels import SAMPLES_PER_FRAME
 from openvad_train.raw import write_text_atomic
 
 
@@ -56,7 +57,9 @@ LABEL_ROW = {  # the columns `prepare._write_labels` reads; any other column of 
 class Built:
     audio: np.ndarray  # float32 mono 16 kHz, what the cache will hold
     record: dict[str, Any]  # the manifest columns except path, n_samples and sha256 (build fills them)
-    labels: dict[str, Any] | None = None  # one row for prepare._write_labels, or None when labels are copied
+    # one row for prepare._write_labels with the keys file_id, labels (n_frames values of 0, 1 or 2), segments and
+    # codec_delay_ms, or None when the labels are copied (labels_from)
+    labels: dict[str, Any] | None = None
 
 
 def _fill_item(
@@ -85,10 +88,21 @@ def _fill_item(
         raise ValueError(f"{file_id}: made from the item of {expected_id}; the items must follow the manifest's order")
     if audio.dtype != np.float32 or audio.ndim != 1 or not audio.size:
         raise ValueError(f"{file_id}: the audio is {audio.dtype} {audio.shape}, not non-empty mono float32")
+    n_frames = record["n_frames"]
+    if abs(len(audio) - SAMPLES_PER_FRAME * n_frames) > SAMPLES_PER_FRAME:
+        raise ValueError(f"{file_id}: {n_frames} frames for {len(audio)} samples")
     if (labels is None) != copy_labels:
         raise ValueError(f"{file_id}: a labels row is wanted exactly when there is no labels_from")
-    if labels is not None and labels["file_id"] != file_id:
-        raise ValueError(f"{file_id}: its labels row is of {labels['file_id']!r}")
+    if labels is not None:
+        if missing := sorted(LABEL_ROW.keys() - labels.keys()):
+            raise ValueError(f"{file_id}: its labels row lacks {missing}")
+        if labels["file_id"] != file_id:
+            raise ValueError(f"{file_id}: its labels row is of {labels['file_id']!r}")
+        values = np.asarray(labels["labels"], dtype=np.int64)
+        if values.shape != (n_frames,):
+            raise ValueError(f"{file_id}: {values.size} label values for {n_frames} frames")
+        if values.min() < 0 or values.max() > 2:
+            raise ValueError(f"{file_id}: labels must be values of 0, 1 or 2")
     sha = samples_sha256(audio)
     if want is not None and sha != want:
         raise ValueError(
@@ -119,6 +133,15 @@ def build(
     `digest` stands for the sources: a stored digest other than it is refused. `labels_from` is a `labels.parquet`
     copied unchanged; without it every `Built` carries its labels row. `extra_schema` names the columns of the
     records beyond `MANIFEST_SCHEMA`, `metadata` the manifest's key-value metadata beyond the digest.
+
+    What the positional contract and the file layout cost:
+    - A first-run order other than ascending `file_id` is refused only after every item is made.
+    - A first run never reuses the cache, so one that dies late is redone in full (no resume journal, by design); only
+      a rerun, which has a manifest, skips the files that are intact.
+    - On a rerun with an intact cache the items are not compared with the manifest at all, so the `digest` must
+      cover the item set (a changed item list with the same digest and the same length goes unnoticed).
+    - `labels.parquet` holds the four columns `prepare._write_labels` writes, so a per-frame stratum or collar column
+      cannot ride in `Built.labels`; a per-file stratum belongs in the manifest, through `extra_schema`.
     """
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")

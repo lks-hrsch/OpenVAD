@@ -58,6 +58,10 @@ def make_unlabelled(item: tuple[str, int]) -> Built:
     return replace(make_noise(item), labels=None)
 
 
+def with_labels(built: Built, **fields) -> Built:
+    return replace(built, labels={**(built.labels or {}), **fields})
+
+
 def counting(calls: list[str], make=make_noise):
     def counted(item):
         calls.append(item[0])
@@ -274,10 +278,31 @@ def test_a_missing_labels_from_is_refused_before_any_item_is_made(tmp_path):
         (lambda b: replace(b, record={**b.record, "snr": 1}), "snr"),
         (lambda b: replace(b, audio=b.audio.astype(np.float64)), "float32"),
         (lambda b: replace(b, audio=b.audio[:0]), "float32"),
-        (lambda b: replace(b, labels={**(b.labels or {}), "file_id": "other"}), "other"),
+        (lambda b: with_labels(b, file_id="other"), "other"),
         (lambda b: replace(b, labels=None), "labels_from"),
+        (lambda b: replace(b, audio=b.audio[:160], record={**b.record, "n_frames": 7}), "7 frames for 160 samples"),
+        (
+            lambda b: with_labels(
+                replace(b, audio=np.zeros(160 * 22, np.float32), record={**b.record, "n_frames": 22}),
+                labels=[0] * 34,
+            ),
+            "34 label values for 22 frames",
+        ),
+        (lambda b: with_labels(b, labels=[3] * b.record["n_frames"]), "0, 1 or 2"),
+        (lambda b: replace(b, labels={k: v for k, v in (b.labels or {}).items() if k != "segments"}), "segments"),
     ],
-    ids=["missing column", "unknown column", "float64", "empty", "labels of another file", "no labels"],
+    ids=[
+        "missing column",
+        "unknown column",
+        "float64",
+        "empty",
+        "labels of another file",
+        "no labels",
+        "short audio",
+        "labels of the wrong length",
+        "label value 3",
+        "labels row without segments",
+    ],
 )
 def test_a_built_item_that_does_not_fit_is_refused_and_nothing_is_published(mutate, message):
     with pytest.raises(ValueError, match=message):
@@ -285,10 +310,61 @@ def test_a_built_item_that_does_not_fit_is_refused_and_nothing_is_published(muta
     assert not prepared_dir(DATASET).exists()
 
 
+@pytest.mark.parametrize("delta", [-160, 160, -161, 161])
+def test_the_audio_may_be_one_frame_off_the_frame_count_and_no_more(delta):
+    def make(item):
+        built = make_noise(item)
+        return replace(built, audio=noise_of(item[0], item[1] + 2)[: 160 * item[1] + delta])
+
+    if abs(delta) > 160:
+        with pytest.raises(ValueError, match="frames for"):
+            run(make=make)
+    else:
+        run(make=make)
+        assert manifest_of()["n_samples"].to_list() == [160 * n + delta for _, n in ITEMS]
+
+
+def test_a_refused_item_leaves_no_file_in_the_cache():
+    def make(item):
+        built = make_noise(item)
+        return replace(built, audio=built.audio[:160]) if item == ITEMS[1] else built
+
+    with pytest.raises(ValueError, match="frames for 160 samples"):
+        run(make=make)
+    assert wav_of(IDS[0]).exists()
+    assert not wav_of(IDS[1]).exists()
+
+
 def test_items_out_of_order_are_refused_and_nothing_is_published():
     with pytest.raises(ValueError, match="ascending"):
         run(items=ITEMS[::-1])
     assert not prepared_dir(DATASET).exists()
+
+
+def test_items_out_of_order_are_refused_with_labels_from_too(tmp_path):
+    labels = tmp_path / "labels.parquet"
+    labels.write_bytes(b"not read")
+    with pytest.raises(ValueError, match="ascending"):
+        run(items=ITEMS[::-1], make=make_unlabelled, labels_from=labels)
+    assert not prepared_dir(DATASET).exists()
+
+
+def test_a_first_run_that_died_is_redone_in_full_and_never_with_another_digest():
+    def dies_on_the_third(item):
+        if item == ITEMS[2]:
+            raise RuntimeError("the decoder died")
+        return make_noise(item)
+
+    with pytest.raises(RuntimeError, match="the decoder died"):
+        run(make=dies_on_the_third)
+    assert not prepared_dir(DATASET).exists()
+    calls: list[str] = []
+    with pytest.raises(ValueError, match="other source files"):
+        run(make=counting(calls), digest="digest-b")
+    assert calls == []
+    run(make=counting(calls))  # the same digest: nothing of the dead run is trusted, so every item is made again
+    assert calls == IDS
+    assert manifest_of()["file_id"].to_list() == IDS
 
 
 @pytest.mark.parametrize(("items", "workers", "message"), [([], 1, "no items"), (ITEMS, 0, "workers")])
