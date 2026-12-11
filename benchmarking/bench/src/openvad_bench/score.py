@@ -17,6 +17,7 @@ import numpy as np
 import polars as pl
 
 from openvad_bench import bootstrap, boundaries, metrics
+from openvad_bench.datasets import family
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.systems import Row
 from openvad_bench_driver.digest import file_sha256
@@ -179,13 +180,13 @@ class Stratum:
 def strata(prepared: Prepared) -> list[Stratum]:
     n_files = len(prepared.file_ids)
     out = [Stratum("all", "all", np.ones(n_files, bool))]
-    if prepared.dataset == "librivad-medium":
+    if family(prepared.dataset) == "librivad-medium":
         for kind in ("noise", "snr_db"):
             column = prepared.manifest[kind]
             out += [Stratum(kind, str(v), (column == v).to_numpy()) for v in column.unique().sort()]
         concat = prepared.manifest["concat"].to_numpy()
         out += [Stratum("concat", name, m) for name, m in (("plain", ~concat), ("concat", concat)) if m.any()]
-    elif prepared.dataset == "openvad-medium":
+    elif family(prepared.dataset) == "openvad-medium":
         talker_frames = np.bincount(prepared.frame_file, weights=prepared.competing, minlength=n_files)
         if talker_frames.any():
             out.append(Stratum("competing", "competing", talker_frames > 0))
@@ -487,7 +488,7 @@ def render_markdown(
         ([*_system_cells(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)] for r in overall),
     )
     lines += ["", NOTE_BOUNDARIES]
-    if dataset == "librivad-medium":
+    if family(dataset) == "librivad-medium":
         for kind, title, value_order in _STRATUM_TABLES:
             of_kind = [r for r in rows if r["stratum_kind"] == kind]
             if not of_kind:
@@ -515,9 +516,9 @@ def render_markdown(
             ([*_system_cells(r), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
         )
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
-    if dataset == "openvad-medium":
+    if family(dataset) == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
-    if dataset == "librivad-medium":
+    if family(dataset) == "librivad-medium":
         notes.append(NOTE_LIBRIVAD_INTERVALS)
     if notes:
         lines += ["", "## Notes", "", *(f"- {note}" for note in notes)]

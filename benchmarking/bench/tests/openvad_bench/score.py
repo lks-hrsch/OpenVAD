@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import dataclasses
 import json
 import math
 from typing import Any
@@ -12,6 +13,7 @@ import polars as pl
 import pytest
 
 from adapters_support import make_row
+from openvad_bench.datasets import DATASETS, Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.score import (
     NOTE_BG_FAR,
@@ -254,6 +256,36 @@ def test_threshold_free_intervals_stay_inside_0_and_1(tmp_path, monkeypatch):
 def test_a_competing_stratum_without_files_is_left_out():
     write_prepared("openvad-medium", openvad_files()[:6])
     assert [s.kind for s in strata(load_prepared("openvad-medium"))] == ["all"]
+
+
+def _register_derived_datasets(monkeypatch):
+    for name, base in (("librivad-medium-8k", "librivad-medium"), ("openvad-medium-tel", "openvad-medium")):
+        monkeypatch.setitem(DATASETS, name, Dataset(name, base, 8_000, "8k", True, False))
+
+
+def test_strata_follow_the_family_not_the_name(monkeypatch):
+    _register_derived_datasets(monkeypatch)
+    for base, derived, files in (
+        ("librivad-medium", "librivad-medium-8k", librivad_files(("Babble", "Noise1"), (0,))),
+        ("openvad-medium", "openvad-medium-tel", openvad_files()),
+    ):
+        write_prepared(base, files)
+        prepared = load_prepared(base)
+        replaced = dataclasses.replace(prepared, dataset=derived)
+        assert [(s.kind, s.value) for s in strata(replaced)] == [(s.kind, s.value) for s in strata(prepared)]
+        assert len(strata(replaced)) > 1  # the base's strata, not just "all"
+
+
+def test_notes_follow_the_family_not_the_name(monkeypatch):
+    _register_derived_datasets(monkeypatch)
+
+    def render(dataset: str) -> str:
+        rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
+        return render_markdown(dataset, results_frame(rows))
+
+    assert NOTE_LIBRIVAD_INTERVALS in render("librivad-medium-8k")
+    for note in (NOTE_TASK_DIFFERENCE, NOTE_BG_FAR):
+        assert note in render("openvad-medium-tel")
 
 
 def test_intervals_resample_units(tmp_path):
