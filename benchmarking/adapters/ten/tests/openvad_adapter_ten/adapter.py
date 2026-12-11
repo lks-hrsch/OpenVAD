@@ -33,6 +33,7 @@ TEXT = (ROOT / "system.toml").read_text()
 SPEC = tomllib.loads(TEXT)
 MODULE = import_module(SPEC["module"])
 ROWS = [row["name"] for row in SPEC["row"]]
+ROW_SPEC = {row["name"]: row for row in SPEC["row"]}
 CAUSAL = SPEC["causal"]
 SAMPLE_RATE = 16_000
 CPU_SLACK_SECONDS = 0.01  # clock noise on streams this short, on top of the driver's CPU_WALL_LIMIT
@@ -116,8 +117,9 @@ def test_system_toml_is_complete_and_matches_the_module():
     assert [key for key in KEYS if key not in SPEC] == []
     assert type(SPEC["peak_rss_mb"]) is int, "peak_rss_mb is an integer, as measure_rss.sh prints it"
     assert SPEC["peak_rss_mb"] > 0, "red until measured: run benchmarking/adapters/_template/measure_rss.sh"
-    assert SPEC["weights_sha256"] == "none" or re.fullmatch("[0-9a-f]{64}", SPEC["weights_sha256"])
-    assert (SPEC["weights_sha256"] == "none") == (not SPEC["needs_weights"])
+    for sha in (SPEC["weights_sha256"], *(row["weights_sha256"] for row in SPEC["row"] if "weights_sha256" in row)):
+        assert sha == "none" or re.fullmatch("[0-9a-f]{64}", sha)
+        assert (sha == "none") == (not SPEC["needs_weights"])
     assert MODULE.__name__ == SPEC["module"]
     assert {row["name"]: row["variant"] for row in SPEC["row"]} == MODULE.SYSTEMS
 
@@ -128,8 +130,9 @@ def test_meta_matches_system_toml(row):
     json.dumps(meta)
     assert [key for key in REQUIRED_META if key not in meta] == []
     assert meta["system"] == row
-    for key in ("version", "weights_sha256", "causal", "default_threshold"):
+    for key in ("version", "causal", "default_threshold"):
         assert meta[key] == SPEC[key], key
+    assert meta["weights_sha256"] == ROW_SPEC[row].get("weights_sha256", SPEC["weights_sha256"]), "weights_sha256"
     assert meta["lookahead_ms"] == pytest.approx(SPEC["lookahead_ms"])
 
 
