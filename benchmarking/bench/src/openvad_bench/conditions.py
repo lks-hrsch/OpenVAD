@@ -21,11 +21,25 @@ from openvad_train.dataset.g711 import require_finite
 CONDITIONS = ("8k", "tel")  # "16k" is the base itself; "8k-native" is not rendered here
 STOPBAND_EDGE_HZ = 4500  # FS / 2 - EDGE (EDGE = 3500, design_resampler.py): above it the filter holds 70 dB
 RESAMPLER_DELAY_MS = GROUP_DELAY_16K / 16  # 2.0625: the interpolator's delay, the system's latency
+TEL_LAW: str | None = "A"  # "A" or "mu": one G.711 law for every file; None: the 0.9 / 0.1 mix, seeded per file
+_U_OF_LAW = {"A": 0.0, "mu": 1.0}  # the draw `narrowband._telephone` reads: below `narrowband._P_ALAW` is A-law
 
 
-def _u_of(condition: str, file_id: str) -> float:
-    """The uniform draw that picks the G.711 law of a file: below `narrowband._P_ALAW` is A-law, else mu-law."""
-    return 0.0  # A-law for every file until the law rule lands
+def law_of(condition: str, file_id: str) -> str:
+    """The G.711 law a file's `condition` render goes through: "none" for `8k`, "A" or "mu" for `tel`.
+
+    With `TEL_LAW = None` the law is the training mix's one draw, seeded by `file_id` so scoring repeats.
+    """
+    if condition not in CONDITIONS:
+        raise ValueError(f"unknown condition {condition!r}, expected one of {CONDITIONS}")
+    if condition == "8k":
+        return "none"
+    if TEL_LAW is None:
+        u = np.random.default_rng(narrowband.eval_seed(file_id)).random()
+        return "A" if u < narrowband._P_ALAW else "mu"
+    if TEL_LAW not in _U_OF_LAW:
+        raise ValueError(f"unknown telephone law {TEL_LAW!r}, expected one of {tuple(_U_OF_LAW)} or None")
+    return TEL_LAW
 
 
 def render(audio: np.ndarray, condition: str, file_id: str) -> np.ndarray:
@@ -33,12 +47,11 @@ def render(audio: np.ndarray, condition: str, file_id: str) -> np.ndarray:
 
     A file not longer than the lag renders as silence, since every output sample would lie past its end.
     """
-    if condition not in CONDITIONS:
-        raise ValueError(f"unknown condition {condition!r}, expected one of {CONDITIONS}")
+    law = law_of(condition, file_id)  # validates the condition and the law setting, short audio included
     require_finite(audio)  # before the short-audio return, which skips the filter's own check
     lag = narrowband.label_shift_samples()
     if len(audio) <= lag:
         return np.zeros(len(audio), np.float32)
     x = np.ascontiguousarray(audio, np.float32)
-    filtered = narrowband.resample_only(x) if condition == "8k" else narrowband._telephone(x, _u_of(condition, file_id))
+    filtered = narrowband.resample_only(x) if law == "none" else narrowband._telephone(x, _U_OF_LAW[law])
     return np.concatenate([filtered[lag:], np.zeros(lag, np.float32)])

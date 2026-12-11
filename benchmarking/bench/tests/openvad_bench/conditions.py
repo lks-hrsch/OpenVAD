@@ -6,6 +6,7 @@
 import numpy as np
 import pytest
 
+from openvad_bench import conditions
 from openvad_bench.conditions import STOPBAND_EDGE_HZ, render
 from openvad_train.dataset import narrowband
 
@@ -16,6 +17,12 @@ def band_limited_noise(seconds: float = 2.0, top_hz: float = 3000.0, seed: int =
     spectrum[np.fft.rfftfreq(n, 1 / 16_000) > top_hz] = 0
     x = np.fft.irfft(spectrum, n)
     return (x / x.std() * 0.1).astype(np.float32)
+
+
+def advance(filtered: np.ndarray) -> np.ndarray:
+    """What `render` does to the resampler's output: drop the lag from the front, zero-pad the tail."""
+    lag = narrowband.label_shift_samples()
+    return np.concatenate([filtered[lag:], np.zeros(lag, np.float32)])
 
 
 def lag_of(reference: np.ndarray, other: np.ndarray) -> int:
@@ -46,9 +53,7 @@ def test_rendered_audio_has_cross_correlation_lag_zero_with_its_input(condition)
 
 def test_8k_render_is_the_resampler_advanced_by_the_lag_with_a_zero_tail():
     x = band_limited_noise()
-    lag = narrowband.label_shift_samples()
-    expected = np.concatenate([narrowband.resample_only(x)[lag:], np.zeros(lag, np.float32)])
-    assert np.array_equal(render(x, "8k", "f/1"), expected)
+    assert np.array_equal(render(x, "8k", "f/1"), advance(narrowband.resample_only(x)))
 
 
 def test_8k_render_is_silent_above_the_stopband_edge():
@@ -97,3 +102,49 @@ def test_full_scale_audio_renders_finite_float32_of_the_inputs_length_in_tel():
     unclipped = np.abs(render(x, "8k", "f/1")[200:-200]).max()
     assert unclipped > 1.5  # measured 1.74: the premise, the decimated wave is over range
     assert np.abs(y[200:-200]).max() < 1.3  # measured 1.20: the interpolator rings about 20 % over the clipped 1.0
+
+
+def test_law_is_none_for_8k_and_a_for_tel():
+    assert conditions.law_of("8k", "f/1") == "none"
+    assert conditions.law_of("tel", "f/1") == "A"
+
+
+def test_tel_render_is_the_a_law_round_trip_advanced_by_the_lag():
+    x = band_limited_noise()
+    y = render(x, "tel", "f/1")
+    assert np.array_equal(y, advance(narrowband._telephone(x, 0.0)))
+    assert not np.array_equal(y, advance(narrowband._telephone(x, 0.95)))  # a swapped law fails
+    assert not np.array_equal(y, render(x, "8k", "f/1"))  # G.711 is really applied
+    assert not y[-narrowband.label_shift_samples() :].any()
+
+
+def test_the_mix_option_seeds_the_law_by_the_file_id(monkeypatch):
+    monkeypatch.setattr(conditions, "TEL_LAW", None)
+    for i in range(50):
+        f = f"f/{i}"
+        u = np.random.default_rng(narrowband.eval_seed(f)).random()
+        assert conditions.law_of("tel", f) == conditions.law_of("tel", f) == ("A" if u < narrowband._P_ALAW else "mu")
+    assert {conditions.law_of("tel", f"f/{i}") for i in range(200)} == {"A", "mu"}
+
+
+def test_the_mix_option_renders_as_the_training_telephone_step_does(monkeypatch):
+    monkeypatch.setattr(conditions, "TEL_LAW", None)
+    x = band_limited_noise()
+    ids = [f"f/{i}" for i in range(200)]
+    for law in ("A", "mu"):
+        f = next(f for f in ids if conditions.law_of("tel", f) == law)
+        rng = np.random.default_rng(narrowband.eval_seed(f))
+        assert np.array_equal(render(x, "tel", f), advance(narrowband.telephone(x, rng)))
+
+
+def test_an_unknown_law_setting_is_an_error(monkeypatch):
+    monkeypatch.setattr(conditions, "TEL_LAW", "x")
+    with pytest.raises(ValueError, match="law"):
+        conditions.law_of("tel", "f/1")
+    with pytest.raises(ValueError, match="law"):
+        render(np.full(40, 0.3, np.float32), "tel", "f/1")  # also for audio that renders as silence
+
+
+def test_law_of_an_unknown_condition_is_an_error():
+    with pytest.raises(ValueError, match="condition"):
+        conditions.law_of("16k", "f/1")
