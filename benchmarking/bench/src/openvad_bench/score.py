@@ -56,7 +56,12 @@ RESULT_SCHEMA: dict[str, Any] = {
     **{f"{name}{suffix}": pl.Float64 for name in METRICS for suffix in ("", "_lo", "_hi")},
     **dict.fromkeys(_BOUNDARY_VALUES, pl.Float64),
     **dict.fromkeys(_BOUNDARY_COUNTS, pl.Int64),
+    "collar_s": pl.Float64,  # 0.0 is the primary pass
+    "threshold_source": pl.String,
+    "resampler_delay_ms": pl.Float64,
 }
+# what `results_frame` fills in before NaN or None; a results file that lacks any column of the schema is stale
+RESULT_DEFAULTS: dict[str, Any] = {"collar_s": 0.0, "threshold_source": "default", "resampler_delay_ms": 0.0}
 
 SPEED_SCHEMA: dict[str, Any] = {
     "system": pl.String,
@@ -354,7 +359,7 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
 def results_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
     return pl.DataFrame(
         {
-            name: [row.get(name, NAN if dtype == pl.Float64 else None) for row in rows]
+            name: [row.get(name, RESULT_DEFAULTS.get(name, NAN if dtype == pl.Float64 else None)) for row in rows]
             for name, dtype in RESULT_SCHEMA.items()
         },
         schema=RESULT_SCHEMA,
@@ -374,19 +379,35 @@ def _write_table(name: str, frame: pl.DataFrame, markdown: str) -> str:
     return markdown
 
 
-def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], str]:
+def _is_current(frame: pl.DataFrame) -> bool:
+    return RESULT_SCHEMA.keys() <= set(frame.columns)
+
+
+def _stored(dataset: str) -> pl.DataFrame | None:
+    """The results of `dataset`; None if there is no file or it lacks a column of the current schema."""
     path = results_dir() / f"{dataset}.parquet"
     if not path.exists():
+        return None
+    frame = pl.read_parquet(path)
+    return frame if _is_current(frame) else None
+
+
+def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], tuple[str, float]]:
+    """(system, chunk size) -> (run id, threshold) of the primary pass: stratum `all`, no collar."""
+    stored = _stored(dataset)
+    if stored is None:
         return {}
-    done = pl.read_parquet(path).filter(pl.col("stratum_kind") == "all")
-    return {(system, chunk): run for system, chunk, run in done.select("system", "chunk_samples", "run_id").iter_rows()}
+    done = stored.filter((pl.col("stratum_kind") == "all") & (pl.col("collar_s") == 0.0))
+    columns = done.select("system", "chunk_samples", "run_id", "threshold")
+    return {(system, chunk): (run, threshold) for system, chunk, run, threshold in columns.iter_rows()}
 
 
 def write_results(
     dataset: str, frames: list[pl.DataFrame], order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
 ) -> str:
-    path = results_dir() / f"{dataset}.parquet"
-    old = pl.read_parquet(path) if path.exists() else results_frame([])
+    old = _stored(dataset)
+    if old is None:
+        old = results_frame([])
     new = pl.concat(frames) if frames else results_frame([])
     if new.height:  # replace the rows of the systems and chunk sizes just scored, every stratum of them
         key = ["system", "chunk_samples"]
@@ -398,16 +419,17 @@ def write_results(
 def drop_stale_results(
     dataset: str, labels_sha256: str, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
 ) -> int:
-    """Remove the rows scored against other labels from both results files; return how many runs went."""
+    """Remove the rows scored against other labels from both results files, all of them if the file is of an older
+    schema; return how many runs went."""
     path = results_dir() / f"{dataset}.parquet"
     if not path.exists():
         return 0
     old = pl.read_parquet(path)
-    kept = old.filter(pl.col("labels_sha256") == labels_sha256)
-    dropped = old.filter(pl.col("stratum_kind") == "all").height - kept.filter(pl.col("stratum_kind") == "all").height
+    runs = old.filter(pl.col("stratum_kind") == "all").height
+    kept = old.filter(pl.col("labels_sha256") == labels_sha256) if _is_current(old) else results_frame([])
     if kept.height != old.height:
         _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
-    return dropped
+    return runs - kept.filter(pl.col("stratum_kind") == "all").height
 
 
 def drop_run_results(
@@ -420,10 +442,9 @@ def drop_run_results(
 ) -> None:
     """Remove the rows of one system and chunk size from both results files: the run they were scored from is being
     replaced, and until its successor is scored it must count as not scored."""
-    path = results_dir() / f"{dataset}.parquet"
-    if not path.exists():
+    old = _stored(dataset)
+    if old is None:
         return
-    old = pl.read_parquet(path)
     kept = old.filter(~((pl.col("system") == system) & pl.col("chunk_samples").eq_missing(chunk_samples)))
     if kept.height != old.height:
         _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))

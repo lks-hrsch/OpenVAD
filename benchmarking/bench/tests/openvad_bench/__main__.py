@@ -337,6 +337,22 @@ def test_changed_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path):
     assert len(scene.scored) == 2
 
 
+def test_a_results_file_of_the_old_schema_is_scored_again_without_a_new_run(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    path = results_dir() / "librivad-medium.parquet"
+    pl.read_parquet(path).drop("collar_s", "threshold_source", "resampler_delay_ms").write_parquet(path)
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    assert (
+        "librivad-medium: dropped 1 runs scored against other labels or under an older results schema"
+        in capsys.readouterr().err
+    )
+    assert {"collar_s", "threshold_source", "resampler_delay_ms"} <= set(pl.read_parquet(path).columns)
+
+
 def test_a_narrowed_rerun_after_a_labels_change_leaves_no_stale_row(monkeypatch, tmp_path, capsys):
     scene = make_scene(monkeypatch, tmp_path)
     full = ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]

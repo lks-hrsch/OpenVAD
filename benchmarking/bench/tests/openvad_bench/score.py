@@ -24,6 +24,7 @@ from openvad_bench.score import (
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
     NOTE_TASK_DIFFERENCE,
+    RESULT_SCHEMA,
     drop_run_results,
     drop_stale_results,
     load_prepared,
@@ -548,15 +549,76 @@ def test_write_results_replaces_only_the_scored_rows():
         ("silero", 512, "all", "r4", 0.92),
     ]
     assert (results_dir() / "librivad-medium.md").read_text().startswith("# librivad-medium")
-    assert scored_run_ids("librivad-medium") == {("pyannote", None): "r5", ("silero", 320): "r2", ("silero", 512): "r4"}
+    assert scored_run_ids("librivad-medium") == {
+        ("pyannote", None): ("r5", 0.5),
+        ("silero", 320): ("r2", 0.5),
+        ("silero", 512): ("r4", 0.5),
+    }
     assert scored_run_ids("openvad-medium") == {}
 
 
 def test_scored_run_ids_let_the_cli_skip_unchanged_runs():
     write_results("librivad-medium", [results_frame([rich_row("silero", 512, run_id="r1")])])
-    assert scored_run_ids("librivad-medium")[("silero", 512)] == "r1"
+    assert scored_run_ids("librivad-medium")[("silero", 512)] == ("r1", 0.5)
     write_results("librivad-medium", [])  # nothing new: the files are rewritten from what is there
-    assert scored_run_ids("librivad-medium") == {("silero", 512): "r1"}
+    assert scored_run_ids("librivad-medium") == {("silero", 512): ("r1", 0.5)}
+
+
+V2_COLUMNS = ["collar_s", "threshold_source", "resampler_delay_ms"]
+
+
+def write_v1_results():
+    """A results file from before schema v2: two runs, each with an `all` and a `noise` row."""
+    rows = [
+        rich_row(system, chunk, causal=chunk is not None, kind=kind, stratum=stratum)
+        for system, chunk in (("silero", 512), ("pyannote", None))
+        for kind, stratum in (("all", "all"), ("noise", "Babble"))
+    ]
+    results_dir().mkdir(parents=True)
+    results_frame(rows).drop(V2_COLUMNS).write_parquet(results_dir() / "librivad-medium.parquet")
+
+
+def test_results_carry_the_v2_columns_with_defaults():
+    frame = results_frame([rich_row("silero", 512)])
+    assert frame.schema == RESULT_SCHEMA
+    assert frame.select(V2_COLUMNS).row(0) == (0.0, "default", 0.0)
+    assert list(RESULT_SCHEMA)[-3:] == V2_COLUMNS
+    assert list(RESULT_SCHEMA).count("prior") == 1  # the column was there before and is not re-added
+
+
+def test_a_results_file_from_before_the_v2_schema_is_dropped_whole():
+    write_v1_results()
+    assert drop_stale_results("librivad-medium", "any", ["pyannote", "silero"], resamples=50) == 2
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame.schema == RESULT_SCHEMA
+    assert frame.height == 0
+    assert (results_dir() / "librivad-medium.md").exists()
+    assert scored_run_ids("librivad-medium") == {}
+    assert drop_stale_results("librivad-medium", "any", ["pyannote", "silero"], resamples=50) == 0
+
+
+def test_write_results_over_an_old_file_starts_from_nothing():
+    write_v1_results()
+    write_results("librivad-medium", [results_frame([rich_row("silero", 512, run_id="r1")])])
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").select("system", "run_id").rows() == [
+        ("silero", "r1")
+    ]
+
+
+def test_dropping_the_results_of_a_run_from_an_old_file_changes_nothing():
+    write_v1_results()
+    drop_run_results("librivad-medium", "silero", 512)
+    assert "collar_s" not in pl.read_parquet(results_dir() / "librivad-medium.parquet").columns
+    assert scored_run_ids("librivad-medium") == {}
+
+
+def test_scored_run_ids_carry_the_threshold_and_ignore_the_collar_pass():
+    rows = [
+        rich_row("silero", 512, run_id="r1", threshold=0.4),
+        rich_row("silero", 512, run_id="r1", threshold=0.4, collar_s=0.25),
+    ]
+    write_results("librivad-medium", [results_frame(rows)])
+    assert scored_run_ids("librivad-medium") == {("silero", 512): ("r1", 0.4)}
 
 
 def test_a_scored_run_carries_the_hash_of_its_labels(tmp_path):
@@ -590,10 +652,13 @@ def test_dropping_the_results_of_a_run_takes_every_stratum_of_that_system_and_ch
     ]
     write_results("librivad-medium", [results_frame(rows)], order=["pyannote", "silero"])
     drop_run_results("librivad-medium", "silero", 512, ["pyannote", "silero"], resamples=50)
-    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run", ("pyannote", None): "pyannote-run"}
+    assert scored_run_ids("librivad-medium") == {
+        ("silero", 320): ("silero-run", 0.5),
+        ("pyannote", None): ("pyannote-run", 0.5),
+    }
     assert len(pl.read_parquet(results_dir() / "librivad-medium.parquet")) == 2
     drop_run_results("librivad-medium", "pyannote", None, ["pyannote", "silero"], resamples=50)  # no chunk: null key
-    assert scored_run_ids("librivad-medium") == {("silero", 320): "silero-run"}
+    assert scored_run_ids("librivad-medium") == {("silero", 320): ("silero-run", 0.5)}
     assert "pyannote" not in (results_dir() / "librivad-medium.md").read_text()
 
 

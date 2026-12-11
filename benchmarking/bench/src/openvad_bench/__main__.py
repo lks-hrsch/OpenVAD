@@ -93,8 +93,9 @@ def _cpus(jobs: int | None) -> list[int]:
 
 
 def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order: list[str]) -> int:
-    """Drop the results scored against other labels, then score the finished runs that were produced now or are not yet
-    in the results under their run id; write after each run, so that a stop keeps what is done. Return how many."""
+    """Drop the results scored against other labels or under an older results schema, then score the finished runs
+    that were produced now or are not yet in the results under their run id and threshold; write after each run, so
+    that a stop keeps what is done. Return how many."""
     total = 0
     for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
         finished = [job for job in jobs if job.dataset == dataset and job.finished]
@@ -110,13 +111,16 @@ def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order:
         dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES)
         if dropped:
             print(
-                f"{dataset}: dropped {dropped} runs scored against other labels; "
+                f"{dataset}: dropped {dropped} runs scored against other labels or under an older results schema; "
                 "those not scored again now come back with the next run that selects them",
                 file=sys.stderr,
             )
         scored = score.scored_run_ids(dataset)
         due = [
-            job for job in finished if job.out_dir in ran or scored.get((job.row.name, job.chunk_samples)) != job.run_id
+            job
+            for job in finished
+            if job.out_dir in ran
+            or scored.get((job.row.name, job.chunk_samples)) != (job.run_id, job.row.default_threshold)
         ]
         if not due:
             continue
