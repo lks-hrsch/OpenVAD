@@ -735,6 +735,7 @@ def test_a_bad_g0_file_is_deleted_alone_by_hand(damage, cause):
         load_prepared("openvad-medium", "g0")
     message = str(error.value)
     assert f"to rebuild, delete {path} by hand and run: just bench-prepare openvad-medium" in message
+    assert "rewritten from the G = 0 sidecars; without them prepare writes nothing" in message
     assert str(cache_dir()) not in message
     assert f"{prepared_dir('openvad-medium')} and" not in message
 

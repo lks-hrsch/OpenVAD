@@ -190,12 +190,17 @@ def load_prepared(dataset: str, reference: str = "g200") -> Prepared:
         )
     manifest = pl.read_parquet(directory / "manifest.parquet").sort("file_id")
     labels = pl.read_parquet(directory / name).sort("file_id", "frame")
-    # prepare writes missing labels for `librivad-small` only; for the others it keeps the labels while a manifest
+    # for labels.parquet: prepare writes it for `librivad-small` only; for the others it keeps it while a manifest
     # exists, so running it again alone would change nothing
     delete = f"{directory} and {cache_dir() / dataset}"
     rebuild = f"to rebuild, delete {delete} by hand and run: just bench-prepare {dataset}"
-    if reference == "g0":  # derived from the sidecars alone, and prepare keeps it while their digest matches
-        rebuild_labels = f"to rebuild, delete {directory / name} by hand and run: just bench-prepare {dataset}"
+    if reference == "g0":  # the labels come from the G = 0 sidecars, the rest from the published rows
+        # prepare keeps the file while the sidecars' digest matches, so it goes by hand; no sidecars, no new file
+        rebuild_labels = (
+            f"to rebuild, delete {directory / name} by hand and run: just bench-prepare {dataset} "
+            "(it is rewritten from the G = 0 sidecars; without them prepare writes nothing "
+            "and the G = 0 rows are dropped)"
+        )
     else:
         rebuild_labels = rebuild
     lengths = labels.group_by("file_id", maintain_order=True).agg(pl.len().alias("n"))
