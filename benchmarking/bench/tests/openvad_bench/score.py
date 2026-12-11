@@ -683,7 +683,7 @@ def test_a_dataset_with_a_collar_column_gets_a_second_pass(tmp_path, frame_test)
     first, second = collar_rows(frame, 0.0), collar_rows(frame, COLLAR_S)
     assert set(first) == {("all", "all"), ("stratum", "both"), ("stratum", "x"), ("stratum", "y")}
     assert set(second) == set(first)
-    assert frame.height == 2 * len(first)
+    assert frame["collar_s"].to_list() == [0.0] * len(first) + [COLLAR_S] * len(second)  # the second pass comes after
 
 
 def test_the_second_pass_leaves_out_the_errors_on_collar_frames(tmp_path, frame_test):
@@ -743,7 +743,7 @@ def test_the_collar_rows_carry_the_threshold_of_the_pass_and_the_resampler_delay
         ({"threshold": 0.3, "only_all": True}, 0.3, "dev", 2),  # both passes over `all` alone
     ):
         frame = score_run(tmp_path / "run", prepared, row, resamples=20, **kwargs)
-        assert (frame.height, set(frame["collar_s"])) == (height, {0.0, COLLAR_S})
+        assert frame["collar_s"].to_list() == [0.0] * (height // 2) + [COLLAR_S] * (height // 2)
         assert frame["resampler_delay_ms"].to_list() == [2.0625] * height
         assert frame["threshold"].to_list() == [threshold] * height
         assert frame["threshold_source"].to_list() == [source] * height

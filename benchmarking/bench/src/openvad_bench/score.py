@@ -398,31 +398,36 @@ def score_run(
     no_files = np.zeros(len(prepared.file_ids), bool)  # a class of frames has no boundary statistics
     collar = prepared.collar
     passes = (0.0, COLLAR_S) if collar is not None else (0.0,)
-    rows = []
+    rows, collar_rows = [], []  # the second pass comes after the first
     for stratum in strata(prepared):
         if only_all and stratum.kind != "all":
             continue
         # the frames of the stratum, masked ones included
         keep = stratum.files[prepared.frame_file] if stratum.frames is None else stratum.frames
         boundary = _boundary_columns(per_file, stratum.files if stratum.frames is None else no_files)
+        labels = prepared.label[keep]
+        stratum_scores = scores[keep]
+        units = unit_of_file[prepared.frame_file[keep]]
+        competing = prepared.competing[keep]
         for collar_s in passes:
-            labels = prepared.label[keep]
+            counted = labels
             if collar is not None and collar_s:  # a masked frame is out of every count and rate
-                labels = np.where(collar[keep], np.uint8(metrics.MASKED), labels)
-            scored = int((labels != metrics.MASKED).sum())
+                counted = np.where(collar[keep], np.uint8(metrics.MASKED), labels)
+            scored = int((counted != metrics.MASKED).sum())
             if not collar_s and scored == 0:
                 raise ValueError(f"{run_dir}: stratum {stratum.kind}/{stratum.value} has no scored frames")
-            if collar_s and not (labels == 1).any():  # every positive frame is a collar frame: nothing to report
+            if collar_s and not (counted == 1).any():  # every positive frame is a collar frame: nothing to report
                 continue
             values = _frame_metrics(
-                scores[keep], labels, unit_of_file[prepared.frame_file[keep]], prepared.competing[keep],
+                stratum_scores, counted, units, competing,
                 threshold=threshold, binary=row.binary, with_competing=stratum.kind == "competing",
                 resamples=resamples,
             )  # fmt: skip
             if stratum.frames is not None:  # P_FA is reported once, under `all`
-                # shortcut: p_fa and f1 are computed and discarded, drop the work when a frame-stratum dataset costs
+                # shortcut: p_fa and f1 are computed and discarded, drop the work when a frame-stratum dataset
+                # shows a cost
                 values |= {f"{name}{suffix}": NAN for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi")}
-            rows.append(
+            (collar_rows if collar_s else rows).append(
                 {
                     "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
                     "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind,
@@ -434,7 +439,7 @@ def score_run(
                     **values, **boundary,
                 }
             )  # fmt: skip
-    return results_frame(rows)
+    return results_frame(rows + collar_rows)
 
 
 # results files
