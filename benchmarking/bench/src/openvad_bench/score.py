@@ -200,15 +200,30 @@ class Stratum:
     frames: np.ndarray | None = None  # bool mask over the frames; None: all frames of `files`
 
 
+CELL_KIND = "cell"  # a plain noise x SNR cell of `librivad-small`; scored and stored, never tabulated
+LIBRIVAD_FAMILIES = ("librivad-medium", "librivad-small")
+
+
+def cell_value(noise: str, snr_db: int) -> str:
+    return f"{noise}|{snr_db}"
+
+
 def strata(prepared: Prepared) -> list[Stratum]:
     n_files = len(prepared.file_ids)
     out = [Stratum("all", "all", np.ones(n_files, bool))]
-    if family(prepared.dataset) == "librivad-medium":
+    if family(prepared.dataset) in LIBRIVAD_FAMILIES:
         for kind in ("noise", "snr_db"):
             column = prepared.manifest[kind]
             out += [Stratum(kind, str(v), (column == v).to_numpy()) for v in column.unique().sort()]
         concat = prepared.manifest["concat"].to_numpy()
         out += [Stratum("concat", name, m) for name, m in (("plain", ~concat), ("concat", concat)) if m.any()]
+        if family(prepared.dataset) == "librivad-small":  # the 54 plain noise x SNR cells; none on the larger set
+            noise, snr = prepared.manifest["noise"], prepared.manifest["snr_db"]
+            for n in noise.unique().sort():
+                for s in snr.unique().sort():
+                    mask = ((noise == n) & (snr == s)).to_numpy() & ~concat
+                    if mask.any():
+                        out.append(Stratum(CELL_KIND, cell_value(n, s), mask))
     elif family(prepared.dataset) == "openvad-medium":
         talker_frames = np.bincount(prepared.frame_file, weights=prepared.competing, minlength=n_files)
         if talker_frames.any():
@@ -542,7 +557,7 @@ def render_markdown(
         ([*_system_cells(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)] for r in overall),
     )
     lines += ["", NOTE_BOUNDARIES]
-    if base == "librivad-medium":
+    if base in LIBRIVAD_FAMILIES:
         for kind, title, value_order in _STRATUM_TABLES:
             of_kind = [r for r in rows if r["stratum_kind"] == kind]
             if not of_kind:
@@ -572,7 +587,7 @@ def render_markdown(
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
     if base == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
-    if base == "librivad-medium":
+    if base in LIBRIVAD_FAMILIES:
         notes.append(NOTE_LIBRIVAD_INTERVALS)
     if notes:
         lines += ["", "## Notes", "", *(f"- {note}" for note in notes)]

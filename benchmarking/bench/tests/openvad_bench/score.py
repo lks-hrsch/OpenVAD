@@ -18,6 +18,7 @@ from openvad_bench.datasets import DATASETS, Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.score import (
     BOUNDARY_COLUMNS,
+    CELL_KIND,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
     NOTE_FEWER_RUNS,
@@ -25,6 +26,7 @@ from openvad_bench.score import (
     NOTE_NON_CAUSAL,
     NOTE_TASK_DIFFERENCE,
     RESULT_SCHEMA,
+    cell_value,
     drop_run_results,
     drop_stale_results,
     load_prepared,
@@ -205,6 +207,50 @@ def test_score_run_strata_for_librivad(tmp_path):
     for key in [("snr_db", "-5"), ("snr_db", "20"), ("concat", "plain"), ("concat", "concat")]:
         assert rows[key]["auc"] == pytest.approx(8 / 9), key
     assert (rows[("snr_db", "-5")]["n_files"], rows[("concat", "plain")]["n_files"]) == (18, 54)
+
+
+def test_librivad_small_has_the_marginal_strata_and_the_plain_cells():
+    write_prepared("librivad-small", librivad_files(NOISES, SNRS))
+    prepared = load_prepared("librivad-small")
+    found = strata(prepared)
+    kinds = [s.kind for s in found]
+    assert list(dict.fromkeys(kinds)) == ["all", "noise", "snr_db", "concat", "cell"]
+    cells = [s for s in found if s.kind == "cell"]
+    assert len(cells) == 54
+    assert (cells[0].kind, cells[0].value) == ("cell", "Babble|-5")
+    assert (cells[-1].kind, cells[-1].value) == ("cell", "Noise8|20")
+    assert [c.value for c in cells] == [cell_value(n, s) for n in NOISES for s in SNRS]
+    concat = prepared.manifest["concat"].to_numpy()
+    for cell in cells:
+        assert cell.files.sum() == 1, cell.value
+        assert not concat[cell.files].any(), cell.value
+
+
+def test_librivad_medium_has_no_cells():
+    write_prepared("librivad-medium", librivad_files(NOISES, SNRS))
+    assert "cell" not in {s.kind for s in strata(load_prepared("librivad-medium"))}
+
+
+def test_a_cell_without_plain_files_is_not_created():
+    files = [f for f in librivad_files(NOISES, SNRS) if not (f.noise == "Babble" and f.snr_db == 5 and not f.concat)]
+    write_prepared("librivad-small", files)
+    values = [s.value for s in strata(load_prepared("librivad-small")) if s.kind == CELL_KIND]
+    assert len(values) == 53
+    assert cell_value("Babble", 5) not in values
+    assert cell_value("Babble", 0) in values
+
+
+def test_the_cells_of_a_scored_small_run_are_in_the_results_and_not_in_the_markdown(tmp_path):
+    frame = run_and_score(
+        tmp_path, "librivad-small", librivad_files(NOISES, SNRS), perfect, make_row("silero"), resamples=20
+    )
+    cells = [r for r in frame.iter_rows(named=True) if r["stratum_kind"] == CELL_KIND]
+    assert len(cells) == 54
+    assert all(math.isfinite(r["auc"]) for r in cells)
+    markdown = render_markdown("librivad-small", frame)
+    assert "## AUC by noise" in markdown
+    assert NOTE_LIBRIVAD_INTERVALS in markdown
+    assert "Babble|-5" not in markdown
 
 
 def errors_by_stratum(file: FakeFile) -> np.ndarray:
