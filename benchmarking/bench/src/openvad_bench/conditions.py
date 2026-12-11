@@ -28,7 +28,8 @@ STOPBAND_EDGE_HZ = 4500  # stopband edge of the half-band filter: the transition
 RESAMPLER_DELAY_MS = GROUP_DELAY_16K / 16  # 2.0625: the interpolator's delay, the system's latency
 TEL_LAW: str | None = "A"  # "A" or "mu": one G.711 law for every file; None: the 0.9 / 0.1 mix, seeded per file
 _U_OF_LAW = {"A": 0.0, "mu": 1.0}  # the draw `narrowband._telephone` reads: below `narrowband._P_ALAW` is A-law
-TRANSFORM_FILES = (Path(narrowband.__file__), Path(g711.__file__))  # the code that renders a condition
+# conditions.py itself: its render rule (lag advance, zero tail, law map) shapes the audio
+TRANSFORM_FILES = (Path(narrowband.__file__), Path(g711.__file__), Path(__file__))
 
 
 def law_of(condition: str, file_id: str) -> str:
@@ -73,13 +74,16 @@ def taps_sha256() -> str:
 
 
 def condition_digest(base: str, condition: str) -> str:
-    """SHA-256 hex over everything a `condition` render of the prepared dataset `base` depends on.
+    """SHA-256 hex over the inputs of a `condition` render of the prepared dataset `base`.
 
-    The base manifest's bytes (file ids and sample hashes, so the audio), the condition, the law setting, the transform
-    files' bytes, the resampler's version and its taps. Editing a comment in a transform file changes it too: the digest
-    says "these files", not "this behaviour". The `8k` digest ignores the law settings, since that render has no law.
+    It covers the base manifest's bytes (file ids and sample hashes, so the audio), the condition, the law setting, the
+    bytes of the three `TRANSFORM_FILES`, the openvad-rs version and the resampler's taps. Code reached only through
+    those files (for example `schema._blake2_64` behind `eval_seed`) is not hashed. Editing a comment in a transform
+    file changes the digest too: it says "these files", not "this behaviour". The `8k` digest ignores the law settings,
+    since that render has no law.
     """
-    law = f"mix{narrowband._P_ALAW}" if condition == "tel" and TEL_LAW is None else law_of(condition, base)  # validates
+    # law_of validates the condition and the fixed law; `base` is a dummy file id, the per-file mix is handled here
+    law = f"mix{narrowband._P_ALAW}" if condition == "tel" and TEL_LAW is None else law_of(condition, base)
     manifest = prepared_dir(base) / "manifest.parquet"
     if not manifest.is_file():
         raise FileNotFoundError(f"{manifest} is missing: run `just bench-prepare {base}` first")

@@ -4,6 +4,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -165,9 +167,9 @@ def test_law_of_an_unknown_condition_is_an_error():
 
 
 def pin_other_inputs(monkeypatch, tmp_path):
-    """Stub manifest of dataset `base` and two temporary transform files; the version and the taps hash are fixed."""
+    """Stub manifest of dataset `base` and three temporary transform files; the version and the taps hash are fixed."""
     write_manifest_stub("base")
-    files = (tmp_path / "one.py", tmp_path / "two.py")
+    files = (tmp_path / "one.py", tmp_path / "two.py", tmp_path / "three.py")
     for path in files:
         path.write_bytes(b"code " + path.name.encode())
     monkeypatch.setattr(conditions, "TRANSFORM_FILES", files)
@@ -176,9 +178,21 @@ def pin_other_inputs(monkeypatch, tmp_path):
     return files
 
 
-def test_the_transform_files_are_the_narrowband_and_g711_sources():
-    assert [str(p) for p in conditions.TRANSFORM_FILES] == [narrowband.__file__, g711.__file__]
-    assert [p.name for p in conditions.TRANSFORM_FILES] == ["narrowband.py", "g711.py"]
+def test_the_transform_files_are_the_narrowband_and_g711_sources_and_this_module():
+    assert [str(p) for p in conditions.TRANSFORM_FILES] == [narrowband.__file__, g711.__file__, conditions.__file__]
+    assert [p.name for p in conditions.TRANSFORM_FILES] == ["narrowband.py", "g711.py", "conditions.py"]
+
+
+def test_the_render_module_is_part_of_the_digest(monkeypatch, tmp_path):
+    write_manifest_stub("base")
+    real = condition_digest("base", "tel")
+    copy = tmp_path / "conditions.py"
+    shutil.copyfile(conditions.__file__, copy)
+    monkeypatch.setattr(conditions, "TRANSFORM_FILES", (Path(narrowband.__file__), Path(g711.__file__), copy))
+    assert condition_digest("base", "tel") == real  # the unchanged copy stands in for the real file
+    with copy.open("ab") as f:
+        f.write(b"\n")
+    assert condition_digest("base", "tel") != real
 
 
 def test_digest_is_64_hex_and_stable(monkeypatch, tmp_path):
@@ -203,10 +217,6 @@ def _rewrite_manifest(monkeypatch, tmp_path):
     write_manifest_stub("base", b"other manifest")
 
 
-def _edit_a_transform_file(monkeypatch, tmp_path):
-    (tmp_path / "two.py").write_bytes(b"code twp.py")  # one byte
-
-
 def _nothing(monkeypatch, tmp_path):
     pass
 
@@ -219,7 +229,6 @@ def _nothing(monkeypatch, tmp_path):
         pytest.param(_nothing, _set("TEL_LAW", None), id="law A to mix"),
         pytest.param(_set("TEL_LAW", "mu"), _set("TEL_LAW", None), id="law mu to mix"),
         pytest.param(_set("TEL_LAW", None), lambda mp, tp: mp.setattr(narrowband, "_P_ALAW", 0.8), id="mix share"),
-        pytest.param(_nothing, _edit_a_transform_file, id="transform file byte"),
         pytest.param(_nothing, _set("openvad_rs_version", lambda: "1.1"), id="resampler version"),
         pytest.param(_nothing, _set("taps_sha256", lambda: "bb" * 32), id="resampler taps"),
     ],
@@ -229,6 +238,14 @@ def test_digest_changes_with_each_input(monkeypatch, tmp_path, setup, change):
     setup(monkeypatch, tmp_path)
     before = condition_digest("base", "tel")
     change(monkeypatch, tmp_path)
+    assert condition_digest("base", "tel") != before
+
+
+@pytest.mark.parametrize("name", ["one.py", "two.py", "three.py"])  # every file of the pinned tuple, none is dropped
+def test_digest_changes_with_a_byte_of_each_transform_file(monkeypatch, tmp_path, name):
+    pin_other_inputs(monkeypatch, tmp_path)
+    before = condition_digest("base", "tel")
+    (tmp_path / name).write_bytes(b"code " + name.encode() + b"!")
     assert condition_digest("base", "tel") != before
 
 
