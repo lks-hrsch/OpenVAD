@@ -19,7 +19,7 @@ from openvad_train.dataset.g711 import require_finite
 
 
 CONDITIONS = ("8k", "tel")  # "16k" is the base itself; "8k-native" is not rendered here
-STOPBAND_EDGE_HZ = 4500  # FS / 2 - EDGE (EDGE = 3500, design_resampler.py): above it the filter holds 70 dB
+STOPBAND_EDGE_HZ = 4500  # stopband edge of the half-band filter: the transition band is 3500 to 4500 Hz, above it 70 dB
 RESAMPLER_DELAY_MS = GROUP_DELAY_16K / 16  # 2.0625: the interpolator's delay, the system's latency
 TEL_LAW: str | None = "A"  # "A" or "mu": one G.711 law for every file; None: the 0.9 / 0.1 mix, seeded per file
 _U_OF_LAW = {"A": 0.0, "mu": 1.0}  # the draw `narrowband._telephone` reads: below `narrowband._P_ALAW` is A-law
@@ -47,7 +47,7 @@ def render(audio: np.ndarray, condition: str, file_id: str) -> np.ndarray:
 
     A file not longer than the lag renders as silence, since every output sample would lie past its end.
     """
-    law = law_of(condition, file_id)  # validates the condition and the law setting, short audio included
+    law = law_of(condition, file_id)  # validates the condition and, for tel, the law setting, short audio included
     require_finite(audio)  # before the short-audio return, which skips the filter's own check
     lag = narrowband.label_shift_samples()
     if len(audio) <= lag:

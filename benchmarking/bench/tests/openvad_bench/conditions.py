@@ -93,7 +93,7 @@ def test_non_finite_audio_is_an_error_short_or_long(condition, length, bad):
         render(x, condition, "f/1")
 
 
-def test_full_scale_audio_renders_finite_float32_of_the_inputs_length_in_tel():
+def test_over_range_input_is_clipped_by_the_telephone_law():
     # A sustained over-range square wave survives the decimator, so G.711 clips it at 1.0 before the interpolator.
     x = np.tile(np.repeat(np.array([1.5, -1.5], np.float32), 160), 6)
     y = render(x, "tel", "f/1")
@@ -104,9 +104,20 @@ def test_full_scale_audio_renders_finite_float32_of_the_inputs_length_in_tel():
     assert np.abs(y[200:-200]).max() < 1.3  # measured 1.20: the interpolator rings about 20 % over the clipped 1.0
 
 
+def test_the_default_telephone_law_is_a_law():  # pins G13 directly
+    assert conditions.TEL_LAW == "A"
+
+
 def test_law_is_none_for_8k_and_a_for_tel():
     assert conditions.law_of("8k", "f/1") == "none"
     assert conditions.law_of("tel", "f/1") == "A"
+
+
+def test_a_fixed_mu_law_setting_renders_the_mu_law_round_trip(monkeypatch):
+    monkeypatch.setattr(conditions, "TEL_LAW", "mu")
+    x = band_limited_noise()
+    assert conditions.law_of("tel", "f/1") == "mu"
+    assert np.array_equal(render(x, "tel", "f/1"), advance(narrowband._telephone(x, 1.0)))
 
 
 def test_tel_render_is_the_a_law_round_trip_advanced_by_the_lag():
