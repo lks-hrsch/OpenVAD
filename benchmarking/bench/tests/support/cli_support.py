@@ -90,7 +90,7 @@ def make_scene(
             if code == 0:
                 write_run(
                     job.out_dir, files[job.dataset], perfect,
-                    system=job.row.name, chunk_samples=job.chunk_samples, causal=job.row.causal,
+                    system=job.row.name, chunk_samples=job.chunk_samples, causal=job.row.causal, manifest=job.manifest,
                 )  # fmt: skip
 
         return FakeProc(1, code, finish)

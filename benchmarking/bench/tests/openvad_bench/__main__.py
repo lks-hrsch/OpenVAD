@@ -25,7 +25,7 @@ from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, 
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
 from openvad_train.dataset.labels import frame_count
-from prepared_support import librivad_files, write_g0_labels
+from prepared_support import librivad_files, perfect, write_g0_labels, write_run
 
 
 # run
@@ -62,6 +62,103 @@ def test_run_accepts_librivad_small_and_leaves_the_default_alone(monkeypatch, tm
     assert cli.main(["run", "--system", "silero", "--dataset", "librivad-small", "--chunk-ms", "32"]) == 0
     assert (results_dir() / "librivad-small.parquet").is_file()
     assert scene.scored[-1] == ("silero", "librivad-small")
+
+
+def test_a_finished_run_gets_the_static_fields_before_scoring(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    jobs = schedule.plan_jobs(rows, ["librivad-medium"], [schedule.CHUNK_SAMPLES[32]])
+    before = next(job for job in jobs if job.row.name == "silero")  # finished before the command, so not in `ran`
+    write_run(
+        before.out_dir, scene.files[before.dataset], perfect, system=before.row.name,
+        chunk_samples=before.chunk_samples, causal=before.row.causal, manifest=before.manifest,
+    )  # fmt: skip
+    path = before.out_dir / "meta.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"pin": "kept"}))  # a key already there stays
+    earlier = json.loads(path.read_text())
+    seen: dict[Path, set[str]] = {}
+    scoring = score.score_run
+
+    def reading(run_dir, *args, **kwargs):  # the meta.json as the scorer would find it
+        seen[run_dir] = set(json.loads((run_dir / "meta.json").read_text()))
+        return scoring(run_dir, *args, **kwargs)
+
+    monkeypatch.setattr(score, "score_run", reading)
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    assert {job.out_dir for job in jobs} == set(seen)  # every run was scored, the earlier one too
+    for job in jobs:
+        meta = json.loads((job.out_dir / "meta.json").read_text())
+        assert seen[job.out_dir] >= STATIC_KEYS
+        if job is before:
+            assert {key: meta[key] for key in earlier} == earlier  # nothing it had is changed, `pin` included
+            assert meta["upstream"] == job.row.upstream
+        else:
+            assert (meta["upstream"], meta["pin"]) == (job.row.upstream, job.row.pin)
+        assert meta["runtime_versions"] == {"numpy": "2.5.5"}
+        assert meta["upsampling"] == "none"
+
+
+def test_a_second_command_changes_nothing(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path)
+    args = ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    before = {path: path.read_bytes() for path in runs_dir().rglob("meta.json")}
+    assert len(before) == 4
+    assert cli.main(args) == 0  # nothing pending: every meta.json is complete and is not written again
+    assert {path: path.read_bytes() for path in runs_dir().rglob("meta.json")} == before
+
+
+def test_the_next_command_completes_the_runs_a_stopped_one_left(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    jobs = schedule.plan_jobs(rows, ["librivad-medium"], [schedule.CHUNK_SAMPLES[32]])
+    left = [job for job in jobs if job.row.name in {"silero", "webrtc-m0"}]  # finished, then the command was stopped
+    for job in left:
+        write_run(
+            job.out_dir, scene.files[job.dataset], perfect, system=job.row.name,
+            chunk_samples=job.chunk_samples, causal=job.row.causal, manifest=job.manifest,
+        )  # fmt: skip
+    assert not any(STATIC_KEYS & json.loads((job.out_dir / "meta.json").read_text()).keys() for job in left)
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    assert {job.row.name for job, _ in scene.launched} == {"pyannote", "webrtc-m3"}  # the left runs are not rerun
+    for job in jobs:
+        assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
+
+
+def test_a_run_whose_manifest_digest_is_wrong_is_reported_and_the_others_are_scored(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    jobs = schedule.plan_jobs(rows, ["librivad-medium"], [schedule.CHUNK_SAMPLES[32]])
+    bad = next(job for job in jobs if job.row.name == "silero")
+    write_run(
+        bad.out_dir, scene.files[bad.dataset], perfect, system=bad.row.name,
+        chunk_samples=bad.chunk_samples, causal=bad.row.causal, manifest=bad.manifest,
+    )  # fmt: skip
+    path = bad.out_dir / "meta.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"manifest_sha256": "0" * 64}))
+    kept = path.read_bytes()
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    warnings = [line for line in capsys.readouterr().err.splitlines() if line.startswith("warning:")]
+    assert len(warnings) == 1
+    assert str(bad.out_dir) in warnings[0]
+    assert path.read_bytes() == kept  # left as it was
+    for job in jobs:
+        if job is not bad:
+            assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
+            assert (job.row.name, "librivad-medium") in scene.scored
+
+
+def test_a_failed_job_gets_no_meta_json_and_no_static_fields(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    scene.codes["silero"] = 3
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 1
+    [failed] = [job for job, _ in scene.launched if job.row.name == "silero"]
+    assert not (failed.out_dir / "meta.json").exists()
+    assert not any(row == "silero" for row, _ in scene.scored)
+    done = [job for job, _ in scene.launched if job.row.name != "silero"]
+    assert len(done) == 3
+    for job in done:
+        assert json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS
 
 
 def test_run_prints_the_results_table_of_each_selected_dataset(monkeypatch, tmp_path, capsys):
@@ -1054,3 +1151,99 @@ def test_check_librivad_exits_with_the_verdict(capsys):
     write(0.01)
     assert cli.main(["check-librivad"]) == 1
     assert capsys.readouterr().out.splitlines()[-1] == "not reproduced"
+
+
+# backfill-meta
+
+STATIC_KEYS = {"upstream", "pin", "runtime_versions", "upsampling"}
+
+
+def finished_jobs(scene, datasets) -> list[schedule.Job]:
+    """The finished run of every row, dataset and chunk, as the driver leaves it (no static keys)."""
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    jobs = schedule.plan_jobs(rows, list(datasets), list(schedule.CHUNK_SAMPLES.values()))
+    for job in jobs:
+        write_run(
+            job.out_dir, scene.files[job.dataset], perfect, system=job.row.name,
+            chunk_samples=job.chunk_samples, causal=job.row.causal, manifest=job.manifest,
+        )  # fmt: skip
+    return jobs
+
+
+def backfilled(jobs) -> set[Path]:
+    return {job.out_dir for job in jobs if json.loads((job.out_dir / "meta.json").read_text()).keys() >= STATIC_KEYS}
+
+
+def test_backfill_meta_prints_updated_and_skipped_runs(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    jobs = finished_jobs(scene, ["librivad-medium", "openvad-medium", "librivad-small"])
+    stale = runs_dir() / "silero" / "an-older-run-id"
+    stale.mkdir()
+    assert cli.main(["backfill-meta"]) == 0
+    captured = capsys.readouterr()
+    assert set(captured.out.splitlines()) == {f"updated {job.out_dir}" for job in jobs} | {
+        f"updated {len(jobs)} runs, 0 already complete, 1 skipped"
+    }
+    assert captured.err.splitlines() == [
+        f"skipping {stale}: not the current run id of any selected dataset and chunk "
+        "(another dataset, or its adapter, driver, manifest or lock changed)"
+    ]
+    assert backfilled(jobs) == {job.out_dir for job in jobs}
+    assert cli.main(["backfill-meta"]) == 0
+    assert capsys.readouterr().out == f"updated 0 runs, {len(jobs)} already complete, 1 skipped\n"
+
+
+def test_backfill_meta_narrows_to_the_named_systems_and_datasets(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    jobs = finished_jobs(scene, ["librivad-medium", "openvad-medium"])
+    chosen = [job for job in jobs if job.row.name == "silero" and job.dataset == "librivad-medium"]
+    per_dataset = len(schedule.CHUNK_SAMPLES)  # finished_jobs runs every chunk length
+    assert len(chosen) == per_dataset
+    assert cli.main(["backfill-meta", "--system", "silero", "--system", "silero", "--dataset", "librivad-medium"]) == 0
+    assert backfilled(jobs) == {job.out_dir for job in chosen}
+    captured = capsys.readouterr()
+    other = [job for job in jobs if job.row.name == "silero" and job.dataset == "openvad-medium"]
+    assert captured.err.count("skipping ") == len(other) == per_dataset  # silero's runs of the dataset left out
+    assert captured.out.splitlines()[-1] == f"updated {per_dataset} runs, 0 already complete, {per_dataset} skipped"
+
+
+def test_backfill_meta_skips_an_unprepared_dataset_silently_unless_it_is_named(monkeypatch, tmp_path, capsys):
+    only_small = {"librivad-small": librivad_files(("Babble",), (0,))}
+    scene = make_scene(monkeypatch, tmp_path, datasets=only_small)
+    jobs = finished_jobs(scene, ["librivad-small"])
+    assert cli.main(["backfill-meta"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.splitlines()[-1] == f"updated {len(jobs)} runs, 0 already complete, 0 skipped"
+    assert cli.main(["backfill-meta", "--dataset", "librivad-medium", "--dataset", "librivad-small"]) == 0
+    assert capsys.readouterr().err == "skipping librivad-medium: no manifest; run: just bench-prepare librivad-medium\n"
+
+
+def test_a_non_default_row_is_backfilled_without_a_system_flag(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    jobs = finished_jobs(scene, ["librivad-medium"])
+    # after L0.4 `select_rows` drops `default = false` rows; this can then use a real one instead of the patch
+    monkeypatch.setattr(systems, "select_rows", lambda rows, names: [])
+    assert cli.main(["backfill-meta", "--dataset", "librivad-medium"]) == 0
+    assert backfilled(jobs) == {job.out_dir for job in jobs}
+    assert {job.row.name for job in jobs} == {"pyannote", "silero", "webrtc-m0", "webrtc-m3"}
+
+
+def test_backfill_meta_refuses_while_the_bench_lock_is_held(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    jobs = finished_jobs(scene, ["librivad-medium"])
+    monkeypatch.setattr(schedule, "PROC", leftover_driver(tmp_path))  # the lock comes first, then the driver check
+    with schedule.bench_lock("speed"), pytest.raises(SystemExit, match=r"speed \(pid "):
+        cli.main(["backfill-meta"])
+    assert backfilled(jobs) == set()
+
+
+def test_backfill_meta_refuses_next_to_a_driver_that_outlived_its_front(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    jobs = finished_jobs(scene, ["librivad-medium"])
+    monkeypatch.setattr(schedule, "PROC", leftover_driver(tmp_path))
+    with pytest.raises(SystemExit, match=r"still running \(pids 4242\)"):
+        cli.main(["backfill-meta"])
+    assert backfilled(jobs) == set()
+    with schedule.bench_lock("after"):  # the refusal let the lock go
+        pass

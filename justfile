@@ -99,6 +99,10 @@ bench-verify system *args:
 bench-check-librivad *args:
     uv run python -m openvad_bench check-librivad {{args}}
 
+# add upstream, pin, runtime_versions and upsampling to the meta.json of every current run (never while a campaign runs)
+bench-meta *args:
+    uv run python -m openvad_bench backfill-meta {{args}}
+
 # lock-check, lint and test every benchmark adapter in its own environment; needs the fetched weights (not part of `just check`)
 check-adapters:
     #!/usr/bin/env bash

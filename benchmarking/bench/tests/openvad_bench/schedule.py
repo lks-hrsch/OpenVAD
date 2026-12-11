@@ -108,7 +108,7 @@ def test_current_run_id_hashes_the_files_on_disk(tmp_path):
         512,
         16_000,
         row,
-        hashlib.sha256(b"lock of silero\n").hexdigest(),
+        hashlib.sha256((adapter / "uv.lock").read_bytes()).hexdigest(),
         source_digest(adapter),
         source_digest(DRIVER_ROOT),
     )
