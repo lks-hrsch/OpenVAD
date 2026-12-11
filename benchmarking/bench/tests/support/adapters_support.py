@@ -31,13 +31,33 @@ peak_rss_mb = {peak_rss_mb}
 module = "openvad_adapter_{name}"
 """
 
+_PYPROJECT = """\
+[project]
+name = "openvad-adapter-{name}"
+version = "0.1.0"
+dependencies = ["openvad-bench-driver", "numpy==2.5.5"]
+"""
+
+_UV_LOCK = """\
+version = 1
+
+[[package]]
+name = "numpy"
+version = "2.5.5"
+
+[[package]]
+name = "openvad-bench-driver"
+version = "0.1.0"
+"""
+
 
 def write_adapter(
     root: Path, name: str, rows: list[tuple[str, str] | tuple[str, str, bool]] | None = None, **fields: Any
 ) -> Path:
-    """`root/<name>` with `system.toml`, `uv.lock` ("lock of <name>") and one source file. `rows` are (row name,
-    inline variant table) or (row name, inline variant table, default) tuples, default one row called like the
-    adapter with an empty variant; a third element is written as the row's `default` key."""
+    """`root/<name>` with `system.toml`, a minimal `pyproject.toml`, a `uv.lock` (numpy 2.5.5 and the driver) and one
+    source file. `rows` are (row name, inline variant table) or (row name, inline variant table, default) tuples,
+    default one row called like the adapter with an empty variant; a third element is written as the row's `default`
+    key."""
     values: dict[str, Any] = {
         "version": "1.0",
         "weights_sha256": "ab" * 32,
@@ -58,7 +78,8 @@ def write_adapter(
     source = directory / "src" / f"openvad_adapter_{name}"
     source.mkdir(parents=True)
     (directory / "system.toml").write_text(text)
-    (directory / "uv.lock").write_text(f"lock of {name}\n")
+    (directory / "pyproject.toml").write_text(_PYPROJECT.format(name=name))
+    (directory / "uv.lock").write_text(_UV_LOCK)
     (source / "__init__.py").write_text("")
     return directory
 

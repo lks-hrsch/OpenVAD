@@ -14,6 +14,7 @@ import numpy as np
 import polars as pl
 
 from openvad_bench.paths import prepared_dir
+from openvad_bench_driver.digest import file_sha256
 
 
 NOISES = ("Babble", "Noise1", "Noise2", "Noise3", "Noise4", "Noise5", "Noise6", "Noise7", "Noise8")  # sorted order
@@ -143,8 +144,10 @@ def write_run(
     latency_ms: float = 32.0,
     threshold: float = 0.5,
     part_size: int = 2,
+    manifest: Path | None = None,
 ) -> Path:
-    """A finished run as the driver leaves it: predictions in parts of `part_size` files, `meta.json` last."""
+    """A finished run as the driver leaves it: predictions in parts of `part_size` files, `meta.json` last, with the
+    `manifest_sha256` of `manifest` when given."""
     ordered = sorted(files, key=lambda f: f.file_id)
     (run_dir / "predictions").mkdir(parents=True, exist_ok=True)
     for part, start in enumerate(range(0, len(ordered), part_size)):
@@ -158,6 +161,8 @@ def write_run(
         ).write_parquet(run_dir / "predictions" / f"part-{part:04d}.parquet")
     meta = {"system": system, "chunk_samples": chunk_samples, "causal": causal, "algorithmic_latency_ms": latency_ms}
     meta["default_threshold"] = threshold
+    if manifest is not None:
+        meta["manifest_sha256"] = file_sha256(manifest)
     (run_dir / "meta.json").write_text(json.dumps(meta | {"peak_rss_mb": 123.5}))
     return run_dir
 
