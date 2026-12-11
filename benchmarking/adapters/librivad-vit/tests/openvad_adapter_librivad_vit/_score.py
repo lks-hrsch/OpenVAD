@@ -3,14 +3,34 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The ViT's two scores and the float32 limits of the logit map: no model, no weights."""
+"""The ViT's two scores, the float32 limits of the logit map and the three rows built from them.
+
+A stub model stands in for the transformer, so none of it needs weights except the one test that reads real logits,
+which skips without them (as the template's tests do).
+"""
+
+import os
+import re
+import tomllib
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 from scipy.stats import spearmanr
 
+from openvad_adapter_librivad_vit import adapter
+from openvad_adapter_librivad_vit._mfcc import frame_count
+from openvad_adapter_librivad_vit._placement import pairs
 from openvad_adapter_librivad_vit._score import SCORES, logit_probability, score_function, softmax_probability
+from openvad_adapter_librivad_vit.adapter import SEQUENCE, ViTDetector
+
+
+ROOT = Path(__file__).resolve().parents[2]  # the adapter directory
+SAMPLE_RATE = 16_000
+CONCAT = "medium-LibriSpeechConcat"
+SAMPLES = 52_345  # 325 frames: three full windows and one of 25 frames, zero-padded and cut back
+FRAMES = frame_count(SAMPLES)
 
 
 def logits(l1) -> torch.Tensor:
@@ -88,3 +108,111 @@ def test_score_function_returns_the_named_function():
     assert SCORES == ("softmax", "logit")
     assert score_function("softmax") is softmax_probability
     assert score_function("logit") is logit_probability
+
+
+class Windows:
+    """A model that answers each call with the next SEQUENCE rows of fixed logits, as the real one answers a window."""
+
+    def __init__(self, rows: torch.Tensor):
+        self.rows, self.calls = rows, 0
+
+    def __call__(self, features: torch.Tensor) -> torch.Tensor:
+        assert features.shape[:2] == (1, SEQUENCE)
+        window = self.rows[self.calls * SEQUENCE : (self.calls + 1) * SEQUENCE]
+        self.calls += 1
+        return window
+
+
+def flushed(score: str) -> tuple[list[tuple[int, float]], torch.Tensor]:
+    """flush() of a stub-model detector on SAMPLES noise samples, and the logits the stub gave (whole windows)."""
+    rows = torch.randn(-(-FRAMES // SEQUENCE) * SEQUENCE, 2, generator=torch.Generator().manual_seed(0)) * 5
+    detector = ViTDetector("row", "medium-LibriSpeech", Windows(rows), score)
+    detector.push(np.random.default_rng(0).standard_normal(SAMPLES).astype(np.float32) * 0.1)
+    return detector.flush(), rows
+
+
+@pytest.fixture
+def wiring_only(monkeypatch):
+    """make_detector with the file check, the model and the load replaced: what is left is the choice of the row."""
+    monkeypatch.setattr(adapter, "require_file", lambda *args: None)
+    monkeypatch.setattr(adapter, "build_model", torch.nn.Module)
+    monkeypatch.setattr(adapter.torch, "load", lambda *args, **kwargs: {})
+    monkeypatch.setattr(adapter, "one_thread", lambda: None)
+
+
+def test_system_name_follows_the_whole_variant(wiring_only, tmp_path):
+    assert list(adapter.SYSTEMS) == ["librivad-vit", "librivad-vit-concat", "librivad-vit-logit"]
+    for name, variant in adapter.SYSTEMS.items():
+        assert adapter.make_detector(tmp_path, **variant).meta()["system"] == name
+    # the score defaults to softmax: a variant without one is the NonConcat softmax row, not the logit row
+    assert adapter.make_detector(tmp_path, checkpoint="medium-LibriSpeech").meta()["system"] == "librivad-vit"
+
+
+def test_fetch_downloads_each_checkpoint_once(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(adapter, "fetch_file", lambda url, dest, sha256: calls.append((url, dest, sha256)))
+    adapter.fetch(tmp_path)
+    assert len(calls) == 2
+    assert sorted(dest.name for _, dest, _ in calls) == sorted(adapter.local_name(c) for c in adapter.CHECKPOINTS)
+    for url, dest, sha256 in calls:
+        path, pinned = adapter.CHECKPOINTS[dest.name.removesuffix(".model")]
+        assert url.endswith(path)
+        assert sha256 == pinned
+
+
+def test_softmax_row_output_is_unchanged():
+    got, rows = flushed("softmax")
+    by_window = torch.cat([torch.softmax(w, -1)[:, 1] for w in rows.split(SEQUENCE)])  # a window at a time, as before
+    assert got == pairs(SAMPLES, by_window[:FRAMES].numpy())
+
+
+def test_the_logit_row_publishes_the_logit_probability():
+    got, rows = flushed("logit")
+    assert got == pairs(SAMPLES, torch.sigmoid(rows[:FRAMES, 1] / 8).numpy())
+    assert got != flushed("softmax")[0]
+
+
+def test_an_unknown_score_is_refused_when_the_detector_is_built():
+    with pytest.raises(ValueError, match="sigmoid"):
+        ViTDetector("row", "medium-LibriSpeech", Windows(torch.zeros(SEQUENCE, 2)), "sigmoid")
+
+
+def test_concat_checkpoint_hash_is_pinned():
+    sha256 = adapter.CHECKPOINTS[CONCAT][1]
+    rows = {row["name"]: row for row in tomllib.loads((ROOT / "system.toml").read_text())["row"]}
+    # Red until Task 8.5: the real hash comes from the downloaded Concat checkpoint, so none is invented here.
+    later = "this stays red until Task 8.5 pins the real SHA-256 of the Concat checkpoint"
+    assert re.fullmatch("[0-9a-f]{64}", sha256), f"CHECKPOINTS[{CONCAT!r}] has no hash yet: {later}"
+    assert rows.get("librivad-vit-concat", {}).get("weights_sha256") == sha256, (
+        f"system.toml has no matching row: {later}"
+    )
+
+
+def test_a_missing_concat_checkpoint_names_the_fetch_command(tmp_path):
+    with pytest.raises(FileNotFoundError, match="just bench-fetch librivad-vit-concat"):
+        adapter.make_detector(tmp_path, checkpoint=CONCAT)
+
+
+def synthetic_audio(n: int = 52_345) -> np.ndarray:
+    """The template's audio: noise, a loud harmonic burst with a 4 Hz envelope, noise."""
+    t = np.arange(n) / SAMPLE_RATE
+    x = 0.01 * np.random.default_rng(0).standard_normal(n)
+    voiced = sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 12)) * (0.5 + 0.5 * np.sin(2 * np.pi * 4 * t))
+    burst = (t > 0.8) & (t < 2.4)
+    x[burst] += 0.15 * voiced[burst]
+    return x.astype(np.float32)
+
+
+def test_real_logits_stay_below_the_saturation_range():
+    data = Path(os.environ.get("OPENVAD_DATA_DIR") or ROOT.parents[2] / "data")
+    weights = data / "models" / ROOT.name
+    variant = adapter.SYSTEMS["librivad-vit-logit"]
+    if not (weights / adapter.local_name(variant["checkpoint"])).is_file():
+        message = f"no weights in {weights}: run `just bench-fetch librivad-vit-logit`"
+        if os.environ.get("OPENVAD_ADAPTER_REQUIRE_WEIGHTS"):
+            pytest.fail(message)
+        pytest.skip(message)
+    detector = adapter.make_detector(weights, **variant)
+    logits = detector._class_logits(synthetic_audio())
+    assert logits.shape[1] == 2
+    assert logits.abs().max() < 100, "the logit row's sigmoid(l1 / 8) loses its ranking near 100 (see _score.py)"

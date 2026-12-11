@@ -7,7 +7,8 @@
 
 The features are peak-normalised and mean-variance normalised per file, so the system is non-causal: `push` only
 collects and `flush` computes the features, cuts them into 100-frame windows (the last one zero-padded, its logits
-cut back) and returns one probability per 10 ms frame.
+cut back) and returns one probability per 10 ms frame. Three rows share this code: the medium LibriSpeech checkpoint
+with the softmax score, the medium LibriSpeechConcat checkpoint with it, and the LibriSpeech one with the logit score.
 """
 
 from pathlib import Path
@@ -19,20 +20,30 @@ from ._download import fetch_file, require_file
 from ._kwt import build_model
 from ._mfcc import WINDOW, mfcc_features
 from ._placement import pairs
+from ._score import score_function
 
 
 SAMPLE_RATE = 16_000
 SEQUENCE = 100  # frames per transformer window
 VERSION = "29234bb66e04cd98281dfa7d4667edb3ed39bbc7"  # zhenghuatan/LibriVAD, the code the features and model come from
 REVISION = "bc641946f7df3a9515eb87d4ea194374f03a2dd3"  # LibriVAD/LibriVAD on Hugging Face (dataset repository)
+UNPINNED = "unpinned-until-task-8.5"  # not a hash: no download is accepted and no file passes until the real one is set
 CHECKPOINTS = {  # name -> (path below Eval-ViT-MFCC/ in the repository, SHA-256)
     "medium-LibriSpeech": (
         "medium-models/LibriSpeech_vit_MFCC/model_epoch_50.model",
         "a2f086ae049af95d34ddd1124811cebb7ecfde5c06566628c81c907074365555",
     ),
+    "medium-LibriSpeechConcat": (  # the path is by analogy with the one above, to be confirmed with the hash
+        "medium-models/LibriSpeechConcat_vit_MFCC/model_epoch_50.model",
+        UNPINNED,
+    ),
 }
 DEFAULT = "medium-LibriSpeech"
-SYSTEMS: dict[str, dict] = {"librivad-vit": {"checkpoint": DEFAULT}}
+SYSTEMS: dict[str, dict] = {
+    "librivad-vit": {"checkpoint": DEFAULT},
+    "librivad-vit-concat": {"checkpoint": "medium-LibriSpeechConcat"},
+    "librivad-vit-logit": {"checkpoint": DEFAULT, "score": "logit"},
+}
 
 
 def one_thread() -> None:
@@ -48,8 +59,9 @@ def local_name(checkpoint: str) -> str:
 class ViTDetector:
     """Output frame i is stamped with the end of its MFCC window (see _placement.py)."""
 
-    def __init__(self, system: str, checkpoint: str, model: torch.nn.Module):
+    def __init__(self, system: str, checkpoint: str, model: torch.nn.Module, score: str = "softmax"):
         self._system, self._checkpoint, self._model = system, checkpoint, model
+        self._score = score_function(score)
         self.reset(SAMPLE_RATE)
 
     def reset(self, sample_rate: int) -> None:
@@ -69,17 +81,20 @@ class ViTDetector:
         n = len(audio)
         if n < WINDOW:  # not one frame
             return []
+        return pairs(n, self._score(self._class_logits(audio)).numpy())
+
+    def _class_logits(self, audio: np.ndarray) -> torch.Tensor:
+        """The (frames, 2) float32 logits of the file, class 1 being speech."""
         features = mfcc_features(audio)
         frames = len(features)
         padded = np.zeros((-(-frames // SEQUENCE) * SEQUENCE, features.shape[1]), np.float32)
         padded[:frames] = features  # the remainder window is zero-padded after the normalisation, as upstream does
-        probs = []
         with torch.inference_mode():
-            for start in range(0, len(padded), SEQUENCE):
-                logits = self._model(torch.from_numpy(padded[start : start + SEQUENCE]).unsqueeze(0))
-                probs.append(torch.softmax(logits, dim=-1)[:, 1].numpy())  # class 1 is speech
-        speech = np.concatenate(probs)[:frames]
-        return pairs(n, speech)
+            windows = [
+                self._model(torch.from_numpy(padded[start : start + SEQUENCE]).unsqueeze(0))
+                for start in range(0, len(padded), SEQUENCE)
+            ]
+            return torch.cat(windows)[:frames]
 
     def meta(self) -> dict:
         return {
@@ -95,19 +110,20 @@ class ViTDetector:
         }
 
 
-def make_detector(weights_dir: Path, *, checkpoint: str) -> ViTDetector:
+def make_detector(weights_dir: Path, *, checkpoint: str, score: str = "softmax") -> ViTDetector:
+    sha256 = CHECKPOINTS[checkpoint][1]
+    wanted = {"checkpoint": checkpoint, "score": score}
+    system = next(name for name, variant in SYSTEMS.items() if {"score": "softmax", **variant} == wanted)
     path = weights_dir / local_name(checkpoint)
-    require_file(path, CHECKPOINTS[checkpoint][1], "librivad-vit")
+    require_file(path, sha256, system)
     one_thread()
     model = build_model()
     model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True), strict=True)
-    system = next(name for name, variant in SYSTEMS.items() if variant["checkpoint"] == checkpoint)
-    return ViTDetector(system, checkpoint, model.eval())
+    return ViTDetector(system, checkpoint, model.eval(), score)
 
 
 def fetch(weights_dir: Path) -> None:
-    for variant in SYSTEMS.values():
-        name = variant["checkpoint"]
+    for name in dict.fromkeys(variant["checkpoint"] for variant in SYSTEMS.values()):  # each checkpoint once
         path, sha256 = CHECKPOINTS[name]
         url = f"https://huggingface.co/datasets/LibriVAD/LibriVAD/resolve/{REVISION}/Eval-ViT-MFCC/{path}"
         fetch_file(url, weights_dir / local_name(name), sha256)
