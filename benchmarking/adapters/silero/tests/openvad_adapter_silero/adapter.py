@@ -3,7 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The four standard checks of every adapter. Copied from benchmarking/adapters/_template; edit nothing per adapter.
+"""The five standard checks of every adapter. Copied from benchmarking/adapters/_template; edit nothing per adapter.
 
 Weights are read from $OPENVAD_DATA_DIR/models/<adapter directory> (default: the repository's data/); an adapter that
 needs weights skips every test that builds a detector until `just bench-fetch` has put them there. With
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from openvad_bench_driver import stream_file
+from openvad_bench_driver import Event, chunk_bounds, stream_file
 from openvad_bench_driver.run import REQUIRED_META
 from openvad_bench_driver.timing import CPU_WALL_LIMIT
 from openvad_bench_driver.verify import CHUNK_SIZES
@@ -68,14 +68,31 @@ def audio(n: int = 52_345, seed: int = 0) -> np.ndarray:
     return x.astype(np.float32)
 
 
-def stream(det, x: np.ndarray, chunk: int | None) -> list[tuple[int, float]]:
-    """The driver's own loop over a read-only copy of x (chunk None: the whole file at once), as (end_sample, prob)."""
+def stream(det, x: np.ndarray, chunk: int | None) -> list[Event]:
+    """The driver's own loop over a read-only copy of x (chunk None: the whole file at once), as its events."""
     source = x.copy()
     source.flags.writeable = False
     events = stream_file(det, source, SAMPLE_RATE, chunk, CAUSAL)
     # torch.from_numpy only warns on a read-only array and writes through it
     assert np.array_equal(source, x), "the adapter wrote into a chunk"
-    return [(event.end_sample, event.prob) for event in events]
+    return events
+
+
+def pairs(events: list[Event]) -> list[tuple[int, float]]:
+    return [(e.end_sample, e.prob) for e in events]
+
+
+def pushed(det, x: np.ndarray, chunk: int) -> list[Event]:
+    """What push() returned for the chunks of x, stamped as the driver stamps them, without flush(): what a consumer has
+    seen when the stream is cut. No validation here; the other tests do that."""
+    source = x.copy()
+    source.flags.writeable = False
+    det.reset(SAMPLE_RATE)
+    return [
+        Event(offset + length, end, prob)
+        for offset, length in chunk_bounds(len(source), chunk)
+        for end, prob in det.push(source[offset : offset + length])
+    ]
 
 
 @contextmanager
@@ -121,14 +138,16 @@ def test_pairs_are_valid_and_do_not_depend_on_the_chunking(row):
     det, x = detector(row), audio()
     chunks = CHUNK_SIZES if CAUSAL else (None,)  # a non-causal system gets the whole file in one push
     with calling_thread_only():
-        runs = [stream(det, x, chunk) for chunk in chunks]
+        runs = [pairs(stream(det, x, chunk)) for chunk in chunks]
         stream(det, 2 * audio(seed=1), chunks[0])  # other audio, so that what reset() misses is not a fresh state
-        again = stream(det, x, chunks[0])
+        again = pairs(stream(det, x, chunks[0]))
     first = runs[0]
     assert first, "no pairs"
     assert first[0][0] > 0
     assert first[-1][0] <= len(x)
-    assert len({prob for _, prob in first}) > 1, "every probability is the same"
+    assert len({prob for _, prob in first}) > 1 or det.meta().get("constant_output") is True, (
+        "every probability is the same; a system whose output is constant declares meta()['constant_output'] = True"
+    )
     for chunk, got in zip(chunks, runs, strict=True):
         assert got == first, f"chunk {chunk} differs"
     assert again == first, "reset does not restore the initial state"
@@ -139,7 +158,7 @@ def test_pairs_are_valid_and_do_not_depend_on_the_chunking(row):
 def test_nothing_after_end_sample_changes_a_pair(row):
     det, x = detector(row), audio()
     with calling_thread_only():
-        base = stream(det, x, 512)
+        base = pairs(stream(det, x, 512))
         ends = [end for end, _ in base]
         early = [i for i, end in enumerate(ends) if end < len(x)]
         assert len(early) >= 6, f"only {len(early)} pairs end before the file does; the end-sample test needs 6"
@@ -149,5 +168,22 @@ def test_nothing_after_end_sample_changes_a_pair(row):
             poisoned = x.copy()
             poisoned[end:] = rng.uniform(-0.9, 0.9, len(x) - end).astype(np.float32)
             count = bisect.bisect_right(ends, end)
-            got = stream(det, poisoned, 512)[:count]
+            got = pairs(stream(det, poisoned, 512))[:count]
             assert got == base[:count], f"the pair ending at {end} used later audio"
+
+
+@pytest.mark.skipif(not CAUSAL, reason="a non-causal system sees the whole file")
+@pytest.mark.parametrize("row", ROWS)
+def test_a_cut_file_emits_the_pairs_of_the_whole_file(row):
+    det, x = detector(row), audio()
+    cuts = sorted(int(t) for t in np.random.default_rng(2).integers(len(x) // 4, len(x), size=4))
+    for chunk in CHUNK_SIZES:
+        whole = {e.end_sample: e.prob for e in stream(det, x, chunk)}
+        for t in cuts:
+            got = pushed(det, x[:t], chunk)
+            assert got, f"chunk {chunk}: no pair from push before the cut at {t}"
+            for e in got:
+                assert e.emit_sample <= t
+                assert whole.get(e.end_sample) == e.prob, (
+                    f"chunk {chunk}, cut {t}: the pair ending at {e.end_sample} changed"
+                )
