@@ -44,9 +44,9 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 
 | Path | Holds |
 |---|---|
-| `benchmarking/bench` | the front, package `openvad_bench`: dataset preparation, scheduling, scoring (a workspace member) |
+| `benchmarking/bench` | the front, package `openvad_bench`: dataset preparation (the condition datasets in `conditions.py`, `render.py` and `derived.py`), scheduling, scoring, the thresholds file, the check against the LibriVAD paper (`paper_check.py`, its published cells as one JSON in `src/openvad_bench/data/`) and the `meta.json` backfill (`meta_extra.py`) (a workspace member) |
 | `benchmarking/driver` | the shared driver, package `openvad_bench_driver`: the `Detector` protocol, chunk loop, causal hold, timer and writer (a workspace member) |
-| `benchmarking/adapters/<adapter>` | one uv project per adapter (an adapter may serve several rows): `pyproject.toml`, `uv.lock`, `system.toml`, `README.md`, the adapter module under `src/` and its tests under `tests/` |
+| `benchmarking/adapters/<adapter>` | one uv project per adapter (an adapter may serve several rows; `trivial` serves `all-speech` and `rms-energy`, which have no model): `pyproject.toml`, `uv.lock`, `system.toml`, `README.md`, the adapter module under `src/` and its tests under `tests/` |
 | `benchmarking/adapters/_template` | what `new.sh` copies into a new adapter, and `measure_rss.sh` for its `peak_rss_mb` |
 | `benchmarking/adapters/README.md` | adding an adapter, `just check-adapters`, the runtime libraries the adapters' wheels bundle |
 

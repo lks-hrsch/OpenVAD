@@ -30,8 +30,10 @@
 \DeclareAcronym{crnn}{short = CRNN, long = convolutional recurrent neural network, definition = {Convolutional encoder followed by an RNN (Silero-style).}}
 \DeclareAcronym{ctc}{short = CTC, long = connectionist temporal classification, definition = {Training loss and output scheme with a blank token for sequence models without frame alignment; the MMS forced aligner is a CTC model. Source: Graves et al. 2006.}}
 \DeclareAcronym{daz}{short = DAZ, long = denormals are zero, definition = {CPU mode that treats denormal inputs as zero.}}
+\DeclareAcronym{dbfs}{short = dBFS, long = decibels relative to full scale, definition = {Level of a digital signal against the largest value the format can hold; 0\,dBFS is full scale.}}
 \DeclareAcronym{dcf}{short = DCF, long = detection cost function, definition = {Weighted sum of miss and false-alarm rates; Fearless Steps uses 0.75 times the miss rate plus 0.25 times the false-alarm rate.}}
 \DeclareAcronym{demand}{short = DEMAND, long = Diverse Environments Multichannel Acoustic Noise Database, definition = {Multichannel ambient noise recordings (Zenodo 1227121); training noise here. Source: Thiemann et al. 2013.}}
+\DeclareAcronym{deter}{short = DetER, long = detection error rate, definition = {Misses plus false alarms divided by the reference speech, as in pyannote.metrics; follows from P\_miss, P\_FA and the speech prior as P\_miss + P\_FA (1 - prior) / prior. ClusterVAD reports it.}}
 \DeclareAcronym{dns}{short = DNS, long = Deep Noise Suppression, definition = {Microsoft challenge series (\texttt{microsoft/DNS-Challenge}) with a public speech and noise corpus and the DNSMOS (Deep Noise Suppression Mean Opinion Score) quality predictor.}}
 \DeclareAcronym{dtmf}{short = DTMF, long = dual-tone multi-frequency, definition = {Touch-tone signalling: one pair of tones per key press.}}
 \DeclareAcronym{dtx}{short = DTX, long = discontinuous transmission, definition = {Codec mode that stops sending speech frames during pauses; the decoder fills them with comfort noise (CNG).}}
@@ -92,6 +94,7 @@
 \DeclareAcronym{pstn}{short = PSTN, long = public switched telephone network, definition = {The circuit-switched telephone network that landline and mobile calls cross between operators.}}
 \DeclareAcronym{qat}{short = QAT, long = quantisation-aware training, definition = {Training with quantisation simulated.}}
 \DeclareAcronym{rir}{short = RIR, long = room impulse response, definition = {Impulse response from a source to a microphone in a room; convolved with dry speech to add reverberation.}}
+\DeclareAcronym{rms}{short = RMS, long = root mean square, definition = {Square root of the mean of the squared samples; the level of a frame; one trivial reference VAD of the benchmark is built on it.}}
 \DeclareAcronym{rnn}{short = RNN, long = recurrent neural network, definition = {Neural network with recurrent connections.}}
 \DeclareAcronym{roc}{short = ROC, long = receiver operating characteristic, definition = {True-positive rate against false-positive rate over all thresholds; the Picovoice benchmark reports ROC curves.}}
 \DeclareAcronym{rq}{short = RQ, long = research question, definition = {One of the three research questions of the thesis.}}

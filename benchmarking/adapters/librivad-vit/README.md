@@ -105,7 +105,7 @@ uv run --project benchmarking/adapters/librivad-vit ruff format --check benchmar
 ```
 
 `just bench-verify librivad-vit` loads the real weights and prints `librivad-vit is non-causal: nothing to verify`: the driver has no check for
-whole-file systems. The end-sample standard test is skipped for a non-causal system, so pytest reports one skipped test.
+whole-file systems. The end-sample and cut-file standard tests are skipped for a non-causal system, so pytest reports two skipped tests.
 
 ## Measured
 

@@ -29,6 +29,7 @@ It covers:
 - Turn-based sources (CallHome, Simsamu) use their turns as given (owner, 2026-11-04).
 - G = 200 ms (owner, 2026-11-06), after Kretzschmar 2023: people notice pauses from about 200 to 250 ms, and labels running from the first to the last word made his model sluggish.
 - G is a generator parameter, applied only when intervals are rasterised to the 10 ms grid, so a change of G never reruns the aligner. A G ablation is optional.
+- The test split of `openvad-medium` is also rasterised at G = 0 (the word union) for the sources with timings, and the benchmark reports it as a secondary table beside the G = 200 ms one ([0020](0020-evaluation-benchmarks.md#reporting)) (owner, 2026-12-11). Reason: ClusterVAD (El Hajal and Magimai.-Doss 2026) has the lowest error on its pause-level references, which keep every non-speech interval of 0.2 s or more (the value of G), and the second-lowest on the turn-level ones, where pyannote is strongest and in domain; its Figure 5 shows the granularity effect alone, so the granularity can change a ranking. Silero VAD 6.3 claims to find 96 to 128 ms pauses 62 % of the time and 160 to 256 ms pauses 91 % (release notes, 2026-11-23); under G = 200 ms the shorter ones are labelled speech, so finding them costs a system false speech-off events ([0020](0020-evaluation-benchmarks.md#boundary-metrics)). Turn-based sources keep their turns.
 - Audio decisions (the 20% coverage drop of [0025](0025-alignment-labelling.md), padding to 33% speech, the foreground side of the TIR over its active frames) use the word union at G = 0, so a G ablation changes labels and leaves audio bytes identical.
 - A frame is masked if any mask covers it; otherwise it takes the majority class of its samples.
 
@@ -76,3 +77,5 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 
 - Foreground VAD (Yang et al. 2026, arXiv 2609.19856)
 - Kretzschmar 2023
+- ClusterVAD (El Hajal and Magimai.-Doss 2026, arXiv 2611.33059)
+- Silero VAD 6.3 release notes: <https://github.com/snakers4/silero-vad/releases/tag/v6.3>

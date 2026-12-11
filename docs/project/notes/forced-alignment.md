@@ -582,5 +582,5 @@ Ruling (owner, 2026-11-21): MFA labels every language and no ready-made TextGrid
 - VoxCommunis: <https://huggingface.co/datasets/pacscilab/VoxCommunis>, <https://osf.io/t957v/>; Ahn and Chodroff 2022, LREC: <http://www.lrec-conf.org/proceedings/lrec2022/pdf/2022.lrec-1.566.pdf>.
 - Epitran: <https://github.com/dmort27/epitran>; XPF: <https://github.com/CohenPr-XPF/XPF>.
 - LibriSpeech alignments (Lugosch): <https://zenodo.org/records/2619474>; CorentinJ: <https://github.com/CorentinJ/librispeech-alignments>.
-- Stylianou et al. 2025, "LibriVAD": <https://arxiv.org/abs/2512.17281>.
+- Stylianou et al., "LibriVAD", Computer Speech & Language 102, article 102043, doi 10.1016/j.csl.2026.102043; preprint arXiv 2512.17281: <https://arxiv.org/abs/2512.17281>.
 - Kraljevski et al. 2015, "Comparison of forced-alignment speech recognition and humans for generating reference VAD": <https://www.isca-archive.org/interspeech_2015/kraljevski15_interspeech.html>.

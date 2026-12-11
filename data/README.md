@@ -134,11 +134,12 @@ $OPENVAD_DATA_DIR/
       manifests/<source>.json per source
       <source>-{index,train,validation,test}.parquet
       data/<source>/<split>/<tier>/<n>.tar   constructed audio only
+      g0/<source>-test.parquet   G = 0 labels of one test parquet (`sample_id`, `labels_g0`, `test_sha256` in the metadata), read by `just bench-prepare openvad-medium`; no `just dataset` stage writes them
     work/<build>/             stage state, per source: index/, words/, plan/, fragments/; handcheck/{report.json,ready-report.{json,md}} once the hand labels were scored against the build (`handcheck-score`) and `ready-compare` ran, and an optional `key.json`
   models/checkpoints
   models/<adapter>/           third-party weights of a reference system, fetched by `just bench-fetch <system>`
   benchmarks/                 the benchmark harness (`just bench-*`)
-    prepared/<dataset>/       manifest.parquet, labels.parquet (accuracy datasets only)
+    prepared/<dataset>/       manifest.parquet, labels.parquet and, for `openvad-medium` with sidecars, labels-g0.parquet
     runs/.bench.lock          held by every running bench command; names the holder
     runs/<system>/<run_id>/   predictions/part-NNNN.parquet, events/part-NNNN.parquet, predict.log, meta.json
     timing/<system>/<chunk_samples>/<run_id>/   timing.json, time.log, and timing.raw.json until the front has written timing.json
@@ -149,7 +150,9 @@ $OPENVAD_DATA_DIR/
 LibriVAD frame labels are produced by its `setup.py` somewhere under `repo/Files/`; the manifest records the directory as `labels_dir`.
 AVA-Speech audio starts at video time 900 s, so a label time maps to audio time as `t_audio = t_label - 900`.
 
-The benchmark harness keeps its audio off the share: `just bench-prepare <dataset>` fills a local cache of float32 WAV files under `$OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`), about 30 GB for the three benchmark datasets, and refills it after a reboot. After a rebuild of `openvad-v1`, delete `benchmarks/prepared/<dataset>` and `$OPENVAD_BENCH_CACHE/<dataset>` of both accuracy datasets by hand: `bench-prepare` never deletes and refuses sources that differ from the ones a manifest or cache was made from ([benchmark harness spec](../docs/project/spec/benchmark-harness.md#datasets)).
+The benchmark harness keeps its audio off the share: `just bench-prepare <dataset>` fills a local cache of float32 WAV files under `$OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`), about 30 GB for the three benchmark datasets and about 15 GB (`librivad-medium-8k`, `-tel`) or 13 GB (`openvad-medium-8k`, `-tel`) for each condition dataset, and refills it after a reboot. After a rebuild of `openvad-v1`, delete `benchmarks/prepared/<dataset>` and `$OPENVAD_BENCH_CACHE/<dataset>` of both accuracy datasets and of their condition datasets by hand: `bench-prepare` never deletes and refuses sources that differ from those of the manifest or cache ([benchmark harness spec](../docs/project/spec/benchmark-harness.md#datasets)).
+
+`just bench-meta` backfills the static keys of the `meta.json` of finished runs; what it adds, skips and refuses is in the [benchmark harness spec](../docs/project/spec/benchmark-harness.md#command-line).
 
 ## Building the dataset
 
