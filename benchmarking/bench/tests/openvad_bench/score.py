@@ -719,6 +719,26 @@ def test_g0_labels_must_agree_with_the_manifest():
     assert load_prepared("openvad-medium").reference == "g200"
 
 
+@pytest.mark.parametrize(
+    ("damage", "cause"),
+    [
+        (lambda labels: labels.head(-1), "disagree on files or n_frames"),
+        (lambda labels: labels.with_columns(frame=pl.col("frame") + 1), r"frames do not run 0 to n_frames - 1"),
+    ],
+)
+def test_a_bad_g0_file_is_deleted_alone_by_hand(damage, cause):
+    # prepare skips a labels-g0 file whose digest matches the sidecars, so the file must go first; nothing else must
+    write_prepared("openvad-medium", openvad_files())
+    path = write_g0_labels("openvad-medium")
+    damage(pl.read_parquet(path)).write_parquet(path)
+    with pytest.raises(ValueError, match=cause) as error:
+        load_prepared("openvad-medium", "g0")
+    message = str(error.value)
+    assert f"to rebuild, delete {path} by hand and run: just bench-prepare openvad-medium" in message
+    assert str(cache_dir()) not in message
+    assert f"{prepared_dir('openvad-medium')} and" not in message
+
+
 def test_a_row_without_a_reference_is_a_g200_row():
     frame = results_frame([rich_row("silero", 512), rich_row("silero", 512, kind="noise", stratum="Babble")])
     assert frame["reference"].to_list() == ["g200"] * 2

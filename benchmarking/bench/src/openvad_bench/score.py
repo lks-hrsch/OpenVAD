@@ -194,15 +194,19 @@ def load_prepared(dataset: str, reference: str = "g200") -> Prepared:
     # exists, so running it again alone would change nothing
     delete = f"{directory} and {cache_dir() / dataset}"
     rebuild = f"to rebuild, delete {delete} by hand and run: just bench-prepare {dataset}"
+    if reference == "g0":  # derived from the sidecars alone, and prepare keeps it while their digest matches
+        rebuild_labels = f"to rebuild, delete {directory / name} by hand and run: just bench-prepare {dataset}"
+    else:
+        rebuild_labels = rebuild
     lengths = labels.group_by("file_id", maintain_order=True).agg(pl.len().alias("n"))
     file_ids = manifest["file_id"].to_list()
     n_frames = manifest["n_frames"].to_list()
     if lengths["file_id"].to_list() != file_ids or lengths["n"].to_list() != n_frames:
-        raise ValueError(f"{dataset}: {name} and manifest.parquet disagree on files or n_frames; {rebuild}")
+        raise ValueError(f"{dataset}: {name} and manifest.parquet disagree on files or n_frames; {rebuild_labels}")
     starts = np.concatenate([[0], np.cumsum(n_frames)]).astype(np.int64)
     frame_file = np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts))
     if not np.array_equal(labels["frame"].to_numpy(), np.arange(starts[-1]) - starts[frame_file]):
-        raise ValueError(f"{dataset}: {name} frames do not run 0 to n_frames - 1 in every file; {rebuild}")
+        raise ValueError(f"{dataset}: {name} frames do not run 0 to n_frames - 1 in every file; {rebuild_labels}")
     names: tuple[str, ...] = ()
     codes = collar = None
     if "stratum" in labels.columns:  # the optional columns; absent ones leave a dataset scoring as it always did
