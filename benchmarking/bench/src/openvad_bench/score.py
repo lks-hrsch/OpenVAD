@@ -29,11 +29,11 @@ METRICS = ("auc", "ap", "eer", "min_dcf", "p_miss", "p_fa", "f1", "bg_far", "com
 
 _BOUNDARY_VALUES = (
     "onset_median_ms", "onset_p90_ms", "offset_median_ms", "offset_p90_ms", "missed_onset_share",
-    "missed_offset_share",
+    "missed_offset_share", "false_off_rate", "detected_speech_s",
 )  # fmt: skip
 _BOUNDARY_COUNTS = (
     "segments", "onsets_scored", "offsets_scored", "missed_onsets", "merged_onsets", "missed_offsets",
-    "premature_offsets",
+    "premature_offsets", "false_speech_offs",
 )  # fmt: skip
 BOUNDARY_COLUMNS = (*_BOUNDARY_VALUES, *_BOUNDARY_COUNTS)
 
@@ -519,6 +519,7 @@ _DELAY_COLUMNS = (
     ("Missed offsets", "missed_offset_share", ".1%"),
     ("Merged onsets", "merged_onsets", "d"),
     ("Premature offsets", "premature_offsets", "d"),
+    ("False speech-offs (/s)", "false_off_rate", ".3f"),
 )
 
 # stratum kind, its name in a title, the order of its values (strings in the parquet)

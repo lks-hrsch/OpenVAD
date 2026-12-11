@@ -361,8 +361,9 @@ def test_a_frame_stratum_is_the_class_frames_plus_all_non_speech_frames(tmp_path
         assert all(math.isnan(row[f"{name}{suffix}"]) for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi"))
         assert (row["n_files"], row["n_units"], row["n_frames"]) == (n_files, n_files, n_frames), key
         assert row["prior"] == pytest.approx((n_frames - 100) / n_frames)
-        for name in BOUNDARY_COLUMNS:  # the empty summary: NaN values, zero counts
-            assert math.isnan(row[name]) if isinstance(row[name], float) else row[name] == 0, (key, name)
+        for name in BOUNDARY_COLUMNS:  # the empty summary: NaN values, zero counts and seconds
+            zero = name == "detected_speech_s" or not isinstance(row[name], float)
+            assert row[name] == 0 if zero else math.isnan(row[name]), (key, name)
 
 
 def test_the_bootstrap_of_a_frame_stratum_keeps_the_frames_of_every_drawn_unit(tmp_path, frame_test, monkeypatch):
@@ -529,20 +530,22 @@ def test_boundary_delays_are_pooled_over_the_files_of_a_stratum(tmp_path):
     )  # fmt: skip
     counts = (
         "segments", "onsets_scored", "offsets_scored", "missed_onsets", "merged_onsets", "missed_offsets",
-        "premature_offsets",
+        "premature_offsets", "false_speech_offs",
     )  # fmt: skip
     for name, prob_of, delay_ms in [("perfect", perfect, 0.0), ("three-frames-late", delayed(3), 30.0)]:
         frame = run_and_score(tmp_path / name, "librivad-medium", files, prob_of, row, resamples=20)
         everything = by_stratum(frame)[("all", "all")]
         expected = (delay_ms, delay_ms, delay_ms, delay_ms, 0.0, 0.0)
         assert tuple(everything[c] for c in columns) == pytest.approx(expected), name
-        assert tuple(everything[c] for c in counts) == (4, 4, 4, 0, 0, 0, 0), name
+        assert tuple(everything[c] for c in counts) == (4, 4, 4, 0, 0, 0, 0, 0), name
+        assert (everything["false_off_rate"], everything["detected_speech_s"]) == pytest.approx((0.0, 0.8)), name
     frame = run_and_score(tmp_path / "never", "librivad-medium", files, never, row, resamples=20)
     everything = by_stratum(frame)[("all", "all")]
     assert everything["missed_onset_share"] == pytest.approx(1.0)
     assert (everything["segments"], everything["onsets_scored"], everything["missed_onsets"]) == (4, 4, 4)
     assert everything["offsets_scored"] == 0  # a segment that was never detected has no offset to score
-    for name in ("onset_median_ms", "offset_median_ms", "missed_offset_share"):
+    assert everything["detected_speech_s"] == 0.0  # nothing was detected, so there is no rate either
+    for name in ("onset_median_ms", "offset_median_ms", "missed_offset_share", "false_off_rate"):
         assert math.isnan(everything[name]), name
 
 
@@ -628,17 +631,19 @@ def test_scored_run_ids_let_the_cli_skip_unchanged_runs():
 
 
 V2_COLUMNS = ["collar_s", "threshold_source", "resampler_delay_ms"]
+FALSE_OFF_COLUMNS = ["false_off_rate", "detected_speech_s", "false_speech_offs"]
 
 
-def write_v1_results():
-    """A results file from before schema v2: two runs, each with an `all` and a `noise` row."""
+def write_v1_results(missing=V2_COLUMNS):
+    """A results file that lacks the `missing` columns (by default from before schema v2): two runs, each with an
+    `all` and a `noise` row."""
     rows = [
         rich_row(system, chunk, causal=chunk is not None, kind=kind, stratum=stratum)
         for system, chunk in (("silero", 512), ("pyannote", None))
         for kind, stratum in (("all", "all"), ("noise", "Babble"))
     ]
     results_dir().mkdir(parents=True)
-    results_frame(rows).drop(V2_COLUMNS).write_parquet(results_dir() / "librivad-medium.parquet")
+    results_frame(rows).drop(missing).write_parquet(results_dir() / "librivad-medium.parquet")
 
 
 def test_results_carry_the_v2_columns_with_defaults():
@@ -658,6 +663,13 @@ def test_a_results_file_from_before_the_v2_schema_is_dropped_whole():
     assert (results_dir() / "librivad-medium.md").exists()
     assert scored_run_ids("librivad-medium") == {}
     assert drop_stale_results("librivad-medium", "any", ["pyannote", "silero"], resamples=50) == 0
+
+
+def test_results_file_without_the_false_off_columns_is_stale():
+    write_v1_results(FALSE_OFF_COLUMNS)  # every other column is there, so these three alone make it stale
+    assert drop_stale_results("librivad-medium", "any", ["pyannote", "silero"], resamples=50) == 2
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").height == 0
+    assert scored_run_ids("librivad-medium") == {}
 
 
 def test_write_results_over_an_old_file_starts_from_nothing():
@@ -822,17 +834,18 @@ def test_markdown_boundary_table():
     boundary = {
         "onset_median_ms": 30.0, "onset_p90_ms": 80.0, "offset_median_ms": -10.0, "offset_p90_ms": 120.0,
         "missed_onset_share": 0.05, "missed_offset_share": 0.0132, "merged_onsets": 7, "premature_offsets": 3,
-        "onsets_scored": 40, "offsets_scored": 38,
+        "onsets_scored": 40, "offsets_scored": 38, "false_off_rate": 0.1234,
     }  # fmt: skip
     frame = results_frame([rich_row("silero", 512, **boundary), rich_row("pyannote", None, causal=False)])
     lines = render_markdown("librivad-medium", frame, order=["silero", "pyannote"]).splitlines()
     header = (
         "| System | Chunk (ms) | Onset median (ms) | Onset p90 (ms) | Onsets scored | Offset median (ms) "
-        "| Offset p90 (ms) | Offsets scored | Missed onsets | Missed offsets | Merged onsets | Premature offsets |"
+        "| Offset p90 (ms) | Offsets scored | Missed onsets | Missed offsets | Merged onsets | Premature offsets "
+        "| False speech-offs (/s) |"
     )
     start = lines.index(header)
-    assert lines[start + 2] == "| silero | 32 | 30 | 80 | 40 | -10 | 120 | 38 | 5.0% | 1.3% | 7 | 3 |"
-    assert lines[start + 3] == f"| pyannote (non-causal) | n/a |{' n/a |' * 10}"
+    assert lines[start + 2] == "| silero | 32 | 30 | 80 | 40 | -10 | 120 | 38 | 5.0% | 1.3% | 7 | 3 | 0.123 |"
+    assert lines[start + 3] == f"| pyannote (non-causal) | n/a |{' n/a |' * 11}"
 
 
 def test_the_counts_are_the_scored_counts_of_the_results(tmp_path):
