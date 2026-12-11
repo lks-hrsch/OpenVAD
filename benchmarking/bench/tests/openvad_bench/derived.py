@@ -223,10 +223,25 @@ def test_a_refill_made_from_another_item_is_refused():
         run(items=[ITEMS[0], ITEMS[2], ITEMS[2], ITEMS[3]])
 
 
-def test_labels_from_is_copied_byte_for_byte():
+def prepared_base():
+    """A prepared "base" with real audio: its manifest, its labels file, the items and the `make` that halves them."""
     write_prepared("base", librivad_files(noises=("Babble",), snrs=(0, 5), n_frames=12))
     write_audio("base")
     base = manifest_of("base")
+
+    def make_half(item):
+        _, row = item
+        audio = _read_cached(cache_dir() / row["path"])
+        assert audio is not None
+        record = {k: row[k] for k in base.columns if k not in ("path", "n_samples", "sha256")}
+        return Built(audio=audio * np.float32(0.5), record=record | {"law": "none"})
+
+    items = [(row["file_id"], row) for row in base.iter_rows(named=True)]
+    return base, prepared_dir("base") / "labels.parquet", items, make_half
+
+
+def test_labels_from_is_copied_byte_for_byte():
+    base, labels, items, make_half = prepared_base()
     for row in base.iter_rows(named=True):  # write_audio leaves the manifest true to the audio it wrote
         audio = _read_cached(cache_dir() / row["path"])
         assert audio is not None
@@ -237,16 +252,6 @@ def test_labels_from_is_copied_byte_for_byte():
     write_audio("base")
     assert hashes_of("base") == wanted
 
-    labels = prepared_dir("base") / "labels.parquet"
-    items = [(row["file_id"], row) for row in base.iter_rows(named=True)]
-
-    def make_half(item):
-        _, row = item
-        audio = _read_cached(cache_dir() / row["path"])
-        assert audio is not None
-        record = {k: row[k] for k in base.columns if k not in ("path", "n_samples", "sha256")}
-        return Built(audio=audio * np.float32(0.5), record=record | {"law": "none"})
-
     run(items=items, make=make_half, dataset="base-8k", labels_from=labels)
     assert (prepared_dir("base-8k") / "labels.parquet").read_bytes() == labels.read_bytes()
     derived_manifest = manifest_of("base-8k")
@@ -255,6 +260,43 @@ def test_labels_from_is_copied_byte_for_byte():
     assert derived_manifest["law"].to_list() == ["none"] * base.height
     assert derived_manifest["path"].to_list() != base["path"].to_list()
     assert hashes_of("base-8k") == dict(zip(derived_manifest["file_id"], derived_manifest["sha256"], strict=True))
+
+
+def test_the_copied_labels_are_whole_before_the_manifest_is_written(monkeypatch):
+    _, labels, items, make_half = prepared_base()
+    out = prepared_dir("base-8k")
+    real = derived._write_parquet_atomic
+    reached = []
+
+    def check_then_write(frame, path, metadata=None):
+        reached.append(Path(path).name)
+        assert (out / "labels.parquet").is_file(), "the manifest is written before the labels"
+        assert (out / "labels.parquet").read_bytes() == labels.read_bytes()
+        assert not (out / "labels.parquet.tmp").exists()
+        real(frame, path, metadata)
+
+    monkeypatch.setattr(derived, "_write_parquet_atomic", check_then_write)
+    run(items=items, make=make_half, dataset="base-8k", labels_from=labels)
+    assert reached == ["manifest.parquet"]
+
+
+def test_a_failed_manifest_write_leaves_the_copied_labels_and_no_manifest_and_a_retry_finishes(monkeypatch):
+    _, labels, items, make_half = prepared_base()
+    out = prepared_dir("base-8k")
+    with monkeypatch.context() as patched:
+
+        def refuse(frame, path, metadata=None):
+            raise OSError("the disk is full")
+
+        patched.setattr(derived, "_write_parquet_atomic", refuse)
+        with pytest.raises(OSError, match="the disk is full"):
+            run(items=items, make=make_half, dataset="base-8k", labels_from=labels)
+    assert (out / "labels.parquet").read_bytes() == labels.read_bytes()
+    assert not (out / "labels.parquet.tmp").exists()
+    assert not (out / "manifest.parquet").exists()
+    run(items=items, make=make_half, dataset="base-8k", labels_from=labels)  # the same digest
+    assert (out / "labels.parquet").read_bytes() == labels.read_bytes()
+    assert manifest_of("base-8k")["file_id"].to_list() == [file_id for file_id, _ in items]
 
 
 def test_labels_and_labels_from_together_are_refused(tmp_path):
@@ -290,6 +332,7 @@ def test_a_missing_labels_from_is_refused_before_any_item_is_made(tmp_path):
         ),
         (lambda b: with_labels(b, labels=[3] * b.record["n_frames"]), "0, 1 or 2"),
         (lambda b: replace(b, labels={k: v for k, v in (b.labels or {}).items() if k != "segments"}), "segments"),
+        (lambda b: with_labels(b, extra=[1]), r"synthetic/0: its labels row has the unknown \['extra'\]"),
     ],
     ids=[
         "missing column",
@@ -302,12 +345,36 @@ def test_a_missing_labels_from_is_refused_before_any_item_is_made(tmp_path):
         "labels of the wrong length",
         "label value 3",
         "labels row without segments",
+        "unknown labels key",
     ],
 )
 def test_a_built_item_that_does_not_fit_is_refused_and_nothing_is_published(mutate, message):
     with pytest.raises(ValueError, match=message):
         run(make=lambda item: mutate(make_noise(item)))
     assert not prepared_dir(DATASET).exists()
+
+
+def per_frame_classes(item):
+    n_frames = item[1]
+    return {"stratum": ["a"] * (n_frames - 2) + ["b"] * 2, "collar": [False] * (n_frames - 1) + [True]}
+
+
+def test_per_frame_stratum_and_collar_lists_reach_labels_parquet():
+    run(make=lambda item: with_labels(make_noise(item), **per_frame_classes(item)))
+    labels = pl.read_parquet(prepared_dir(DATASET) / "labels.parquet")
+    assert labels.columns == ["file_id", "frame", "label", "competing", "stratum", "collar"]
+    assert labels.schema["stratum"] == pl.String
+    assert labels.schema["collar"] == pl.Boolean
+    first = labels.filter(pl.col("file_id") == "synthetic/0")
+    assert first["stratum"].to_list() == ["a", "a", "b", "b"]
+    assert first["collar"].to_list() == [False, False, False, True]
+
+
+def test_a_stratum_list_of_the_wrong_length_is_refused_before_the_manifest_is_written():
+    # only `prepare._write_labels` checks the list lengths, in the parent after every item is made
+    with pytest.raises(ValueError, match="synthetic/0: stratum has 3 values for 4 frames"):
+        run(make=lambda item: with_labels(make_noise(item), **{**per_frame_classes(item), "stratum": ["a"] * 3}))
+    assert not (prepared_dir(DATASET) / "manifest.parquet").exists()
 
 
 @pytest.mark.parametrize("delta", [-160, 160, -161, 161])

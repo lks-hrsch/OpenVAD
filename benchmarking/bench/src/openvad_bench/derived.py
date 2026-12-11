@@ -30,6 +30,7 @@ from openvad_bench.prepare import (
     DIGEST_KEY,
     MANIFEST_SCHEMA,
     MARKER,
+    OPTIONAL_LABELS,
     _read_cached,
     _write_cached,
     _write_labels,
@@ -45,7 +46,7 @@ log = logging.getLogger(__name__)
 
 
 FILLED = frozenset(("path", "n_samples", "sha256"))  # the manifest columns `build` fills in itself
-LABEL_ROW = {  # the columns `prepare._write_labels` reads; any other column of a row is kept for it
+LABEL_ROW = {  # the required keys of a labels row; `OPTIONAL_LABELS` of `prepare` are the optional per-frame ones
     "file_id": pl.String,
     "labels": pl.List(pl.UInt8),
     "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
@@ -58,7 +59,8 @@ class Built:
     audio: np.ndarray  # float32 mono 16 kHz, what the cache will hold
     record: dict[str, Any]  # the manifest columns except path, n_samples and sha256 (build fills them)
     # one row for prepare._write_labels with the keys file_id, labels (n_frames values of 0, 1 or 2), segments and
-    # codec_delay_ms, or None when the labels are copied (labels_from)
+    # codec_delay_ms and, optionally, the per-frame lists stratum (strings) and collar (booleans) of n_frames values;
+    # any other key is refused. None when the labels are copied (labels_from)
     labels: dict[str, Any] | None = None
 
 
@@ -96,6 +98,8 @@ def _fill_item(
     if labels is not None:
         if missing := sorted(LABEL_ROW.keys() - labels.keys()):
             raise ValueError(f"{file_id}: its labels row lacks {missing}")
+        if unknown := sorted(labels.keys() - LABEL_ROW.keys() - OPTIONAL_LABELS.keys()):
+            raise ValueError(f"{file_id}: its labels row has the unknown {unknown}")
         if labels["file_id"] != file_id:
             raise ValueError(f"{file_id}: its labels row is of {labels['file_id']!r}")
         values = np.asarray(labels["labels"], dtype=np.int64)
@@ -140,8 +144,10 @@ def build(
       a rerun, which has a manifest, skips the files that are intact.
     - On a rerun with an intact cache the items are not compared with the manifest at all, so the `digest` must
       cover the item set (a changed item list with the same digest and the same length goes unnoticed).
-    - `labels.parquet` holds the four columns `prepare._write_labels` writes, so a per-frame stratum or collar column
-      cannot ride in `Built.labels`; a per-file stratum belongs in the manifest, through `extra_schema`.
+    - `labels.parquet` holds what `prepare._write_labels` writes: file_id, frame, label and competing, plus the
+      per-frame `stratum` and `collar` columns when the `Built.labels` rows carry those lists. Only `_write_labels`
+      checks their lengths, in the parent after every item is made. A per-file stratum belongs in the manifest,
+      through `extra_schema`.
     """
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")

@@ -93,6 +93,16 @@ def test_render_keeps_length_and_dtype_and_leaves_the_input_alone():
     assert np.array_equal(x, before)
 
 
+@pytest.mark.parametrize("condition", ["8k", "tel"])
+# around the lag of 66 and the parity of the round trip
+@pytest.mark.parametrize("length", [1, 66, 67, 68, 131, 133, 16_001])
+def test_render_keeps_the_length_and_the_dtype_with_a_zero_tail_at_every_length(condition, length):
+    x = band_limited_noise()[:length]
+    y = render(x, condition, "f/1")
+    assert (y.shape, y.dtype) == (x.shape, np.float32)
+    assert not y[-narrowband.label_shift_samples() :].any()  # for a file not longer than the lag, the whole of it
+
+
 def test_audio_not_longer_than_the_lag_renders_silence():
     y = render(np.full(40, 0.3, np.float32), "8k", "f/1")
     assert y.shape == (40,)
@@ -512,7 +522,7 @@ def test_condition_dataset_gets_the_strata_of_its_base():
     write_prepared("openvad-medium-8k", openvad_files())
     found = [(s.kind, s.value) for s in strata(load_prepared("openvad-medium-8k"))]
     assert found == [(s.kind, s.value) for s in strata(load_prepared("openvad-medium"))]
-    assert found == [("all", "all"), ("competing", "competing")]
+    assert {("all", "all"), ("competing", "competing")} <= set(found)  # later lanes may add strata to the family
     files = librivad_files(("Babble", "Noise1"), (0,))
     write_prepared("librivad-medium", files)
     write_prepared("librivad-medium-tel", files)
@@ -570,3 +580,5 @@ def test_prepare_builds_a_registered_condition_dataset_from_its_prepared_base(da
     assert (metadata["upsampling"], metadata["resampler_delay_ms"]) == ("interpolate_2x", "2.0625")
     assert metadata[DIGEST_KEY] == condition_digest(base_name, condition)
     assert missing_cache(dataset) == []
+    prepared = load_prepared(dataset)  # the labels and the manifest agree, as the scorer demands
+    assert (prepared.dataset, prepared.file_ids) == (dataset, sorted(base["file_id"]))
