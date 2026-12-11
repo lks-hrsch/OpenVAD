@@ -135,9 +135,23 @@ class Prepared:
     label: np.ndarray
     competing: np.ndarray
     frame_file: np.ndarray  # the file index of every frame
+    resampler_delay_ms: float  # the manifest's key-value metadata; 0.0 for a dataset that was never upsampled
     stratum: np.ndarray | None = None  # uint8 per frame, 0 = no class, else 1 + the index in `stratum_names`
     stratum_names: tuple[str, ...] = ()  # the sorted distinct non-empty values of the labels' `stratum` column
     collar: np.ndarray | None = None  # bool per frame, from the labels' `collar` column
+
+
+def _resampler_delay_ms(manifest: Path) -> float:
+    raw = pl.read_parquet_metadata(manifest).get("resampler_delay_ms")  # written as repr(float) at build time
+    if raw is None:
+        return 0.0
+    try:
+        delay = float(raw)
+    except ValueError:
+        delay = NAN
+    if not math.isfinite(delay) or delay < 0:
+        raise ValueError(f"{manifest}: resampler_delay_ms must be a finite number of milliseconds >= 0, not {raw!r}")
+    return delay
 
 
 def load_prepared(dataset: str) -> Prepared:
@@ -180,6 +194,7 @@ def load_prepared(dataset: str) -> Prepared:
         label=labels["label"].to_numpy(),
         competing=labels["competing"].to_numpy(),
         frame_file=frame_file,
+        resampler_delay_ms=_resampler_delay_ms(directory / "manifest.parquet"),
         stratum=codes,
         stratum_names=names,
         collar=collar,
@@ -391,7 +406,7 @@ def score_run(
                 "causal": row.causal, "binary": row.binary, "stratum_kind": stratum.kind, "stratum": stratum.value,
                 "run_id": run_dir.name, "labels_sha256": prepared.labels_sha256, "n_files": int(stratum.files.sum()),
                 "n_units": len(np.unique(unit_of_file[stratum.files])), "n_frames": scored,
-                "threshold": threshold, "threshold_source": source,
+                "threshold": threshold, "threshold_source": source, "resampler_delay_ms": prepared.resampler_delay_ms,
                 "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
                 **values, **_boundary_columns(per_file, stratum.files if stratum.frames is None else no_files),
             }

@@ -16,6 +16,7 @@ from adapters_support import make_row
 from openvad_bench import bootstrap, metrics
 from openvad_bench.datasets import DATASETS, Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
+from openvad_bench.prepare import DIGEST_KEY
 from openvad_bench.score import (
     BOUNDARY_COLUMNS,
     NOTE_BG_FAR,
@@ -578,6 +579,54 @@ def test_more_than_255_stratum_values_are_an_error(frame_test):
     write_prepared("frame-test", [FakeFile("cls/n", "u:n", labels_of(256), np.zeros(256, bool), "cls", stratum=names)])
     with pytest.raises(ValueError, match=r"frame-test.*256"):
         load_prepared("frame-test")
+
+
+def set_manifest_metadata(dataset, **metadata):
+    """Rewrite the prepared manifest with more key-value metadata; the keys it already has stay."""
+    path = prepared_dir(dataset) / "manifest.parquet"
+    pl.read_parquet(path).write_parquet(path, metadata={**pl.read_parquet_metadata(path), **metadata})
+
+
+def test_the_manifest_metadata_sets_the_resampler_delay_column(tmp_path):
+    files = librivad_files(("Babble",), (0, 5))
+    row = make_row("silero")
+    frame = run_and_score(tmp_path, "librivad-medium", files, perfect, row, resamples=20)
+    assert load_prepared("librivad-medium").resampler_delay_ms == 0.0  # no key: the dataset is never upsampled
+    assert frame.schema["resampler_delay_ms"] == pl.Float64
+    assert frame["resampler_delay_ms"].to_list() == [0.0] * frame.height
+
+    # the string form the other lanes write, next to the upsampling key and the source digest, which stay as they are
+    digest = "d" * 64
+    set_manifest_metadata("librivad-medium", **{DIGEST_KEY: digest})
+    path = prepared_dir("librivad-medium") / "manifest.parquet"
+    before = pl.read_parquet(path)
+    set_manifest_metadata("librivad-medium", upsampling="interpolate_2x", resampler_delay_ms=repr(2.0625))
+    metadata = pl.read_parquet_metadata(path)
+    assert (metadata[DIGEST_KEY], metadata["upsampling"], metadata["resampler_delay_ms"]) == (
+        digest, "interpolate_2x", "2.0625",
+    )  # fmt: skip
+    prepared = load_prepared("librivad-medium")
+    assert prepared.resampler_delay_ms == 2.0625
+    assert prepared.manifest.equals(before.sort("file_id"))
+    frame = score_run(tmp_path / "run", prepared, row, resamples=20)
+    assert frame.schema["resampler_delay_ms"] == pl.Float64
+    assert frame.height > 1  # every stratum row, not only `all`
+    assert frame["resampler_delay_ms"].to_list() == [2.0625] * frame.height
+
+
+def test_a_non_numeric_resampler_delay_is_an_error():
+    write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
+    set_manifest_metadata("librivad-medium", resampler_delay_ms="two ms")
+    with pytest.raises(ValueError, match=r"manifest\.parquet.*resampler_delay_ms.*'two ms'"):
+        load_prepared("librivad-medium")
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "-1.0"])
+def test_a_non_finite_or_negative_resampler_delay_is_an_error(value):
+    write_prepared("librivad-medium", librivad_files(("Babble",), (0,)))
+    set_manifest_metadata("librivad-medium", resampler_delay_ms=value)
+    with pytest.raises(ValueError, match=rf"manifest\.parquet.*resampler_delay_ms.*'{value}'"):
+        load_prepared("librivad-medium")
 
 
 def _register_derived_datasets(monkeypatch):
