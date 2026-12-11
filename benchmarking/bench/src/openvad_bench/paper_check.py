@@ -52,10 +52,12 @@ class Verdict:
     cells_ok: bool
     noise_means_ok: bool
     ok: bool  # all three
+    run_id: str  # the one run the 54 cells come from; "none" if the results frame holds none
+    labels_sha256: str  # the labels file they were scored against, "none" likewise
 
 
 class IncompleteError(Exception):
-    """The results lack cells of the system; the message names the commands that make them."""
+    """The results lack cells of the system, or hold them from more than one run; the message names the repair."""
 
 
 def load_paper() -> dict[str, Any]:
@@ -72,6 +74,7 @@ def compare(results: pl.DataFrame, system: str) -> Verdict:
     )
     found = {r["stratum"]: r for r in primary.iter_rows(named=True)}
     cells: list[Cell] = []
+    missing: list[str] = []
     wanted = 0
     for noise, values in paper["cells"].items():
         for snr_db, value in zip(paper["snr_db"], values, strict=True):
@@ -79,10 +82,20 @@ def compare(results: pl.DataFrame, system: str) -> Verdict:
             if (r := found.get(cell_value(noise, snr_db))) is not None:
                 outside = not r["auc_lo"] - WIDEN <= value <= r["auc_hi"] + WIDEN
                 cells.append(Cell(noise, snr_db, value, r["auc"], r["auc_lo"], r["auc_hi"], outside))
-    if len(cells) < wanted:
+            else:
+                missing.append(cell_value(noise, snr_db))
+    if missing:
         raise IncompleteError(
-            f"{DATASET}: {wanted - len(cells)} of {wanted} cells missing for {system}; "
-            f"run: just bench-prepare {DATASET} && just bench --system {system} --dataset {DATASET}"
+            f"{DATASET}: {len(missing)} of {wanted} cells missing for {system}; "
+            f"run: just bench-prepare {DATASET} && just bench --system {system} --dataset {DATASET}\n"
+            f"first missing: {', '.join(missing[:5])}{', ...' if len(missing) > 5 else ''}"
+        )
+    run_ids, labels = (primary[c].fill_null("none").unique().sort().to_list() for c in ("run_id", "labels_sha256"))
+    if len(run_ids) > 1:  # a null counts as a run id of its own: mixed with a real one it is a second run
+        raise IncompleteError(
+            f"{DATASET}: the {wanted} cells of {system} come from more than one run (run_id: {', '.join(run_ids)}); "
+            "the cells of one verdict must come from one run; compare the run_id column of the results file and "
+            f"run: just bench --system {system} --dataset {DATASET} --force"  # --force drops every row of the system
         )
     noise_means = {
         noise: (statistics.fmean(c.auc for c in cells if c.noise == noise), printed)
@@ -97,7 +110,7 @@ def compare(results: pl.DataFrame, system: str) -> Verdict:
     )
     return Verdict(
         cells, noise_means, mean_ours, paper["printed_mean"], outside,
-        mean_ok, cells_ok, noise_means_ok, mean_ok and cells_ok and noise_means_ok,
+        mean_ok, cells_ok, noise_means_ok, mean_ok and cells_ok and noise_means_ok, run_ids[0], ", ".join(labels),
     )  # fmt: skip
 
 
@@ -118,6 +131,7 @@ def report(verdict: Verdict, system: str) -> str:
         f"{system} on {DATASET}, AUC per noise and SNR (plain files, primary pass); "
         f"* marks a cell whose paper value lies outside our 95% interval widened by {WIDEN}",
         f"paper: {paper['source']}",
+        f"judged: run_id {verdict.run_id}, labels_sha256 {verdict.labels_sha256}",
         f"{'noise':<10}" + "".join(f"{f'{s} dB':>7} " for s in snrs) + f"{'mean':>9}{'printed':>9}",
     ]
     for noise, (ours, printed) in verdict.noise_means.items():
@@ -152,8 +166,9 @@ def report(verdict: Verdict, system: str) -> str:
 
 
 def check(system: str) -> int:
-    """0 if the results reproduce the paper, 1 if a rule fails, 2 if the cells are missing (the report goes to stdout,
-    the missing-cells message to stderr). Returns the code, never raises SystemExit: its message form exits 1."""
+    """0 if the results reproduce the paper, 1 if a rule fails, 2 if the cells are missing or come from more than one
+    run (the report goes to stdout, the message of the 2 to stderr). Returns the code, never raises SystemExit: its
+    message form exits 1."""
     path = results_dir() / f"{DATASET}.parquet"
     stored = pl.read_parquet(path) if path.is_file() else None
     if stored is None or not RESULT_SCHEMA.keys() <= set(stored.columns):  # an older schema counts as none
