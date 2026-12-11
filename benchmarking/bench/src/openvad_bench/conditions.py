@@ -30,7 +30,10 @@ from openvad_train.dataset import g711, narrowband
 CONDITIONS = ("8k", "tel")  # "16k" is the base itself; "8k-native" is not rendered here
 STOPBAND_EDGE_HZ = 4500  # stopband edge of the half-band filter: the transition band is 3500 to 4500 Hz, above it 70 dB
 RESAMPLER_DELAY_MS = GROUP_DELAY_16K / 16  # 2.0625: the interpolator's delay, the system's latency
-TEL_LAW: str | None = "A"  # "A" or "mu": one G.711 law for every file; None: the 0.9 / 0.1 mix, seeded per file
+# "A" or "mu": one G.711 law for every file; None: the 0.9 / 0.1 mix, seeded per file. Changed in this source only,
+# never at run time: spawn workers re-import this module and the digest hashes this file, so a value set in the parent
+# by code reaches the digest but not the workers.
+TEL_LAW: str | None = "A"
 _U_OF_LAW = {"A": 0.0, "mu": 1.0}  # the draw `narrowband._telephone` reads: below `narrowband._P_ALAW` is A-law
 # conditions.py itself: its render rule (lag advance, zero tail, law map) shapes the audio
 TRANSFORM_FILES = (Path(narrowband.__file__), Path(g711.__file__), Path(__file__))

@@ -344,15 +344,29 @@ def test_prepare_renders_every_file_and_keeps_the_labels(base, condition):
 )
 def test_the_manifest_records_law_upsampling_and_delay(monkeypatch, condition, setting, law):
     monkeypatch.setattr(conditions, "TEL_LAW", setting)
-    prepare_base()
+    base = prepare_base()
     dataset = f"openvad-medium-{condition}"
     conditions.prepare(dataset, 1)
     metadata = pl.read_parquet_metadata(prepared_dir(dataset) / "manifest.parquet")
     assert metadata["upsampling"] == "interpolate_2x"
     assert metadata["resampler_delay_ms"] == "2.0625"
     assert metadata[DIGEST_KEY] == condition_digest("openvad-medium", condition)
-    assert set(manifest_of(dataset)["law"]) == {law}
-    assert set(manifest_of(dataset)["condition"]) == {"as_is"}  # the base's own column, not the render
+    built = manifest_of(dataset)
+    assert set(built["law"]) == {law}
+    assert set(built["condition"]) == {"as_is"}  # the base's own column, not the render
+    # the audio went through the setting too (for tel/mu: not the A-law render), not only the column
+    assert np.array_equal(cached(built["path"][0]), render(cached(base["path"][0]), condition, built["file_id"][0]))
+
+
+def test_the_law_mix_is_drawn_per_file_id_by_prepare(monkeypatch):
+    monkeypatch.setattr(conditions, "TEL_LAW", None)
+    base = prepare_base()
+    conditions.prepare("openvad-medium-tel", 1)
+    built = manifest_of("openvad-medium-tel")
+    assert set(built["law"]) == {"A", "mu"}  # both laws occur over the ten files: a wrong file id would show
+    for row, base_path in zip(built.iter_rows(named=True), base["path"], strict=True):
+        assert row["law"] == conditions.law_of("tel", row["file_id"])
+        assert np.array_equal(cached(row["path"]), render(cached(base_path), "tel", row["file_id"]))
 
 
 def test_a_base_manifest_out_of_order_is_built_in_file_id_order():
@@ -417,10 +431,16 @@ def test_a_two_worker_build_equals_a_one_worker_build(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("name", "condition"), [("openvad-medium-tel", "tel"), ("openvad-medium-8k", "8k"), ("librivad-small-tel", "tel")]
+    ("name", "expected"),
+    [
+        ("openvad-medium-tel", ("openvad-medium", "tel")),
+        ("openvad-medium-8k", ("openvad-medium", "8k")),
+        ("librivad-medium-8k", ("librivad-medium", "8k")),
+        ("librivad-small-tel", ("librivad-small", "tel")),
+    ],
 )
-def test_split_parses_the_suffix(name, condition):
-    assert conditions.split(name) == (name.rsplit("-", 1)[0], condition)
+def test_split_parses_the_suffix(name, expected):
+    assert conditions.split(name) == expected
 
 
 @pytest.mark.parametrize("name", ["openvad-medium", "openvad-medium-16k", "-8k", "tel"])
