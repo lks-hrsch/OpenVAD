@@ -21,6 +21,7 @@ from openvad_bench.score import (
     BOUNDARY_COLUMNS,
     CELL_KIND,
     COLLAR_S,
+    NOTE_AVA,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
     NOTE_COLLAR,
@@ -28,6 +29,8 @@ from openvad_bench.score import (
     NOTE_G0,
     NOTE_LIBRIVAD_INTERVALS,
     NOTE_NON_CAUSAL,
+    NOTE_PICOVOICE,
+    NOTE_SIMSAMU,
     NOTE_STYLE,
     NOTE_TASK_DIFFERENCE,
     NOTE_THRESHOLDS,
@@ -1648,6 +1651,52 @@ def test_markdown_stratum_columns_are_in_their_own_order():
     lines = render_markdown("librivad-medium", frame).splitlines()
     assert "| System | Chunk (ms) | -5 | 5 | 10 |" in lines
     assert "| System | Chunk (ms) | plain | concat |" in lines
+
+
+@pytest.fixture
+def new_datasets(monkeypatch):
+    """The datasets of lanes AVA, Simsamu and Picovoice, registered for the test only."""
+    for name, condition in (("ava", "16k"), ("simsamu", "8k"), ("picovoice", "16k")):
+        monkeypatch.setitem(DATASETS, name, Dataset(name, name, 16_000, condition, True, False))
+
+
+def class_tables(dataset: str, values: tuple[str, ...]) -> list[str]:
+    rows = [rich_row("silero", 512, dataset=dataset, kind="stratum", stratum=v) for v in values]
+    return render_markdown(dataset, results_frame(rows)).splitlines()
+
+
+def test_ava_tables_are_titled_by_class_in_the_class_order(new_datasets):
+    lines = class_tables("ava", ("SPEECH_WITH_NOISE", "CLEAN_SPEECH", "SPEECH_WITH_MUSIC"))
+    assert "## AUC by class" in lines
+    assert "## P_miss by class" in lines
+    assert "| System | Chunk (ms) | CLEAN_SPEECH | SPEECH_WITH_MUSIC | SPEECH_WITH_NOISE |" in lines
+
+
+def test_simsamu_tables_are_titled_by_role_with_both_last(new_datasets):
+    lines = class_tables("simsamu", ("both", "regulator", "caller"))
+    assert "## AUC by role" in lines
+    assert "## P_miss by role" in lines
+    assert "| System | Chunk (ms) | caller | regulator | both |" in lines
+
+
+def test_a_family_without_a_title_prints_the_kind_name(monkeypatch):
+    monkeypatch.setitem(DATASETS, "other", Dataset("other", "other", 16_000, "16k", True, False))
+    assert "## AUC by stratum" in class_tables("other", ("b", "a"))
+    assert "| System | Chunk (ms) | a | b |" in class_tables("other", ("b", "a"))
+
+
+def test_a_scored_class_dataset_prints_its_class_tables(tmp_path, new_datasets):
+    frame = run_and_score(tmp_path, "ava", class_files(), perfect, make_row("silero"))
+    lines = render_markdown("ava", frame).splitlines()
+    assert "## AUC by class" in lines
+    assert "| System | Chunk (ms) | both | x | y |" in lines  # plain string order
+
+
+def test_the_new_families_print_their_notes(new_datasets):
+    notes = {"ava": NOTE_AVA, "simsamu": NOTE_SIMSAMU, "picovoice": NOTE_PICOVOICE}
+    for name in (*notes, "librivad-medium", "openvad-medium"):
+        text = render_markdown(name, results_frame([rich_row("silero", 512, dataset=name, resampler_delay_ms=2.0)]))
+        assert [d for d, note in notes.items() if note in text] == ([name] if name in notes else []), name
 
 
 def test_markdown_reports_the_competing_talker_stratum():

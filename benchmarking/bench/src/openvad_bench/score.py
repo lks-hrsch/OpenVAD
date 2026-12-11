@@ -139,6 +139,25 @@ NOTE_G0 = (
     "The primary tables label pauses shorter than 200 ms as speech (G = 200 ms); this table labels the word union "
     "(G = 0). CallHome stays turn-level in both."
 )
+NOTE_AVA = (
+    "Labels: a frame is speech when the three speech classes (clean speech, speech with music, speech with noise) "
+    "together cover more than half of it, and its class is the speech class with the largest share; frames not "
+    "covered by any label are masked. The audio is the 900 s to 1800 s span of each video, mono by averaging the "
+    "channels; nine labelled videos are not on the mirror and stay out. P_FA is the same for every class and is "
+    "reported under all."
+)
+NOTE_SIMSAMU = (
+    "Labels: the turns of the RTTM files; pauses inside a turn are speech. Roles are caller and regulator; both marks "
+    "frames where the two speak at once. Rows with a collar of 0.25 s mask the frames around every turn boundary and "
+    "report frame metrics only; the boundary delays come from the labels without the collar. The caller's speech "
+    "runs through the telephone network, the regulator's does not."
+)
+NOTE_PICOVOICE = (
+    "Labels: each 10 ms frame takes the label of the nearest 512-sample label frame by the upstream rule; unknown "
+    "label frames are masked. One recording, so the row has no interval. The published Picovoice numbers are ROC "
+    "curves over each engine's own frames and are not comparable frame for frame."
+)
+FAMILY_NOTES = {"ava": NOTE_AVA, "simsamu": NOTE_SIMSAMU, "picovoice": NOTE_PICOVOICE}
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 
 
@@ -679,6 +698,10 @@ _STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
     ("style", "read or spontaneous", ("read", "spontaneous").index),
 )
 
+# the word in "## AUC by <word>" of the tables of kind `stratum`, and the column order of a family that has one
+STRATUM_TITLE = {"ava": "class", "simsamu": "role"}
+STRATUM_ORDER = {"simsamu": ("caller", "regulator", "both")}  # other families: plain string order
+
 
 def _threshold_cell(row: dict[str, Any]) -> str:
     return _cell(row["threshold"], ".2f") + (" (dev)" if row["threshold_source"] == "dev" else "")
@@ -740,7 +763,8 @@ def render_markdown(
         lines += ["", "## Secondary reference: G = 0 (the word union)"]
         lines += _frame_metric_table(word_union, narrowband=narrowband)
         lines += ["", NOTE_G0]
-    for kind, title, value_order in _STRATUM_TABLES:
+    stratum_order = STRATUM_ORDER[base].index if base in STRATUM_ORDER else str
+    for kind, title, value_order in (*_STRATUM_TABLES, ("stratum", STRATUM_TITLE.get(base, "stratum"), stratum_order)):
         of_kind = [r for r in rows if r["stratum_kind"] == kind]
         if not of_kind:
             continue
@@ -771,6 +795,8 @@ def render_markdown(
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
     if base in LIBRIVAD_FAMILIES:
         notes.append(NOTE_LIBRIVAD_INTERVALS)
+    if base in FAMILY_NOTES:
+        notes.append(FAMILY_NOTES[base])
     if any(r["stratum_kind"] == "style" for r in rows):
         notes.append(NOTE_STYLE)
     if overall:
