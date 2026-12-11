@@ -6,6 +6,7 @@ Status: Accepted (2026-10-30)
 
 OpenVAD is a TU Dresden Master's thesis.
 It must show how far a fully open voice activity detector gets on noisy telephone audio.
+Open weights alone do not make a VAD reproducible: Silero VAD and TEN VAD publish weights only, and Alkove Cue (model card read 2026-12-11) is another open-weight, closed-recipe VAD: Apache-2.0 weights and engine, but its card names no paper, training data, labels or training code.
 
 ## Decision
 
