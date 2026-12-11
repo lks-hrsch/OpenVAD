@@ -54,6 +54,7 @@ ROWS_SCHEMA = {
     "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
     "codec_delay_ms": pl.Int64,
 }
+OPTIONAL_LABELS = {"stratum": pl.String, "collar": pl.Boolean}  # per-frame lists in the rows, columns of labels.parquet
 MANIFEST_SCHEMA = {
     "file_id": pl.String,
     "path": pl.String,
@@ -309,6 +310,16 @@ def _write_labels(path: Path, rows: pl.DataFrame) -> None:
             "competing": pl.Series(np.concatenate(competing), dtype=pl.Boolean),
         }
     )
+    for name, dtype in OPTIONAL_LABELS.items():  # a dataset with classes of frames or collars passes them as lists
+        if name not in rows.columns:
+            continue
+        for file_id, size, n in zip(ids, rows[name].list.len().fill_null(0).to_list(), lengths, strict=True):
+            if size != n:
+                raise ValueError(f"{file_id}: {name} has {size} values for {n} frames")
+        column = rows[name].explode().cast(dtype)
+        if column.null_count():
+            raise ValueError(f"{name} holds a null value")
+        frame = frame.with_columns(column.alias(name))
     _write_parquet_atomic(frame, path)
 
 

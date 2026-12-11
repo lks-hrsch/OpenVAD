@@ -114,6 +114,9 @@ class Prepared:
     label: np.ndarray
     competing: np.ndarray
     frame_file: np.ndarray  # the file index of every frame
+    stratum: np.ndarray | None = None  # uint8 per frame, 0 = no class, else 1 + the index in `stratum_names`
+    stratum_names: tuple[str, ...] = ()  # the sorted distinct non-empty values of the labels' `stratum` column
+    collar: np.ndarray | None = None  # bool per frame, from the labels' `collar` column
 
 
 def load_prepared(dataset: str) -> Prepared:
@@ -137,6 +140,16 @@ def load_prepared(dataset: str) -> Prepared:
     frame_file = np.repeat(np.arange(len(file_ids), dtype=np.int32), np.diff(starts))
     if not np.array_equal(labels["frame"].to_numpy(), np.arange(starts[-1]) - starts[frame_file]):
         raise ValueError(f"{dataset}: labels.parquet frames do not run 0 to n_frames - 1 in every file; {rebuild}")
+    names: tuple[str, ...] = ()
+    codes = collar = None
+    if "stratum" in labels.columns:  # the optional columns; absent ones leave a dataset scoring as it always did
+        names = tuple(sorted(v for v in labels["stratum"].unique().to_list() if v))
+        if len(names) > np.iinfo(np.uint8).max:  # a string per frame (13.6 M for AVA) would cost gigabytes
+            raise ValueError(f"{dataset}: {len(names)} distinct stratum values, at most 255 fit the uint8 codes")
+        mapping = {"": 0, **{name: i for i, name in enumerate(names, 1)}}
+        codes = labels["stratum"].replace_strict(mapping, return_dtype=pl.UInt8).to_numpy()
+    if "collar" in labels.columns:
+        collar = labels["collar"].to_numpy()
     return Prepared(
         dataset=dataset,
         labels_sha256=file_sha256(directory / "labels.parquet"),
@@ -146,6 +159,9 @@ def load_prepared(dataset: str) -> Prepared:
         label=labels["label"].to_numpy(),
         competing=labels["competing"].to_numpy(),
         frame_file=frame_file,
+        stratum=codes,
+        stratum_names=names,
+        collar=collar,
     )
 
 
@@ -174,7 +190,8 @@ def read_scores(run_dir: Path, prepared: Prepared) -> np.ndarray:
 class Stratum:
     kind: str
     value: str
-    files: np.ndarray  # bool mask over the manifest's files
+    files: np.ndarray  # bool mask over the manifest's files that hold frames of the stratum
+    frames: np.ndarray | None = None  # bool mask over the frames; None: all frames of `files`
 
 
 def strata(prepared: Prepared) -> list[Stratum]:
@@ -190,6 +207,12 @@ def strata(prepared: Prepared) -> list[Stratum]:
         talker_frames = np.bincount(prepared.frame_file, weights=prepared.competing, minlength=n_files)
         if talker_frames.any():
             out.append(Stratum("competing", "competing", talker_frames > 0))
+    if prepared.stratum is not None:  # a class: its frames and the label-0 frames of the whole dataset
+        for code, name in enumerate(prepared.stratum_names, 1):
+            in_class = prepared.stratum == code
+            if (in_class & (prepared.label == 1)).any():
+                files = np.bincount(prepared.frame_file[in_class], minlength=n_files) > 0
+                out.append(Stratum("stratum", name, files, in_class | (prepared.label == 0)))
     return out
 
 
@@ -296,9 +319,11 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
         for a, b in zip(prepared.starts[:-1], prepared.starts[1:], strict=True)
     ]
     unit_of_file = np.unique(prepared.manifest["unit"].to_numpy(), return_inverse=True)[1].astype(np.int32)
+    no_files = np.zeros(len(prepared.file_ids), bool)  # a class of frames has no boundary statistics
     rows = []
     for stratum in strata(prepared):
-        keep = stratum.files[prepared.frame_file]  # the frames of the stratum, masked ones included
+        # the frames of the stratum, masked ones included
+        keep = stratum.files[prepared.frame_file] if stratum.frames is None else stratum.frames
         scored = int((prepared.label[keep] != metrics.MASKED).sum())
         if scored == 0:
             raise ValueError(f"{run_dir}: stratum {stratum.kind}/{stratum.value} has no scored frames")
@@ -306,6 +331,9 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
             scores[keep], prepared.label[keep], unit_of_file[prepared.frame_file[keep]], prepared.competing[keep],
             threshold=threshold, binary=row.binary, with_competing=stratum.kind == "competing", resamples=resamples,
         )  # fmt: skip
+        if stratum.frames is not None:  # P_FA is reported once, under `all`
+            # shortcut: p_fa and f1 are computed and discarded, drop the work when a frame-stratum dataset shows a cost
+            values |= {f"{name}{suffix}": NAN for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi")}
         rows.append(
             {
                 "dataset": prepared.dataset, "system": row.name, "chunk_samples": meta["chunk_samples"],
@@ -314,7 +342,7 @@ def score_run(run_dir: Path, prepared: Prepared, row: Row, *, resamples: int = b
                 "n_units": len(np.unique(unit_of_file[stratum.files])), "n_frames": scored,
                 "threshold": threshold,
                 "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
-                **values, **_boundary_columns(per_file, stratum.files),
+                **values, **_boundary_columns(per_file, stratum.files if stratum.frames is None else no_files),
             }
         )  # fmt: skip
     return results_frame(rows)

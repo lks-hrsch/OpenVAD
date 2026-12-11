@@ -637,6 +637,54 @@ def test_labels_parquet_columns_values_and_competing(published, decoded):
     assert not labels.filter(pl.col("file_id") != CLIP)["competing"].any()
 
 
+LABEL_ROWS = {
+    "file_id": pl.String,
+    "labels": pl.List(pl.UInt8),
+    "segments": pl.List(pl.Struct({"start_n": pl.Int64, "end_n": pl.Int64})),
+    "codec_delay_ms": pl.Int64,
+}
+
+
+def label_rows(**optional) -> pl.DataFrame:
+    """One file of labels 0, 1, 1, 2; `optional` maps a column name to its (dtype, per-frame values)."""
+    row = {"file_id": ["f"], "labels": [[0, 1, 1, 2]], "segments": [[]], "codec_delay_ms": [0]}
+    schema = LABEL_ROWS | {name: pl.List(dtype) for name, (dtype, _) in optional.items()}
+    return pl.DataFrame(row | {name: [values] for name, (_, values) in optional.items()}, schema=schema)
+
+
+def test_write_labels_adds_the_optional_columns_only_when_the_rows_carry_them(tmp_path):
+    plain = tmp_path / "plain.parquet"
+    prep._write_labels(plain, label_rows())
+    assert pl.read_parquet(plain).schema == {
+        "file_id": pl.String, "frame": pl.Int32, "label": pl.UInt8, "competing": pl.Boolean
+    }  # fmt: skip
+
+    path = tmp_path / "labels.parquet"
+    rows = label_rows(stratum=(pl.String, ["", "a", "a", ""]), collar=(pl.Boolean, [False, False, True, True]))
+    prep._write_labels(path, rows)
+    labels = pl.read_parquet(path)
+    assert labels.schema["stratum"] == pl.String
+    assert labels.schema["collar"] == pl.Boolean
+    assert labels["stratum"].to_list() == ["", "a", "a", ""]
+    assert labels["collar"].to_list() == [False, False, True, True]
+    assert labels["label"].to_list() == [0, 1, 1, 2]
+    stratum_only = tmp_path / "stratum.parquet"
+    prep._write_labels(stratum_only, label_rows(stratum=(pl.String, ["", "a", "a", ""])))
+    assert pl.read_parquet(stratum_only).columns == [*pl.read_parquet(plain).columns, "stratum"]
+
+
+@pytest.mark.parametrize(
+    ("optional", "message"),
+    [
+        ({"stratum": (pl.String, ["a", "a", "a"])}, "f: stratum has 3 values for 4 frames"),
+        ({"collar": (pl.Boolean, [False, None, False, False])}, "collar holds a null value"),
+    ],
+)
+def test_write_labels_refuses_optional_columns_that_do_not_fit_the_frames(tmp_path, optional, message):
+    with pytest.raises(ValueError, match=message):
+        prep._write_labels(tmp_path / "labels.parquet", label_rows(**optional))
+
+
 def test_librivad_small_has_no_labels_file(small_share, decoded, monkeypatch):
     monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.0)])
     prepare("librivad-small", 1)

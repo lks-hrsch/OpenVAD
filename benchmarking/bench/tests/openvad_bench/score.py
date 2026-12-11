@@ -13,9 +13,11 @@ import polars as pl
 import pytest
 
 from adapters_support import make_row
+from openvad_bench import bootstrap
 from openvad_bench.datasets import DATASETS, Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.score import (
+    BOUNDARY_COLUMNS,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
     NOTE_FEWER_RUNS,
@@ -41,7 +43,9 @@ from prepared_support import (
     SNRS,
     FakeFile,
     babble_flipped,
+    class_files,
     delayed,
+    labels_of,
     librivad_files,
     never,
     openvad_files,
@@ -256,6 +260,120 @@ def test_threshold_free_intervals_stay_inside_0_and_1(tmp_path, monkeypatch):
 def test_a_competing_stratum_without_files_is_left_out():
     write_prepared("openvad-medium", openvad_files()[:6])
     assert [s.kind for s in strata(load_prepared("openvad-medium"))] == ["all"]
+
+
+@pytest.fixture
+def frame_test(monkeypatch):
+    """A dataset of its own, so that no family branch of `strata` interferes."""
+    monkeypatch.setitem(DATASETS, "frame-test", Dataset("frame-test", "frame-test", 16_000, "16k", True, False))
+
+
+def test_a_frame_stratum_is_the_class_frames_plus_all_non_speech_frames(tmp_path, frame_test):
+    # x: 40 class frames (a, b) + 100 label-0 frames (20 in each of a, b, c, 40 in d); y and both: 10 + 100
+    frame = run_and_score(tmp_path, "frame-test", class_files(), perfect, make_row("silero"))
+    prepared = load_prepared("frame-test")
+    found = strata(prepared)
+    assert [(s.kind, s.value) for s in found] == [
+        ("all", "all"), ("stratum", "both"), ("stratum", "x"), ("stratum", "y")
+    ]  # fmt: skip
+    both, x, y = found[1:]
+    assert found[0].frames is None
+    masks = [s.frames for s in (x, both, y)]
+    assert all(m is not None for m in masks)
+    assert [int(m.sum()) for m in masks if m is not None] == [140, 110, 110]
+    assert x.files.tolist() == [True, True, False, False]
+    assert x.frames is not None
+    assert not x.frames[prepared.starts[2] + 10 : prepared.starts[2] + 30].any()  # the speech frames of c
+
+    rows = by_stratum(frame)
+    assert (rows[("all", "all")]["p_fa"], rows[("all", "all")]["n_frames"]) == (0.0, 160)
+    for key, n_frames, n_files in (
+        (("stratum", "x"), 140, 2),
+        (("stratum", "y"), 110, 1),
+        (("stratum", "both"), 110, 1),
+    ):
+        row = rows[key]
+        assert (row["auc"], row["p_miss"]) == (1.0, 0.0), key
+        assert all(math.isnan(row[f"{name}{suffix}"]) for name in ("p_fa", "f1") for suffix in ("", "_lo", "_hi"))
+        assert (row["n_files"], row["n_units"], row["n_frames"]) == (n_files, n_files, n_frames), key
+        assert row["prior"] == pytest.approx((n_frames - 100) / n_frames)
+        for name in BOUNDARY_COLUMNS:  # the empty summary: NaN values, zero counts
+            assert math.isnan(row[name]) if isinstance(row[name], float) else row[name] == 0, (key, name)
+
+
+def test_the_bootstrap_of_a_frame_stratum_keeps_the_frames_of_every_drawn_unit(tmp_path, frame_test, monkeypatch):
+    recorded = []
+    real = bootstrap.unit_hists
+
+    def record(*args, **kwargs):
+        recorded.append(real(*args, **kwargs))
+        return recorded[-1]
+
+    monkeypatch.setattr("openvad_bench.score.bootstrap.unit_hists", record)
+    run_and_score(tmp_path, "frame-test", class_files(), perfect, make_row("silero"), resamples=20)
+    x = recorded[2]  # all, both, x, y
+    assert x.shape == (4, 2 * bootstrap.BINS)
+    assert x[:, : bootstrap.BINS].sum(axis=1).tolist() == [20, 20, 0, 0]  # class frames of u:a to u:d
+    assert x[:, bootstrap.BINS :].sum(axis=1).tolist() == [20, 20, 20, 40]  # the shared negatives, d's included
+
+
+def test_a_class_missing_from_a_resample_leaves_the_interval_finite(tmp_path, frame_test):
+    # a resample that draws the silent unit d twice has no positives: NaN for it, left out of the percentiles
+    a, _, _, d = class_files()
+    row = by_stratum(run_and_score(tmp_path, "frame-test", [a, d], perfect, make_row("silero"), resamples=40))[
+        ("stratum", "x")
+    ]
+    assert (row["auc"], row["auc_lo"], row["auc_hi"]) == (1.0, 1.0, 1.0)
+    assert (row["p_miss"], row["p_miss_hi"]) == (0.0, 0.0)
+
+
+def test_a_single_class_frame_stratum_reports_the_error_rate_only(tmp_path, frame_test):
+    speech = FakeFile("cls/s", "u:s", np.ones(40, np.uint8), np.zeros(40, bool), "cls", stratum=("x",) * 40)
+    row = by_stratum(run_and_score(tmp_path, "frame-test", [speech], perfect, make_row("silero")))[("stratum", "x")]
+    for name in ("auc", "ap", "eer", "min_dcf"):
+        assert all(math.isnan(row[f"{name}{suffix}"]) for suffix in ("", "_lo", "_hi")), name
+    assert (row["p_miss"], row["n_frames"]) == (0.0, 40)
+
+
+def test_a_value_without_positive_frames_creates_no_stratum(frame_test):
+    # z only on the masked frame, w only on label-0 frames
+    classes = ("w",) * 5 + ("",) * 34 + ("z",)
+    write_prepared("frame-test", [FakeFile("cls/m", "u:m", labels_of(), np.zeros(40, bool), "cls", stratum=classes)])
+    prepared = load_prepared("frame-test")
+    assert prepared.stratum_names == ("w", "z")
+    assert [(s.kind, s.value) for s in strata(prepared)] == [("all", "all")]
+
+
+def test_a_dataset_without_the_optional_columns_scores_as_before(tmp_path):
+    files = librivad_files(("Babble", "Noise1"), (0,))
+    frame = run_and_score(tmp_path, "librivad-medium", files, perfect, make_row("silero"), resamples=20)
+    prepared = load_prepared("librivad-medium")
+    assert (prepared.stratum, prepared.collar, prepared.stratum_names) == (None, None, ())
+    assert all(s.frames is None for s in strata(prepared))
+    assert set(frame["stratum_kind"]) == {"all", "noise", "snr_db", "concat"}
+
+
+def test_load_prepared_reads_the_optional_columns(frame_test):
+    files = class_files()
+    collar = tuple(i % 7 == 0 for i in range(40))
+    files[1] = dataclasses.replace(files[1], collar=collar)
+    write_prepared("frame-test", files)
+    prepared = load_prepared("frame-test")
+    assert prepared.stratum is not None
+    assert prepared.collar is not None
+    assert prepared.stratum_names == ("both", "x", "y")
+    assert prepared.stratum.dtype == np.uint8
+    assert prepared.stratum[:40].tolist() == [0] * 10 + [2] * 20 + [0] * 10  # file a: x is code 2
+    assert prepared.stratum[80:120].tolist() == [0] * 10 + [3] * 10 + [1] * 10 + [0] * 10  # file c: y, both
+    assert prepared.collar.dtype == bool
+    assert prepared.collar.tolist() == [False] * 40 + list(collar) + [False] * 80
+
+
+def test_more_than_255_stratum_values_are_an_error(frame_test):
+    names = tuple(f"v{i:03}" for i in range(256))
+    write_prepared("frame-test", [FakeFile("cls/n", "u:n", labels_of(256), np.zeros(256, bool), "cls", stratum=names)])
+    with pytest.raises(ValueError, match=r"frame-test.*256"):
+        load_prepared("frame-test")
 
 
 def _register_derived_datasets(monkeypatch):
