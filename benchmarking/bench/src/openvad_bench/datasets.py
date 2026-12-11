@@ -33,6 +33,7 @@ DATASETS: dict[str, Dataset] = {
         Dataset("librivad-medium-tel", "librivad-medium", 16_000, "tel", True, False),
         Dataset("openvad-medium-8k", "openvad-medium", 16_000, "8k", True, False),
         Dataset("openvad-medium-tel", "openvad-medium", 16_000, "tel", True, False),
+        Dataset("ava", "ava", 16_000, "16k", True, False),
     )
 }
 # fixed at import and bound by name in `__main__`, `speed` and `prepare`: a test that needs other values patches the
@@ -46,6 +47,7 @@ PREPARERS: dict[str, str] = {
     "librivad-medium-tel": "openvad_bench.conditions",
     "openvad-medium-8k": "openvad_bench.conditions",
     "openvad-medium-tel": "openvad_bench.conditions",
+    "ava": "openvad_bench.ava",
 }
 
 
