@@ -3,12 +3,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import re
+
 import numpy as np
 import pytest
 
+from adapters_support import write_manifest_stub
 from openvad_bench import conditions
-from openvad_bench.conditions import STOPBAND_EDGE_HZ, render
-from openvad_train.dataset import narrowband
+from openvad_bench.conditions import STOPBAND_EDGE_HZ, condition_digest, render
+from openvad_train.dataset import g711, narrowband
 
 
 def band_limited_noise(seconds: float = 2.0, top_hz: float = 3000.0, seed: int = 0) -> np.ndarray:
@@ -159,3 +162,115 @@ def test_an_unknown_law_setting_is_an_error(monkeypatch):
 def test_law_of_an_unknown_condition_is_an_error():
     with pytest.raises(ValueError, match="condition"):
         conditions.law_of("16k", "f/1")
+
+
+def pin_other_inputs(monkeypatch, tmp_path):
+    """Stub manifest of dataset `base` and two temporary transform files; the version and the taps hash are fixed."""
+    write_manifest_stub("base")
+    files = (tmp_path / "one.py", tmp_path / "two.py")
+    for path in files:
+        path.write_bytes(b"code " + path.name.encode())
+    monkeypatch.setattr(conditions, "TRANSFORM_FILES", files)
+    monkeypatch.setattr(conditions, "openvad_rs_version", lambda: "1.0")
+    monkeypatch.setattr(conditions, "taps_sha256", lambda: "aa" * 32)
+    return files
+
+
+def test_the_transform_files_are_the_narrowband_and_g711_sources():
+    assert [str(p) for p in conditions.TRANSFORM_FILES] == [narrowband.__file__, g711.__file__]
+    assert [p.name for p in conditions.TRANSFORM_FILES] == ["narrowband.py", "g711.py"]
+
+
+def test_digest_is_64_hex_and_stable(monkeypatch, tmp_path):
+    pin_other_inputs(monkeypatch, tmp_path)
+    digest = condition_digest("base", "tel")
+    assert re.fullmatch("[0-9a-f]{64}", digest)
+    assert condition_digest("base", "tel") == digest
+
+
+def test_digest_of_the_real_inputs_is_64_hex():
+    write_manifest_stub("base")
+    assert re.fullmatch("[0-9a-f]{64}", condition_digest("base", "8k"))
+    assert re.fullmatch("[0-9a-f]{64}", conditions.taps_sha256())
+    assert re.fullmatch(r"\d+\.\d+\.\d+.*", conditions.openvad_rs_version())
+
+
+def _set(name, value):
+    return lambda monkeypatch, tmp_path: monkeypatch.setattr(conditions, name, value)
+
+
+def _rewrite_manifest(monkeypatch, tmp_path):
+    write_manifest_stub("base", b"other manifest")
+
+
+def _edit_a_transform_file(monkeypatch, tmp_path):
+    (tmp_path / "two.py").write_bytes(b"code twp.py")  # one byte
+
+
+def _nothing(monkeypatch, tmp_path):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("setup", "change"),
+    [
+        pytest.param(_nothing, _rewrite_manifest, id="base manifest bytes"),
+        pytest.param(_nothing, _set("TEL_LAW", "mu"), id="law A to mu"),
+        pytest.param(_nothing, _set("TEL_LAW", None), id="law A to mix"),
+        pytest.param(_set("TEL_LAW", "mu"), _set("TEL_LAW", None), id="law mu to mix"),
+        pytest.param(_set("TEL_LAW", None), lambda mp, tp: mp.setattr(narrowband, "_P_ALAW", 0.8), id="mix share"),
+        pytest.param(_nothing, _edit_a_transform_file, id="transform file byte"),
+        pytest.param(_nothing, _set("openvad_rs_version", lambda: "1.1"), id="resampler version"),
+        pytest.param(_nothing, _set("taps_sha256", lambda: "bb" * 32), id="resampler taps"),
+    ],
+)
+def test_digest_changes_with_each_input(monkeypatch, tmp_path, setup, change):
+    pin_other_inputs(monkeypatch, tmp_path)
+    setup(monkeypatch, tmp_path)
+    before = condition_digest("base", "tel")
+    change(monkeypatch, tmp_path)
+    assert condition_digest("base", "tel") != before
+
+
+def test_digest_changes_with_the_condition(monkeypatch, tmp_path):
+    pin_other_inputs(monkeypatch, tmp_path)
+    assert condition_digest("base", "8k") != condition_digest("base", "tel")
+
+
+def test_the_law_does_not_enter_the_8k_digest_when_tel_changes_law(monkeypatch, tmp_path):
+    pin_other_inputs(monkeypatch, tmp_path)
+    digests = set()
+    for law in ("A", "mu", None):
+        monkeypatch.setattr(conditions, "TEL_LAW", law)
+        digests.add(condition_digest("base", "8k"))
+    monkeypatch.setattr(narrowband, "_P_ALAW", 0.8)
+    digests.add(condition_digest("base", "8k"))
+    assert len(digests) == 1  # the 8 kHz render has no law, so the telephone settings must not invalidate it
+
+
+@pytest.mark.parametrize("law", ["A", "mu"])
+def test_the_mix_share_enters_the_tel_digest_only_with_the_mix_option(monkeypatch, tmp_path, law):
+    pin_other_inputs(monkeypatch, tmp_path)
+    monkeypatch.setattr(conditions, "TEL_LAW", law)
+    before = condition_digest("base", "tel")
+    monkeypatch.setattr(narrowband, "_P_ALAW", 0.8)
+    assert condition_digest("base", "tel") == before
+
+
+def test_a_missing_base_manifest_points_at_bench_prepare(monkeypatch, tmp_path):
+    pin_other_inputs(monkeypatch, tmp_path)
+    with pytest.raises(FileNotFoundError, match="just bench-prepare other"):
+        condition_digest("other", "8k")
+
+
+def test_digest_of_an_unknown_condition_is_an_error_even_without_a_manifest():
+    for name in ("16k", "8k-native", "band"):
+        with pytest.raises(ValueError, match="condition"):
+            condition_digest("base", name)
+
+
+def test_digest_of_an_unknown_law_setting_is_an_error(monkeypatch, tmp_path):
+    pin_other_inputs(monkeypatch, tmp_path)
+    monkeypatch.setattr(conditions, "TEL_LAW", "x")
+    with pytest.raises(ValueError, match="law"):
+        condition_digest("base", "tel")

@@ -11,11 +11,16 @@ so the labels line up exactly and the file keeps its length. The decimation half
 half is what the system sees as latency, reported once as `RESAMPLER_DELAY_MS`.
 """
 
+import hashlib
+from importlib.metadata import version
+from pathlib import Path
+
 import numpy as np
 
-from openvad_rs import GROUP_DELAY_16K
-from openvad_train.dataset import narrowband
-from openvad_train.dataset.g711 import require_finite
+from openvad_bench.paths import prepared_dir
+from openvad_bench_driver.digest import file_sha256
+from openvad_rs import GROUP_DELAY_16K, half_band_taps
+from openvad_train.dataset import g711, narrowband
 
 
 CONDITIONS = ("8k", "tel")  # "16k" is the base itself; "8k-native" is not rendered here
@@ -23,6 +28,7 @@ STOPBAND_EDGE_HZ = 4500  # stopband edge of the half-band filter: the transition
 RESAMPLER_DELAY_MS = GROUP_DELAY_16K / 16  # 2.0625: the interpolator's delay, the system's latency
 TEL_LAW: str | None = "A"  # "A" or "mu": one G.711 law for every file; None: the 0.9 / 0.1 mix, seeded per file
 _U_OF_LAW = {"A": 0.0, "mu": 1.0}  # the draw `narrowband._telephone` reads: below `narrowband._P_ALAW` is A-law
+TRANSFORM_FILES = (Path(narrowband.__file__), Path(g711.__file__))  # the code that renders a condition
 
 
 def law_of(condition: str, file_id: str) -> str:
@@ -48,10 +54,41 @@ def render(audio: np.ndarray, condition: str, file_id: str) -> np.ndarray:
     A file not longer than the lag renders as silence, since every output sample would lie past its end.
     """
     law = law_of(condition, file_id)  # validates the condition and, for tel, the law setting, short audio included
-    require_finite(audio)  # before the short-audio return, which skips the filter's own check
+    g711.require_finite(audio)  # before the short-audio return, which skips the filter's own check
     lag = narrowband.label_shift_samples()
     if len(audio) <= lag:
         return np.zeros(len(audio), np.float32)
     x = np.ascontiguousarray(audio, np.float32)
     filtered = narrowband.resample_only(x) if law == "none" else narrowband._telephone(x, _U_OF_LAW[law])
     return np.concatenate([filtered[lag:], np.zeros(lag, np.float32)])
+
+
+def openvad_rs_version() -> str:
+    return version("openvad-rs")
+
+
+def taps_sha256() -> str:
+    """The resampler's coefficients: a rebuilt wheel with other taps changes the audio without changing its version."""
+    return hashlib.sha256(half_band_taps().tobytes()).hexdigest()
+
+
+def condition_digest(base: str, condition: str) -> str:
+    """SHA-256 hex over everything a `condition` render of the prepared dataset `base` depends on.
+
+    The base manifest's bytes (file ids and sample hashes, so the audio), the condition, the law setting, the transform
+    files' bytes, the resampler's version and its taps. Editing a comment in a transform file changes it too: the digest
+    says "these files", not "this behaviour". The `8k` digest ignores the law settings, since that render has no law.
+    """
+    law = f"mix{narrowband._P_ALAW}" if condition == "tel" and TEL_LAW is None else law_of(condition, base)  # validates
+    manifest = prepared_dir(base) / "manifest.parquet"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"{manifest} is missing: run `just bench-prepare {base}` first")
+    lines = [
+        f"base_manifest={file_sha256(manifest)}",
+        f"condition={condition}",
+        f"law={law}",
+        *(f"transform={path.name}:{file_sha256(path)}" for path in TRANSFORM_FILES),
+        f"openvad_rs={openvad_rs_version()}",
+        f"taps={taps_sha256()}",
+    ]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
