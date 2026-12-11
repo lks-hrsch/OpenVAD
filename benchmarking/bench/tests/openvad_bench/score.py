@@ -36,6 +36,7 @@ from openvad_bench.score import (
     results_frame,
     score_run,
     scored_run_ids,
+    scored_settings,
     speed_frame,
     strata,
     write_results,
@@ -254,6 +255,20 @@ def test_a_bad_threshold_is_reported_before_the_predictions_are_read(tmp_path):
         part.unlink()  # read_scores would raise its own error
     with pytest.raises(ValueError, match="threshold"):
         score_run(run_dir, load_prepared("librivad-medium"), make_row("silero"), resamples=10, threshold=1.5)
+
+
+def test_only_all_scores_the_all_stratum_alone(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    full = run_and_score(tmp_path / "full", "librivad-medium", files, forty_percent, make_row("silero"), threshold=0.3)
+    alone = run_and_score(
+        tmp_path / "alone", "librivad-medium", files, forty_percent, make_row("silero"), threshold=0.3, only_all=True
+    )
+    assert full.height > 1
+    assert alone.select("stratum_kind", "stratum", "threshold", "threshold_source").rows() == [
+        ("all", "all", 0.3, "dev")
+    ]
+    for column in ("p_miss", "auc", "n_files", "n_frames", "missed_onsets"):
+        assert alone[column].to_list() == full.filter(pl.col("stratum_kind") == "all")[column].to_list()
 
 
 def test_the_end_points_0_and_1_are_valid(tmp_path):
@@ -802,6 +817,39 @@ def test_scored_run_ids_carry_the_threshold_and_ignore_the_collar_pass():
     ]
     write_results("librivad-medium", [results_frame(rows)])
     assert scored_run_ids("librivad-medium") == {("silero", 512): ("r1", 0.4)}
+
+
+def test_scored_settings_list_the_thresholds_of_each_run(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    write_prepared("librivad-medium", files)
+    prepared = load_prepared("librivad-medium")
+    row = make_row("silero")
+    run = write_run(tmp_path / "run", files, perfect, system="silero", chunk_samples=512)
+    other = write_run(tmp_path / "other", files, perfect, system="pyannote", chunk_samples=None, causal=False)
+    tuned = score_run(run, prepared, row, resamples=10, threshold=0.3)
+    own = score_run(run, prepared, row, resamples=10, threshold=0.35, only_all=True)
+    default = score_run(other, prepared, make_row("pyannote", causal=False), resamples=10)
+    write_results("librivad-medium", [tuned, own, default])
+    assert scored_settings("librivad-medium") == {
+        ("silero", 512): frozenset({(0.3, "dev"), (0.35, "dev")}),
+        ("pyannote", None): frozenset({(0.5, "default")}),
+    }
+
+
+def test_scored_settings_read_the_primary_all_rows_only():
+    rows = [  # the strata and the collar pass are at other thresholds and must not count
+        rich_row("silero", 512, threshold=0.4, threshold_source="dev"),
+        rich_row("silero", 512, kind="noise", stratum="Babble", threshold=0.6),
+        rich_row("silero", 512, threshold=0.9, collar_s=0.25),
+    ]
+    write_results("librivad-medium", [results_frame(rows)])
+    assert scored_settings("librivad-medium") == {("silero", 512): frozenset({(0.4, "dev")})}
+    assert scored_settings("openvad-medium") == {}  # no file
+
+
+def test_scored_settings_read_a_file_that_is_not_current_as_empty():
+    write_v1_results()
+    assert scored_settings("librivad-medium") == {}
 
 
 def test_a_scored_run_carries_the_hash_of_its_labels(tmp_path):

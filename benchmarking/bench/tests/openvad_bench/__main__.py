@@ -204,6 +204,14 @@ def test_run_speed_never_runs_with_other_flags(monkeypatch, capsys, flags, named
     assert f"--speed never runs together with {named}" in capsys.readouterr().err
 
 
+def test_speed_never_runs_with_thresholds(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "cmd_speed", lambda args: pytest.fail("speed must not start"))
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["run", "--speed", "--thresholds", "thresholds.toml"])
+    assert refused.value.code == 2
+    assert "--speed never runs together with --thresholds" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("command", [["speed"], ["run", "--speed"]])
 @pytest.mark.parametrize("runs", ["0", "-3"])
 def test_runs_must_be_positive(monkeypatch, capsys, command, runs):
@@ -347,6 +355,86 @@ def test_changed_labels_are_rescored_without_a_new_run(monkeypatch, tmp_path):
     assert (len(scene.launched), len(scene.scored)) == (1, 2)
     assert cli.main(args) == 0
     assert len(scene.scored) == 2
+
+
+def write_thresholds(tmp_path, *entries: tuple[float, str | None]) -> Path:
+    """A thresholds file with one silero entry per (value, dataset); None is an entry for every dataset."""
+    blocks = []
+    for value, dataset in entries:
+        lines = ["[[threshold]]", 'system = "silero"', 'version = "1.0"', f"value = {value}"]
+        blocks.append("\n".join(lines if dataset is None else [*lines, f'dataset = "{dataset}"']))
+    path = tmp_path / "thresholds.toml"
+    path.write_text("\n\n".join(blocks) + "\n")
+    return path
+
+
+def silero_all_rows(dataset: str) -> pl.DataFrame:
+    frame = pl.read_parquet(results_dir() / f"{dataset}.parquet")
+    return frame.filter((pl.col("system") == "silero") & (pl.col("stratum_kind") == "all"))
+
+
+def test_new_thresholds_rescore_without_a_new_run(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+    with_file = [*args, "--thresholds", str(write_thresholds(tmp_path, (0.3, None)))]
+    assert cli.main(with_file) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)  # the same run id: only the threshold differs
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert frame["threshold"].unique().to_list() == [0.3]
+    assert frame["threshold_source"].unique().to_list() == ["dev"]
+    assert cli.main(with_file) == 0  # nothing differs now
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    changed = [*args, "--thresholds", str(write_thresholds(tmp_path, (0.31, None)))]
+    assert cli.main(changed) == 0  # only the threshold differs again
+    assert (len(scene.launched), len(scene.scored)) == (1, 3)
+    assert silero_all_rows("librivad-medium")["threshold"].to_list() == [0.31]
+
+
+def test_a_run_without_the_thresholds_file_goes_back_to_the_default_threshold(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main([*args, "--thresholds", str(write_thresholds(tmp_path, (0.3, None)))]) == 0
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    assert silero_all_rows("librivad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+
+
+def test_a_second_threshold_for_a_dataset_adds_an_all_row_only(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = write_thresholds(tmp_path, (0.42, None), (0.35, "librivad-medium"))
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--thresholds", str(file)]
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)  # two scorings of the one run
+    frame = pl.read_parquet(results_dir() / "librivad-medium.parquet")
+    assert sorted(silero_all_rows("librivad-medium")["threshold"]) == [0.35, 0.42]
+    strata = frame.filter(pl.col("stratum_kind") != "all")
+    assert strata.height > 0
+    assert strata["threshold"].unique().to_list() == [0.42]
+    assert cli.main(args) == 0  # both thresholds are there: nothing to do
+    assert len(scene.scored) == 2
+
+
+def test_a_thresholds_file_for_a_dataset_leaves_the_other_one_at_the_default(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    file = write_thresholds(tmp_path, (0.35, "librivad-medium"))
+    assert cli.main(["run", "--system", "silero", "--chunk-ms", "32", "--thresholds", str(file)]) == 0
+    assert silero_all_rows("librivad-medium")["threshold"].to_list() == [0.35]
+    assert silero_all_rows("openvad-medium").select("threshold", "threshold_source").rows() == [(0.5, "default")]
+    assert len(scene.scored) == 2
+
+
+def test_a_bad_thresholds_file_stops_before_any_job(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    absent = tmp_path / "absent.toml"
+    with pytest.raises(SystemExit, match=str(absent)):
+        cli.main(["run", "--thresholds", str(absent)])
+    other_version = tmp_path / "other-version.toml"
+    other_version.write_text('[[threshold]]\nsystem = "silero"\nversion = "9.9"\nvalue = 0.3\n')
+    with pytest.raises(SystemExit, match="tune again"):
+        cli.main(["run", "--thresholds", str(other_version)])
+    assert scene.launched == []
 
 
 def test_a_results_file_of_the_old_schema_is_scored_again_without_a_new_run(monkeypatch, tmp_path, capsys):

@@ -343,8 +343,10 @@ def score_run(
     *,
     resamples: int = bootstrap.RESAMPLES,
     threshold: float | None = None,
+    only_all: bool = False,
 ) -> pl.DataFrame:
-    """Score one run at the row's default threshold, or at `threshold` (source "dev"; the row definition stays)."""
+    """Score one run at the row's default threshold, or at `threshold` (source "dev"; the row definition stays);
+    `only_all` scores the `all` stratum alone."""
     meta = json.loads((run_dir / "meta.json").read_text())
     if meta["system"] != row.name:
         raise ValueError(f"{run_dir}: meta.json is for system '{meta['system']}', not '{row.name}'")
@@ -369,6 +371,8 @@ def score_run(
     no_files = np.zeros(len(prepared.file_ids), bool)  # a class of frames has no boundary statistics
     rows = []
     for stratum in strata(prepared):
+        if only_all and stratum.kind != "all":
+            continue
         # the frames of the stratum, masked ones included
         keep = stratum.files[prepared.frame_file] if stratum.frames is None else stratum.frames
         scored = int((prepared.label[keep] != metrics.MASKED).sum())
@@ -434,14 +438,28 @@ def _stored(dataset: str) -> pl.DataFrame | None:
     return frame if _is_current(frame) else None
 
 
+def _primary(dataset: str) -> pl.DataFrame:
+    """The rows of the primary pass: stratum `all`, no collar; one per threshold a run was scored at."""
+    stored = _stored(dataset)
+    return (results_frame([]) if stored is None else stored).filter(
+        (pl.col("stratum_kind") == "all") & (pl.col("collar_s") == 0.0)
+    )
+
+
 def scored_run_ids(dataset: str) -> dict[tuple[str, int | None], tuple[str, float]]:
     """(system, chunk size) -> (run id, threshold) of the primary pass: stratum `all`, no collar."""
-    stored = _stored(dataset)
-    if stored is None:
-        return {}
-    done = stored.filter((pl.col("stratum_kind") == "all") & (pl.col("collar_s") == 0.0))
-    columns = done.select("system", "chunk_samples", "run_id", "threshold")
+    columns = _primary(dataset).select("system", "chunk_samples", "run_id", "threshold")
     return {(system, chunk): (run, threshold) for system, chunk, run, threshold in columns.iter_rows()}
+
+
+def scored_settings(dataset: str) -> dict[tuple[str, int | None], frozenset[tuple[float, str]]]:
+    """(system, chunk size) -> every (threshold, source) the primary pass holds for it."""
+    found: dict[tuple[str, int | None], set[tuple[float, str]]] = {}
+    for system, chunk, threshold, source in (
+        _primary(dataset).select("system", "chunk_samples", "threshold", "threshold_source").iter_rows()
+    ):
+        found.setdefault((system, chunk), set()).add((threshold, source))
+    return {key: frozenset(pairs) for key, pairs in found.items()}
 
 
 def write_results(
