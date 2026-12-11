@@ -175,6 +175,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     failed.append(result)
                     log = result.job.out_dir / "predict.log"
                     print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
+        meta_extra.complete_runs(jobs, ran)
         scored = _score(datasets, jobs, ran, order)  # after the jobs: never next to adapters
     for dataset in dict.fromkeys(datasets):  # also when nothing was due: the table is the result
         table = results_dir() / f"{dataset}.md"

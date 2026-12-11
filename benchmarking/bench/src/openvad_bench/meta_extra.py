@@ -18,7 +18,7 @@ from pathlib import Path
 import polars as pl
 
 from openvad_bench.paths import prepared_dir, runs_dir
-from openvad_bench.schedule import plan_jobs
+from openvad_bench.schedule import Job, plan_jobs
 from openvad_bench.systems import Row
 from openvad_bench_driver.digest import file_sha256
 
@@ -90,6 +90,14 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
         tmp.write_text(json.dumps(meta | {key: fields[key] for key in added}, indent=2, sort_keys=True))
         os.replace(tmp, path)
     return added
+
+
+def complete_runs(jobs: Sequence[Job], ran: set[Path]) -> None:
+    """add_static_fields for every job whose out_dir is in `ran` (the runs this command produced), with the manifest
+    the run id covers. Nothing is caught: a lock that does not parse means the run itself could not have synced."""
+    for job in jobs:
+        if job.out_dir in ran:
+            add_static_fields(job.out_dir, job.row, job.manifest)
 
 
 @dataclass(frozen=True)

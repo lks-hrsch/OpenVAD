@@ -64,6 +64,38 @@ def test_run_accepts_librivad_small_and_leaves_the_default_alone(monkeypatch, tm
     assert scene.scored[-1] == ("silero", "librivad-small")
 
 
+def test_a_finished_run_gets_the_static_fields_before_scoring(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    jobs = schedule.plan_jobs(rows, ["librivad-medium"], [schedule.CHUNK_SAMPLES[32]])
+    before = next(job for job in jobs if job.row.name == "silero")  # finished before the command, so not in `ran`
+    write_run(
+        before.out_dir, scene.files[before.dataset], perfect, system=before.row.name,
+        chunk_samples=before.chunk_samples, causal=before.row.causal, manifest=before.manifest,
+    )  # fmt: skip
+    kept = (before.out_dir / "meta.json").read_bytes()
+    seen: dict[Path, set[str]] = {}
+    scoring = score.score_run
+
+    def reading(run_dir, *args, **kwargs):  # the meta.json as the scorer would find it
+        seen[run_dir] = set(json.loads((run_dir / "meta.json").read_text()))
+        return scoring(run_dir, *args, **kwargs)
+
+    monkeypatch.setattr(score, "score_run", reading)
+    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
+    assert {job.out_dir for job in jobs} == set(seen)  # every run was scored, the earlier one too
+    for job in jobs:
+        meta = json.loads((job.out_dir / "meta.json").read_text())
+        if job is before:
+            assert (job.out_dir / "meta.json").read_bytes() == kept
+            assert not STATIC_KEYS & meta.keys()
+            continue
+        assert seen[job.out_dir] >= STATIC_KEYS
+        assert (meta["upstream"], meta["pin"]) == (job.row.upstream, job.row.pin)
+        assert meta["runtime_versions"] == {"numpy": "2.5.5"}
+        assert meta["upsampling"] == "none"
+
+
 def test_run_prints_the_results_table_of_each_selected_dataset(monkeypatch, tmp_path, capsys):
     make_scene(monkeypatch, tmp_path)
     assert cli.main(["run", "--chunk-ms", "32"]) == 0
@@ -893,6 +925,7 @@ def test_a_non_default_row_is_backfilled_without_a_system_flag(monkeypatch, tmp_
 def test_backfill_meta_refuses_while_the_bench_lock_is_held(monkeypatch, tmp_path):
     scene = make_scene(monkeypatch, tmp_path)
     jobs = finished_jobs(scene, ["librivad-medium"])
+    monkeypatch.setattr(schedule, "PROC", leftover_driver(tmp_path))  # the lock comes first, then the driver check
     with schedule.bench_lock("speed"), pytest.raises(SystemExit, match=r"speed \(pid "):
         cli.main(["backfill-meta"])
     assert backfilled(jobs) == set()
