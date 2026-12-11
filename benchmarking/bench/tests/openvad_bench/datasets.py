@@ -13,7 +13,12 @@ from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORE
 def test_dataset_names():
     assert tuple(DATASETS) == ("librivad-medium", "openvad-medium", "librivad-small")
     assert ACCURACY_DATASETS == ("librivad-medium", "openvad-medium")
-    assert SCORED_DATASETS == ACCURACY_DATASETS
+    assert SCORED_DATASETS == ("librivad-medium", "openvad-medium", "librivad-small")
+
+
+def test_librivad_small_is_scored_but_not_in_the_default_selection():
+    assert "librivad-small" in SCORED_DATASETS
+    assert "librivad-small" not in ACCURACY_DATASETS
 
 
 def test_family_names_the_base_dataset(monkeypatch):

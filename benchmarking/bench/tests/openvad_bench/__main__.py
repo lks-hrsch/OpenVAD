@@ -54,6 +54,16 @@ def test_run_scores_every_runnable_row_and_writes_the_results(monkeypatch, tmp_p
     assert "openvad-medium: scored 4 runs" in out
 
 
+def test_run_accepts_librivad_small_and_leaves_the_default_alone(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero", "--chunk-ms", "32"]) == 0
+    assert {dataset for _, dataset in scene.scored} == {"librivad-medium", "openvad-medium"}
+    assert not (results_dir() / "librivad-small.parquet").exists()
+    assert cli.main(["run", "--system", "silero", "--dataset", "librivad-small", "--chunk-ms", "32"]) == 0
+    assert (results_dir() / "librivad-small.parquet").is_file()
+    assert scene.scored[-1] == ("silero", "librivad-small")
+
+
 def test_run_prints_the_results_table_of_each_selected_dataset(monkeypatch, tmp_path, capsys):
     make_scene(monkeypatch, tmp_path)
     assert cli.main(["run", "--chunk-ms", "32"]) == 0

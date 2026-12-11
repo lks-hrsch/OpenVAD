@@ -23,7 +23,7 @@ DATASETS: dict[str, Dataset] = {
     for d in (
         Dataset("librivad-medium", "librivad-medium", 16_000, "16k", True, True),
         Dataset("openvad-medium", "openvad-medium", 16_000, "16k", True, True),
-        Dataset("librivad-small", "librivad-small", 16_000, "16k", False, False),
+        Dataset("librivad-small", "librivad-small", 16_000, "16k", True, False),
     )
 }
 # fixed at import: a test that adds a dataset patches these two as well where it needs them
