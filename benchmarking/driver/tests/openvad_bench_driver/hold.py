@@ -118,6 +118,26 @@ def test_hold_of_equal_keys():
     np.testing.assert_array_equal(hold(same_end, 800, 5, causal=False), np.array([0.2, 0.2, 0.2, 0.7, 0.7], F32))
 
 
+def test_hold_at_8_khz_uses_80_sample_frames():
+    events = [Event(160, 160, 0.9)]
+    at_8k = hold(events, 240, 3, causal=True, sample_rate=8_000)  # frame ends 80, 160, 240
+    np.testing.assert_array_equal(at_8k, np.array([0, 0.9, 0.9], F32))
+    at_16k = hold(events, 480, 3, causal=True, sample_rate=16_000)  # frame ends 160, 320, 480
+    np.testing.assert_array_equal(at_16k, np.array([0.9, 0.9, 0.9], F32))
+
+
+def test_hold_defaults_to_16_khz():
+    events = [Event(640, 512, 0.9), Event(1120, 1024, 0.1)]
+    np.testing.assert_array_equal(
+        hold(events, 1600, 10, causal=True), hold(events, 1600, 10, causal=True, sample_rate=16_000)
+    )
+
+
+def test_hold_refuses_a_rate_that_is_not_a_multiple_of_100():
+    with pytest.raises(ValueError, match="11025"):
+        hold([], 1600, 10, causal=True, sample_rate=11_025)
+
+
 def test_hold_rejects_keys_that_decrease():
     with pytest.raises(ValueError, match="must not decrease"):
         hold([Event(640, 512, 0.9), Event(480, 480, 0.1)], 1600, 10, causal=True)
