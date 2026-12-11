@@ -20,7 +20,7 @@ from adapters_support import write_adapter, write_manifest_stub
 from campaign_support import FakeCampaign, two_ccds
 from cli_support import ADAPTERS, make_scene
 from openvad_bench import __main__ as cli
-from openvad_bench import prepare, schedule, score, speed, systems
+from openvad_bench import paper_check, prepare, schedule, score, speed, systems
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
@@ -52,6 +52,16 @@ def test_run_scores_every_runnable_row_and_writes_the_results(monkeypatch, tmp_p
     out = capsys.readouterr().out
     assert "librivad-medium: scored 4 runs" in out
     assert "openvad-medium: scored 4 runs" in out
+
+
+def test_run_accepts_librivad_small_and_leaves_the_default_alone(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    assert cli.main(["run", "--system", "silero", "--chunk-ms", "32"]) == 0
+    assert {dataset for _, dataset in scene.scored} == {"librivad-medium", "openvad-medium"}
+    assert not (results_dir() / "librivad-small.parquet").exists()
+    assert cli.main(["run", "--system", "silero", "--dataset", "librivad-small", "--chunk-ms", "32"]) == 0
+    assert (results_dir() / "librivad-small.parquet").is_file()
+    assert scene.scored[-1] == ("silero", "librivad-small")
 
 
 def test_run_prints_the_results_table_of_each_selected_dataset(monkeypatch, tmp_path, capsys):
@@ -552,6 +562,17 @@ def test_missing_labels_name_the_rebuild(monkeypatch, tmp_path):
         cli.main(["run", "--system", "silero", "--dataset", "librivad-medium"])
 
 
+def test_missing_labels_of_librivad_small_are_repaired_by_prepare_not_rebuilt(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path)
+    for dataset in ("librivad-small", "librivad-medium"):
+        (prepared_dir(dataset) / "labels.parquet").unlink()
+    with pytest.raises(SystemExit) as small:
+        cli.main(["run", "--system", "silero", "--dataset", "librivad-small", "--chunk-ms", "32"])
+    assert str(small.value) == "librivad-small: no labels.parquet; run: just bench-prepare librivad-small"
+    with pytest.raises(SystemExit, match=r"no labels\.parquet; .*delete .* by hand"):
+        cli.main(["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"])
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
 def test_python_m_prepare_runs_a_spawn_pool(tmp_path):
     n_samples = 16_000
@@ -763,3 +784,32 @@ def test_speed_needs_no_accuracy_dataset_and_shows_no_peak_memory_without_one(mo
     assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
     line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
     assert line.split(" | ")[6] == "n/a"
+
+
+# check-librivad
+
+
+def test_check_librivad_exits_with_the_verdict(capsys):
+    paper = paper_check.load_paper()
+
+    def write(shift):
+        cells = [
+            {
+                "dataset": "librivad-small", "system": "librivad-vit", "chunk_samples": None, "causal": False,
+                "stratum_kind": score.CELL_KIND, "stratum": score.cell_value(noise, snr),
+                "auc": auc + shift, "auc_lo": auc + shift - 0.002, "auc_hi": auc + shift + 0.002,
+            }
+            for noise, values in paper["cells"].items()
+            for snr, auc in zip(paper["snr_db"], values, strict=True)
+        ]  # fmt: skip
+        results_dir().mkdir(parents=True, exist_ok=True)
+        score.results_frame(cells).write_parquet(results_dir() / "librivad-small.parquet")
+
+    assert cli.main(["check-librivad"]) == 2  # no results file
+    capsys.readouterr()
+    write(0.0)
+    assert cli.main(["check-librivad"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "reproduced"
+    write(0.01)
+    assert cli.main(["check-librivad"]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "not reproduced"

@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import types
@@ -20,6 +21,7 @@ import pytest
 import soundfile as sf
 
 import openvad_bench.prepare as prep
+from as_is_support import make_librivad_small_tree
 from openvad_bench import datasets
 from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, prepared_dir
@@ -33,6 +35,7 @@ from openvad_bench.prepare import (
     work_items,
 )
 from openvad_bench_driver import samples_sha256
+from openvad_bench_driver.digest import file_sha256
 from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.schema import Clip, Split
 from openvad_train.raw import MANIFEST, raw_dir
@@ -535,10 +538,20 @@ def write_small_manifest(**fields) -> None:
 
 
 @pytest.fixture
-def small_share(share) -> Path:
-    """The share with the fetch manifest of `librivad-small`, whose tree digest is the source digest of its prepare."""
+def small_share(share, monkeypatch) -> Path:
+    """The share with the fetch manifest of `librivad-small`, whose tree digest is the source digest of its prepare.
+    It has no label files, so the one function that reads them answers all-silence of the right length."""
     write_small_manifest(tree_sha256="a" * 64, retrieved="2026-11-03")
+    monkeypatch.setattr(
+        prep, "small_label_frames", lambda raw, file_id, n_samples: np.zeros(frame_count(n_samples), np.uint8)
+    )
     return share
+
+
+@pytest.fixture
+def small_tree(share) -> Path:
+    """The share with a real `librivad-small` tree (wavs, per-sample labels, fetch manifest); nothing is stubbed."""
+    return make_librivad_small_tree(raw_dir("librivad-small"))
 
 
 def manifest_of(dataset: str) -> pl.DataFrame:
@@ -685,10 +698,71 @@ def test_write_labels_refuses_optional_columns_that_do_not_fit_the_frames(tmp_pa
         prep._write_labels(tmp_path / "labels.parquet", label_rows(**optional))
 
 
-def test_librivad_small_has_no_labels_file(small_share, decoded, monkeypatch):
-    monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.0)])
+def test_librivad_small_labels_are_written_beside_the_manifest(small_tree):
     prepare("librivad-small", 1)
-    assert [p.name for p in prepared_dir("librivad-small").iterdir()] == ["manifest.parquet"]
+    out = prepared_dir("librivad-small")
+    assert sorted(p.name for p in out.iterdir()) == ["labels.parquet", "manifest.parquet"]
+    labels = pl.read_parquet(out / "labels.parquet")
+    manifest = manifest_of("librivad-small")
+    assert labels.schema == {"file_id": pl.String, "frame": pl.Int32, "label": pl.UInt8, "competing": pl.Boolean}
+    frames = dict(zip(manifest["file_id"], manifest["n_frames"], strict=True))
+    assert dict(labels.group_by("file_id").len().iter_rows()) == frames
+    assert labels.select(pl.struct("file_id", "frame").is_sorted()).item()
+    assert set(labels["label"]) == {0, 1}
+    assert not labels["competing"].any()
+    plain = [f for f in manifest["file_id"] if f.startswith("LibriSpeech/")]
+    assert plain
+    for file_id in plain:  # speech from sample 4800 to 11200: frames 30 to 69 by the majority rule
+        speech = labels.filter(pl.col("file_id") == file_id)["label"] == 1
+        assert speech.arg_true().to_list() == list(range(30, 70))
+
+
+def test_the_manifest_of_librivad_small_is_unchanged_by_the_label_fill(small_tree):
+    prepare("librivad-small", 1)
+    out = prepared_dir("librivad-small")
+    labels = pl.read_parquet(out / "labels.parquet")
+    (out / "labels.parquet").unlink()  # the share today: a manifest and no labels
+    before = (file_sha256(out / "manifest.parquet"), (out / "manifest.parquet").stat().st_mtime_ns)
+    prepare("librivad-small", 1)
+    assert (file_sha256(out / "manifest.parquet"), (out / "manifest.parquet").stat().st_mtime_ns) == before
+    assert pl.read_parquet(out / "labels.parquet").equals(labels)
+
+
+def test_an_interrupted_label_fill_is_repaired_by_the_next_prepare(small_tree):
+    prepare("librivad-small", 1)
+    out = prepared_dir("librivad-small")
+    (out / "labels.parquet").unlink()
+    (out / "labels.parquet.tmp").write_bytes(b"garbage")
+    before = file_sha256(out / "manifest.parquet")
+    prepare("librivad-small", 1)
+    assert sorted(p.name for p in out.iterdir()) == ["labels.parquet", "manifest.parquet"]
+    assert pl.read_parquet(out / "labels.parquet")["file_id"].n_unique() == manifest_of("librivad-small").height
+    assert file_sha256(out / "manifest.parquet") == before
+    seen = [(out / name).stat().st_mtime_ns for name in ("labels.parquet", "manifest.parquet")]
+    content = (out / "labels.parquet").read_bytes()
+    prepare("librivad-small", 1)  # both exist: nothing is rewritten
+    assert [(out / name).stat().st_mtime_ns for name in ("labels.parquet", "manifest.parquet")] == seen
+    assert (out / "labels.parquet").read_bytes() == content
+
+
+@pytest.mark.parametrize("dataset", ["librivad-medium", "openvad-medium"])
+def test_only_librivad_small_gets_missing_labels_from_prepare(published, decoded, monkeypatch, dataset):
+    prepare(dataset, 1)
+    out = prepared_dir(dataset)
+    (out / "labels.parquet").unlink()
+    monkeypatch.setattr(prep, "_small_labels", lambda raw, manifest: pytest.fail("labels of an accuracy dataset"))
+    prepare(dataset, 1)
+    assert sorted(p.name for p in out.iterdir()) == ["manifest.parquet"]  # delete both by hand, as score says
+
+
+def test_a_label_of_the_wrong_length_is_an_error(small_share, decoded, monkeypatch):
+    monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.0)])
+    monkeypatch.setattr(
+        prep, "small_label_frames", lambda raw, file_id, n_samples: np.zeros(frame_count(n_samples) - 1, np.uint8)
+    )
+    with pytest.raises(ValueError, match=re.escape(f"{SMALL_PLAIN}: 99 label frames")):
+        prepare("librivad-small", 1)
+    assert sorted(prepared_dir("librivad-small").glob("*")) == []  # no labels, no manifest, no temporary file
 
 
 def test_the_cache_holds_float32_wav_files_of_the_samples(published, decoded):

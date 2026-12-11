@@ -24,6 +24,7 @@ from openvad_train.dataset.audio import SHORTFALL_LIMIT, load_audio
 from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME, SAMPLES_PER_MS, frame_count
 from openvad_train.dataset.schema import Clip
 from openvad_train.raw import file_hash, raw_digest, raw_dir, write_text_atomic
+from openvad_train.sources.librivad import adapter as librivad
 from openvad_train.sources.librivad import adapter_small
 
 
@@ -323,6 +324,45 @@ def _write_labels(path: Path, rows: pl.DataFrame) -> None:
     _write_parquet_atomic(frame, path)
 
 
+def small_label_frames(raw: Path, file_id: str, n_samples: int) -> np.ndarray:
+    """The label of every frame of one `librivad-small` file, 1 for speech and 0 else, by the rule of training. This is
+    the one place that reads a label file; the tests replace it.
+    """
+    clip = Clip(
+        clip_id=file_id,
+        source="librivad-small",
+        language="en",
+        speaker=None,
+        split="test",
+        path="",
+        offset_s=0.0,
+        duration_s=n_samples / SAMPLE_RATE,
+        licence="CC BY-NC-SA 4.0",
+        transcript=None,
+    )  # the label of a clip is found by its id alone
+    return librivad.frame_labels(librivad.label_of_clip(adapter_small._labels(raw), clip), n_samples)
+
+
+def _small_labels(raw: Path, manifest: pl.DataFrame) -> pl.DataFrame:
+    """The labels of the files of `manifest` in the layout of `labels.parquet`: no frame is a competing talker's."""
+    ids, labels = [], []
+    for file_id, n_samples, n_frames in manifest.sort("file_id").select("file_id", "n_samples", "n_frames").iter_rows():
+        frames = small_label_frames(raw, file_id, n_samples)
+        if len(frames) != n_frames:
+            raise ValueError(f"{file_id}: {len(frames)} label frames for the {n_frames} frames of the manifest")
+        ids.append(file_id)
+        labels.append(frames)
+    lengths = [len(frames) for frames in labels]
+    return pl.DataFrame(
+        {
+            "file_id": pl.Series(ids, dtype=pl.String).gather(np.repeat(np.arange(len(ids)), lengths)),
+            "frame": pl.Series(np.concatenate([np.arange(n, dtype=np.int32) for n in lengths]), dtype=pl.Int32),
+            "label": pl.Series(np.concatenate(labels), dtype=pl.UInt8),
+            "competing": pl.Series(np.zeros(sum(lengths), dtype=bool), dtype=pl.Boolean),
+        }
+    )
+
+
 def _manifest(dataset: str, rows: pl.DataFrame, found: dict[str, tuple[int, str]]) -> pl.DataFrame:
     records = []
     for row in rows.iter_rows(named=True):
@@ -355,7 +395,10 @@ def _manifest(dataset: str, rows: pl.DataFrame, found: dict[str, tuple[int, str]
 
 
 def prepare(dataset: str, workers: int) -> None:
-    """Fill the local audio cache of `dataset` and, on the first run, write its labels and then its manifest."""
+    """Fill the local audio cache of `dataset` and, on the first run, write its labels and then its manifest. A
+    `librivad-small` whose manifest has no labels (the share before labels existed, or a fill that died between the two
+    writes) gets only its labels; its manifest is never rewritten.
+    """
     if dataset not in DATASETS:
         raise ValueError(f"unknown dataset {dataset!r}, expected one of {tuple(DATASETS)}")
     if workers < 1:
@@ -413,7 +456,12 @@ def prepare(dataset: str, workers: int) -> None:
         out.mkdir(parents=True, exist_ok=True)
         if dataset in ACCURACY_DATASETS:
             _write_labels(out / "labels.parquet", rows)
-        _write_parquet_atomic(_manifest(dataset, rows, found), manifest_path, {DIGEST_KEY: digest})
+        manifest = _manifest(dataset, rows, found)
+        if dataset == "librivad-small":
+            _write_parquet_atomic(_small_labels(raw_dir(dataset), manifest), out / "labels.parquet")
+        _write_parquet_atomic(manifest, manifest_path, {DIGEST_KEY: digest})
+    elif dataset == "librivad-small" and not (out / "labels.parquet").is_file():
+        _write_parquet_atomic(_small_labels(raw_dir(dataset), known), out / "labels.parquet")
     if cached is None and recorded == digest:
         # a cache that held audio before, checked against a manifest of these sources; a manifest without the digest
         # vouches for nothing, so that pair stays unmarked until a manifest with the key exists

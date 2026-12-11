@@ -95,6 +95,10 @@ bench-fetch system:
 bench-verify system *args:
     uv run python -m openvad_bench verify {{system}} {{args}}
 
+# compare the librivad-vit AUC on librivad-small per noise and SNR with the LibriVAD paper's Table 11(a) (see docs/project/spec/benchmark-harness.md)
+bench-check-librivad *args:
+    uv run python -m openvad_bench check-librivad {{args}}
+
 # lock-check, lint and test every benchmark adapter in its own environment; needs the fetched weights (not part of `just check`)
 check-adapters:
     #!/usr/bin/env bash

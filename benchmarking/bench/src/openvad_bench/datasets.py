@@ -23,7 +23,7 @@ DATASETS: dict[str, Dataset] = {
     for d in (
         Dataset("librivad-medium", "librivad-medium", 16_000, "16k", True, True),
         Dataset("openvad-medium", "openvad-medium", 16_000, "16k", True, True),
-        Dataset("librivad-small", "librivad-small", 16_000, "16k", False, False),
+        Dataset("librivad-small", "librivad-small", 16_000, "16k", True, False),
     )
 }
 # fixed at import and bound by name in `__main__`, `speed` and `prepare`: a test that needs other values patches the
