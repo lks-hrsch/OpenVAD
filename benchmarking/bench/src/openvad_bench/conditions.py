@@ -18,8 +18,8 @@ from openvad_train.dataset import narrowband
 from openvad_train.dataset.g711 import require_finite
 
 
-CONDITIONS = ("8k", "tel")  # "16k" is the base itself; "8k-native" is rendered elsewhere
-STOPBAND_EDGE_HZ = 4500  # 4 kHz plus the 500 Hz transition: above it the filter holds 70 dB
+CONDITIONS = ("8k", "tel")  # "16k" is the base itself; "8k-native" is not rendered here
+STOPBAND_EDGE_HZ = 4500  # FS / 2 - EDGE (EDGE = 3500, design_resampler.py): above it the filter holds 70 dB
 RESAMPLER_DELAY_MS = GROUP_DELAY_16K / 16  # 2.0625: the interpolator's delay, the system's latency
 
 

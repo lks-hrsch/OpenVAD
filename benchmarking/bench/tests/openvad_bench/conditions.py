@@ -54,7 +54,7 @@ def test_8k_render_is_the_resampler_advanced_by_the_lag_with_a_zero_tail():
 def test_8k_render_is_silent_above_the_stopband_edge():
     x = np.random.default_rng(0).standard_normal(64_000).astype(np.float32) * 0.1
     y = render(x, "8k", "f/1")
-    assert band_energy(y) / band_energy(x) < 1e-6  # two 70 dB stages; expected about 2e-7
+    assert band_energy(y) / band_energy(x) < 1e-6  # two 70 dB stages; measured about 2e-8
     assert 0.95 < band_energy(y, 0, 3000) / band_energy(x, 0, 3000) < 1.05
 
 
@@ -89,7 +89,11 @@ def test_non_finite_audio_is_an_error_short_or_long(condition, length, bad):
 
 
 def test_full_scale_audio_renders_finite_float32_of_the_inputs_length_in_tel():
-    x = np.tile(np.array([1.0, -1.0, 1.5, -1.5, 0.0], np.float32), 800)  # the G.711 round trip clips beyond [-1, 1]
+    # A sustained over-range square wave survives the decimator, so G.711 clips it at 1.0 before the interpolator.
+    x = np.tile(np.repeat(np.array([1.5, -1.5], np.float32), 160), 6)
     y = render(x, "tel", "f/1")
     assert (y.shape, y.dtype) == (x.shape, np.float32)
     assert np.isfinite(y).all()
+    unclipped = np.abs(render(x, "8k", "f/1")[200:-200]).max()
+    assert unclipped > 1.5  # measured 1.74: the premise, the decimated wave is over range
+    assert np.abs(y[200:-200]).max() < 1.3  # measured 1.20: the interpolator rings about 20 % over the clipped 1.0
