@@ -330,6 +330,24 @@ def test_score_run_strata_for_librivad(tmp_path):
     assert (rows[("snr_db", "-5")]["n_files"], rows[("concat", "plain")]["n_files"]) == (18, 54)
 
 
+def test_every_stratum_row_carries_its_speech_prior(tmp_path):
+    # Noise1 files are longer, so that the strata do not all share one prior: 20 speech frames in 39 scored for
+    # Babble, in 59 for Noise1 (the last frame of a file is masked); 4 files each, so all: 160 in 156 + 236
+    files = librivad_files(("Babble",), (0, 5)) + librivad_files(("Noise1",), (0, 5), n_frames=60)
+    frame = run_and_score(tmp_path, "librivad-medium", files, perfect, make_row("silero"))
+    prepared = load_prepared("librivad-medium")
+    in_stratum = {(s.kind, s.value): s.files[prepared.frame_file] for s in strata(prepared)}
+    rows = by_stratum(frame.filter(pl.col("collar_s") == 0.0))
+    assert {kind for kind, _ in rows} >= {"all", "noise"}  # the loop below is not empty
+
+    for key, row in rows.items():
+        label = prepared.label[in_stratum[key]]
+        assert 0 < row["prior"] < 1, key
+        assert row["prior"] == pytest.approx((label == 1).sum() / (label != 2).sum()), key
+    assert rows[("all", "all")]["prior"] == pytest.approx(160 / 392)
+    assert (rows[("noise", "Babble")]["prior"], rows[("noise", "Noise1")]["prior"]) == pytest.approx((20 / 39, 20 / 59))
+
+
 def errors_by_stratum(file: FakeFile) -> np.ndarray:
     # silence 0.1 and speech 0.9, but: the -5 dB files score speech frames 10 to 14 only 0.6, and the concatenated
     # files score silence frames 40 to 43 (too short to be a detection) 0.85
