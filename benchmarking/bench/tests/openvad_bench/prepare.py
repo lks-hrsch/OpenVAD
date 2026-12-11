@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import shutil
+import sys
+import types
 import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -18,10 +20,10 @@ import pytest
 import soundfile as sf
 
 import openvad_bench.prepare as prep
+from openvad_bench import datasets
+from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import (
-    ACCURACY_DATASETS,
-    DATASETS,
     cache_relpath,
     competing_frames,
     librivad_strata,
@@ -34,11 +36,6 @@ from openvad_bench_driver import samples_sha256
 from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.schema import Clip, Split
 from openvad_train.raw import MANIFEST, raw_dir
-
-
-def test_dataset_names():
-    assert DATASETS == ("librivad-medium", "openvad-medium", "librivad-small")
-    assert ACCURACY_DATASETS == ("librivad-medium", "openvad-medium")
 
 
 def test_cache_path_is_16_hex_of_the_file_id_hash():
@@ -1029,6 +1026,21 @@ def test_unknown_dataset_and_workers_are_refused(share):
         prepare("librivad-large", 1)
     with pytest.raises(ValueError, match="at least 1"):
         prepare("librivad-medium", 0)
+
+
+def test_prepare_dispatches_to_the_registered_preparer(monkeypatch):
+    calls = []
+    module = types.ModuleType("fake_preparer")
+    monkeypatch.setattr(module, "prepare", lambda dataset, workers: calls.append((dataset, workers)), raising=False)
+    monkeypatch.setitem(sys.modules, "fake_preparer", module)
+    monkeypatch.setitem(
+        datasets.DATASETS,
+        "librivad-medium-8k",
+        Dataset("librivad-medium-8k", "librivad-medium", 8_000, "8k", True, False),
+    )
+    monkeypatch.setitem(datasets.PREPARERS, "librivad-medium-8k", "fake_preparer")
+    prepare("librivad-medium-8k", 3)
+    assert calls == [("librivad-medium-8k", 3)]
 
 
 def test_a_dataset_without_rows_is_refused_and_nothing_is_written(small_share, monkeypatch):

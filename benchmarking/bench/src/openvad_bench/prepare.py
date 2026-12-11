@@ -6,6 +6,7 @@
 """Dataset preparation: the manifest and labels on the share, and the local audio cache."""
 
 import hashlib
+import importlib
 import logging
 import multiprocessing
 import os
@@ -16,6 +17,7 @@ import numpy as np
 import polars as pl
 import soundfile as sf
 
+from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir
 from openvad_bench_driver import samples_sha256
 from openvad_train.dataset.audio import SHORTFALL_LIMIT, load_audio
@@ -28,8 +30,6 @@ from openvad_train.sources.librivad import adapter_small
 log = logging.getLogger(__name__)
 
 
-DATASETS = ("librivad-medium", "openvad-medium", "librivad-small")
-ACCURACY_DATASETS = DATASETS[:2]
 LIBRIVAD_SOURCES = ("librivad", "librivad-small")
 ITEM_ROWS = 256
 PROCESSED = "datasets/processed/openvad-v1"
@@ -346,9 +346,11 @@ def _manifest(dataset: str, rows: pl.DataFrame, found: dict[str, tuple[int, str]
 def prepare(dataset: str, workers: int) -> None:
     """Fill the local audio cache of `dataset` and, on the first run, write its labels and then its manifest."""
     if dataset not in DATASETS:
-        raise ValueError(f"unknown dataset {dataset!r}, expected one of {DATASETS}")
+        raise ValueError(f"unknown dataset {dataset!r}, expected one of {tuple(DATASETS)}")
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")
+    if dataset in PREPARERS:
+        return importlib.import_module(PREPARERS[dataset]).prepare(dataset, workers)
     digest = source_digest(dataset)
     out = prepared_dir(dataset)
     manifest_path = out / "manifest.parquet"

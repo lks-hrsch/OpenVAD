@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from openvad_bench import schedule, systems, topology
+from openvad_bench.datasets import ACCURACY_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, timing_dir
-from openvad_bench.prepare import ACCURACY_DATASETS
 from openvad_bench.systems import Row
 from openvad_bench.topology import Core
 

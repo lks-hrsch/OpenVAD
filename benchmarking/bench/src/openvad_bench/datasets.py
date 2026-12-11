@@ -1,0 +1,41 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""The registry of benchmark datasets: what each one is, whether it is scored, and who prepares it."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Dataset:
+    name: str
+    family: str  # the base dataset whose strata, BG-FAR and notes it uses (its own name for a base)
+    rate: int  # 16_000 or 8_000: the sample rate of the audio the systems are fed
+    condition: str  # "16k" | "8k" | "tel" | "8k-native"
+    scored: bool  # has a labels.parquet; `run --dataset` accepts it
+    accuracy: bool  # in the selection of a bare `just bench`
+
+
+DATASETS: dict[str, Dataset] = {
+    d.name: d
+    for d in (
+        Dataset("librivad-medium", "librivad-medium", 16_000, "16k", True, True),
+        Dataset("openvad-medium", "openvad-medium", 16_000, "16k", True, True),
+        Dataset("librivad-small", "librivad-small", 16_000, "16k", False, False),
+    )
+}
+# fixed at import: a test that adds a dataset patches these two as well where it needs them
+SCORED_DATASETS = tuple(n for n, d in DATASETS.items() if d.scored)
+ACCURACY_DATASETS = tuple(n for n, d in DATASETS.items() if d.accuracy)
+# dataset name -> importable module with `prepare(dataset: str, workers: int) -> None`; the three bases are built by
+# `openvad_bench.prepare.prepare` itself
+PREPARERS: dict[str, str] = {}
+
+
+def family(name: str) -> str:
+    """The base dataset whose strata and notes `name` uses."""
+    if name not in DATASETS:
+        raise ValueError(f"unknown dataset {name!r}, expected one of {tuple(DATASETS)}")
+    return DATASETS[name].family

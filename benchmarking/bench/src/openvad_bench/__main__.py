@@ -15,8 +15,8 @@ from contextlib import suppress
 from pathlib import Path
 
 from openvad_bench import prepare, schedule, score, speed, systems, topology
+from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
-from openvad_bench.prepare import ACCURACY_DATASETS, DATASETS
 from openvad_bench_driver.digest import file_sha256
 from openvad_bench_driver.machine import machine_record
 
@@ -240,7 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--runs", type=int, help="timed runs per unit (with --speed; default 10)")
 
     p = sub.add_parser("prepare", help="write the manifest, labels and audio cache of a dataset")
-    p.add_argument("dataset", choices=DATASETS)
+    p.add_argument("dataset", choices=tuple(DATASETS))
     p.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
 
     p = sub.add_parser("fetch", help="download the pinned weights of a row")
@@ -249,11 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("verify", help="check that a row's end_sample is honest on real audio")
     p.add_argument("row")
     p.add_argument("--files", type=int, default=10)
-    p.add_argument("--dataset", choices=DATASETS, default=VERIFY_DATASET)
+    p.add_argument("--dataset", choices=tuple(DATASETS), default=VERIFY_DATASET)
 
     p = sub.add_parser("run", help="predict, then score, every row on the accuracy datasets")
     selection(p)
-    p.add_argument("--dataset", action="append", choices=ACCURACY_DATASETS, help="default: both accuracy datasets")
+    p.add_argument("--dataset", action="append", choices=SCORED_DATASETS, help="default: both accuracy datasets")
     p.add_argument("--force", action="store_true", help="discard the finished and partial runs of the selection")
     p.add_argument("--jobs", type=int, help="at most this many jobs at once (default: one per physical core)")
     p.add_argument("--speed", action="store_true", help="run the speed campaign instead (same as `speed`)")
