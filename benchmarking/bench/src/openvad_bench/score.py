@@ -133,7 +133,8 @@ def load_prepared(dataset: str) -> Prepared:
         )
     manifest = pl.read_parquet(directory / "manifest.parquet").sort("file_id")
     labels = pl.read_parquet(directory / "labels.parquet").sort("file_id", "frame")
-    # prepare keeps the labels while a manifest exists, so running it again alone would change nothing
+    # prepare writes missing labels for `librivad-small` only; for the others it keeps the labels while a manifest
+    # exists, so running it again alone would change nothing
     delete = f"{directory} and {cache_dir() / dataset}"
     rebuild = f"to rebuild, delete {delete} by hand and run: just bench-prepare {dataset}"
     lengths = labels.group_by("file_id", maintain_order=True).agg(pl.len().alias("n"))

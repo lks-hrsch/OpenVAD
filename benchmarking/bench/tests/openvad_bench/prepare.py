@@ -745,6 +745,16 @@ def test_an_interrupted_label_fill_is_repaired_by_the_next_prepare(small_tree):
     assert (out / "labels.parquet").read_bytes() == content
 
 
+@pytest.mark.parametrize("dataset", ["librivad-medium", "openvad-medium"])
+def test_only_librivad_small_gets_missing_labels_from_prepare(published, decoded, monkeypatch, dataset):
+    prepare(dataset, 1)
+    out = prepared_dir(dataset)
+    (out / "labels.parquet").unlink()
+    monkeypatch.setattr(prep, "_small_labels", lambda raw, manifest: pytest.fail("labels of an accuracy dataset"))
+    prepare(dataset, 1)
+    assert sorted(p.name for p in out.iterdir()) == ["manifest.parquet"]  # delete both by hand, as score says
+
+
 def test_a_label_of_the_wrong_length_is_an_error(small_share, decoded, monkeypatch):
     monkeypatch.setattr(prep, "small_clips", lambda raw: [small_clip(SMALL_PLAIN, 1.0)])
     monkeypatch.setattr(

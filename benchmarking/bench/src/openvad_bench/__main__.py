@@ -100,9 +100,11 @@ def _score(datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order:
     for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
         finished = [job for job in jobs if job.dataset == dataset and job.finished]
         path = prepared_dir(dataset) / "labels.parquet"
-        if not path.is_file():  # `prepare` writes labels only along with a new manifest
+        if not path.is_file():  # `prepare` repairs missing labels of `librivad-small` only, else with a new manifest
             if not finished:
                 continue
+            if dataset == "librivad-small":  # its manifest stays: `prepare` writes only the labels
+                raise SystemExit(f"{dataset}: no labels.parquet; run: just bench-prepare {dataset}")
             raise SystemExit(
                 f"{dataset}: no labels.parquet; to rebuild, delete {prepared_dir(dataset)} and {cache_dir() / dataset} "
                 f"by hand and run: just bench-prepare {dataset}"

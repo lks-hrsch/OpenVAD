@@ -562,6 +562,17 @@ def test_missing_labels_name_the_rebuild(monkeypatch, tmp_path):
         cli.main(["run", "--system", "silero", "--dataset", "librivad-medium"])
 
 
+def test_missing_labels_of_librivad_small_are_repaired_by_prepare_not_rebuilt(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path)
+    for dataset in ("librivad-small", "librivad-medium"):
+        (prepared_dir(dataset) / "labels.parquet").unlink()
+    with pytest.raises(SystemExit) as small:
+        cli.main(["run", "--system", "silero", "--dataset", "librivad-small", "--chunk-ms", "32"])
+    assert str(small.value) == "librivad-small: no labels.parquet; run: just bench-prepare librivad-small"
+    with pytest.raises(SystemExit, match=r"no labels\.parquet; .*delete .* by hand"):
+        cli.main(["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"])
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
 def test_python_m_prepare_runs_a_spawn_pool(tmp_path):
     n_samples = 16_000
