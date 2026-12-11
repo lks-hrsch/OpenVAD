@@ -1,0 +1,243 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Simsamu as a benchmark dataset: simulated emergency calls (native 8 kHz) upsampled to 16 kHz, with a role per frame.
+
+Layout of the fetch: `metadata.csv` at the root of the raw tree and `<recording>/<recording>.{m4a,rttm}` below it (the
+fetcher mirrors the Hugging Face tree; `prepare` is the one place that layout is written down).
+
+Roles: `metadata.csv` has the columns `METADATA_COLUMNS`. `medecin` is the regulator, `patient` the caller: one speaker
+id or two joined by `-`, and both are the caller. A recording that is not in the file, an empty field, a speaker in both
+roles, and an RTTM speaker with no role are each a `ValueError` naming the recording; nothing is guessed. Assumption,
+not verified against a real RTTM: the speaker labels of the RTTM are the same ids as those of `metadata.csv`, so
+`prepare` validates every recording before anything is decoded or written, and fails at once if they are not.
+
+A frame is speech when the turns cover more than half of it; Simsamu stays turn-level, with no gap rule. Its `stratum`
+is the role with the larger share of the frame (a tie goes to the first of `ROLES`), `both` when any millisecond is
+covered by the two roles, and empty for a frame that is not speech. The `collar` column marks the frames within
+`COLLAR_MS` of a turn boundary, for the second scoring pass; the labels themselves carry no mask.
+
+The audio is decoded to 8 kHz by ffmpeg and upsampled by the one OpenVAD interpolator, advanced by its group delay so
+the labels line up. That delay is the system's latency and is recorded once as `resampler_delay_ms`.
+"""
+
+import csv
+import hashlib
+import subprocess
+from pathlib import Path
+
+import numpy as np
+
+from openvad_bench.conditions import RESAMPLER_DELAY_MS, openvad_rs_version
+from openvad_bench.datasets import INTERPOLATE_2X, RESAMPLER_DELAY_KEY, UPSAMPLING_KEY
+from openvad_bench.derived import Built, build
+from openvad_rs import GROUP_DELAY_16K, interpolate_2x
+from openvad_train.dataset.labels import FRAME_MS, SAMPLES_PER_MS, rasterise
+from openvad_train.raw import raw_digest, raw_dir
+
+
+DATASET = "simsamu"
+ROLES = ("caller", "regulator")  # the order of a tie; the strata are these and "both"
+BOTH = "both"
+COLLAR_MS = 250
+DECODE_ARGS = ("-ac", "1", "-ar", "8000", "-f", "f32le")
+METADATA_COLUMNS = ("rec_name", "medecin", "patient")
+FFMPEG_KEY = "ffmpeg_version"  # the manifest's key-value metadata, beside UPSAMPLING_KEY and RESAMPLER_DELAY_KEY
+RTTM_FIELDS = 10
+
+
+def read_turns(rttm_text: str) -> list[tuple[int, int, str]]:
+    """The turns of an RTTM as `(start_ms, end_ms, speaker)`, in file order.
+
+    A row that is not a `SPEAKER` row of `RTTM_FIELDS` fields with a number as start and duration is a `ValueError`
+    with its line (a blank line counts).
+    """
+    turns = []
+    for number, line in enumerate(rttm_text.splitlines(), 1):
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != RTTM_FIELDS:
+            raise ValueError(f"line {number}: {len(fields)} fields, expected {RTTM_FIELDS}: {line!r}")
+        if fields[0] != "SPEAKER":
+            raise ValueError(f"line {number}: the type is {fields[0]!r}, expected 'SPEAKER'")
+        try:
+            start, duration = (round(float(fields[i]) * 1000) for i in (3, 4))
+        except ValueError:
+            raise ValueError(f"line {number}: the start or duration is not a number: {line!r}") from None
+        if start < 0 or duration < 0:
+            raise ValueError(f"line {number}: a negative start or duration: {line!r}")
+        turns.append((start, start + duration, fields[7]))
+    return turns
+
+
+def roles_of(metadata_csv: str, recording: str) -> dict[str, str]:
+    """`{speaker: "caller" | "regulator"}` of `recording`, from the text of `metadata.csv`.
+
+    `ValueError` for a header other than `METADATA_COLUMNS`, a row of another width, a recording with no row or more
+    than one, an empty field, and a speaker that is both the regulator and a caller.
+    """
+    reader = csv.reader(metadata_csv.splitlines())
+    if tuple(next(reader, ())) != METADATA_COLUMNS:
+        raise ValueError(f"metadata.csv: the header is not {','.join(METADATA_COLUMNS)}")
+    rows = []
+    for row in reader:
+        if not row:
+            continue
+        if len(row) != len(METADATA_COLUMNS):
+            width = len(METADATA_COLUMNS)
+            raise ValueError(f"metadata.csv line {reader.line_num}: {len(row)} fields, expected {width}")
+        if row[0].strip() == recording:
+            rows.append(row)
+    if not rows:
+        raise ValueError(f"{recording}: not in metadata.csv")
+    if len(rows) > 1:
+        raise ValueError(f"{recording}: {len(rows)} rows in metadata.csv, expected one")
+    regulator = rows[0][1].strip()
+    callers = [speaker.strip() for speaker in rows[0][2].split("-")]
+    if not regulator or not all(callers):
+        raise ValueError(f"{recording}: an empty speaker in metadata.csv ({rows[0][1:]})")
+    for speaker in callers:
+        if speaker == regulator:
+            raise ValueError(f"{recording}: speaker {speaker!r} is in both roles in metadata.csv")
+    return {regulator: "regulator", **dict.fromkeys(callers, "caller")}
+
+
+def turns_by_role(
+    recording: str, turns: list[tuple[int, int, str]], roles: dict[str, str]
+) -> dict[str, list[tuple[int, int]]]:
+    """The `(start_ms, end_ms)` turns of every role in `ROLES`; a speaker without a role is a `ValueError`."""
+    by_role: dict[str, list[tuple[int, int]]] = {role: [] for role in ROLES}
+    for start, end, speaker in turns:
+        if speaker not in roles:
+            raise ValueError(
+                f"{recording}: the RTTM speaker {speaker!r} has no role in metadata.csv, only {list(roles)}"
+            )
+        by_role[roles[speaker]].append((start, end))
+    return by_role
+
+
+def frame_roles(turns: dict[str, list[tuple[int, int]]], n_samples: int) -> tuple[np.ndarray, np.ndarray]:
+    """`(labels, roles)` of the 10 ms frames of `n_samples` 16 kHz samples, from the turns of each role in `ROLES`.
+
+    The labels are uint8, 0 or 1 (never 2): the union of the turns through `rasterise`. The roles are strings, empty for
+    a frame that is not speech. Per millisecond, so a handover inside a frame goes to the larger share.
+    """
+    if unknown := sorted(set(turns) - set(ROLES)):
+        raise ValueError(f"unknown roles {unknown}, expected {ROLES}")
+    labels = rasterise([span for spans in turns.values() for span in spans], [], n_samples)
+    n_frames = len(labels)
+    n_ms = n_frames * FRAME_MS
+    real_ms = min(-(-n_samples // SAMPLES_PER_MS), n_ms)  # the milliseconds that hold audio
+    covered = np.zeros((len(ROLES), n_ms), dtype=bool)
+    for i, role in enumerate(ROLES):
+        for start, end in turns.get(role, []):
+            lo, hi = (min(max(t, 0), real_ms) for t in (start, end))
+            covered[i, lo:hi] = True
+    share = covered.reshape(len(ROLES), n_frames, FRAME_MS).sum(axis=2)
+    overlap = (covered.sum(axis=0) > 1).reshape(n_frames, FRAME_MS).any(axis=1)
+    roles = np.where(overlap, BOTH, np.array(ROLES)[share.argmax(axis=0)])  # argmax: the first wins a tie
+    return labels, np.where(labels == 1, roles, "")
+
+
+def collar_frames(turns: dict[str, list[tuple[int, int]]], n_samples: int) -> np.ndarray:
+    """True for the frames that a `COLLAR_MS` interval around any turn start or end touches."""
+    edges = [edge for spans in turns.values() for span in spans for edge in span]
+    return rasterise([], [(edge - COLLAR_MS, edge + COLLAR_MS) for edge in edges], n_samples) == 2
+
+
+def decode_8k(path: Path) -> np.ndarray:
+    """`path` as float32 mono at 8 kHz (ffmpeg downmixes and resamples)."""
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), *DECODE_ARGS, "pipe:1"]
+    out = subprocess.run(cmd, check=True, capture_output=True).stdout
+    return np.frombuffer(out, dtype="<f4").astype(np.float32)  # a copy: aligned, writable and native-endian
+
+
+def to_16k(audio_8k: np.ndarray) -> np.ndarray:
+    """`audio_8k` through the interpolator, advanced by its group delay: twice the length, aligned to the labels."""
+    up = interpolate_2x(np.ascontiguousarray(audio_8k, np.float32))
+    out = np.zeros_like(up)  # the tail, and everything for audio not longer than the delay, is zero
+    out[: max(len(up) - GROUP_DELAY_16K, 0)] = up[GROUP_DELAY_16K:]
+    return out
+
+
+def ffmpeg_version() -> str:
+    """The first line of `ffmpeg -version`."""
+    return subprocess.run(["ffmpeg", "-version"], check=True, capture_output=True, text=True).stdout.splitlines()[0]
+
+
+def source_digest() -> str:
+    """SHA-256 hex over the fetched tree, the ffmpeg version, the decode arguments and the openvad-rs version."""
+    text = f"{raw_digest(raw_dir(DATASET))}\n{ffmpeg_version()}\n{' '.join(DECODE_ARGS)}\n{openvad_rs_version()}"
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _make(job: tuple[str, str, dict[str, list[tuple[int, int]]]]) -> Built:
+    """Decode and upsample one recording and label its frames; module level for the pool."""
+    recording, path, turns = job
+    audio = to_16k(decode_8k(Path(path)))
+    labels, roles = frame_roles(turns, len(audio))
+    file_id = f"{DATASET}/{recording}"
+    return Built(
+        audio=audio,
+        record={
+            "file_id": file_id,
+            "n_frames": len(labels),
+            "unit": f"{DATASET}:{recording}",
+            "source": DATASET,
+            "condition": "as_is",
+            "noise": None,
+            "snr_db": None,
+            "concat": None,
+        },
+        labels={
+            "file_id": file_id,
+            "labels": labels.tolist(),
+            "segments": None,
+            "codec_delay_ms": 0,
+            "stratum": roles.tolist(),
+            "collar": collar_frames(turns, len(audio)).tolist(),
+        },
+    )
+
+
+def prepare(dataset: str, workers: int) -> None:
+    """Build `simsamu` from the fetched tree: one unit per recording that has audio.
+
+    Every recording's roles and turns are resolved here, before `build` decodes anything, so a metadata or RTTM that
+    does not fit stops the run with nothing written.
+    """
+    if dataset != DATASET:
+        raise ValueError(f"{dataset!r} is not {DATASET!r}")
+    raw = raw_dir(DATASET)
+    if not (raw / "metadata.csv").is_file():
+        raise FileNotFoundError(f"{raw / 'metadata.csv'} is missing: run `just fetch simsamu`")
+    metadata = (raw / "metadata.csv").read_text()
+    recordings = sorted({path.parent.name for path in raw.glob("*/*.m4a")})
+    if not recordings:
+        raise FileNotFoundError(f"no recording below {raw}: run `just fetch simsamu`")
+    items = []
+    for recording in recordings:
+        audio, rttm = (raw / recording / f"{recording}.{suffix}" for suffix in ("m4a", "rttm"))
+        for path in (audio, rttm):
+            if not path.is_file():
+                raise FileNotFoundError(f"{path} is missing: run `just fetch simsamu`")
+        try:
+            turns = read_turns(rttm.read_text())
+        except ValueError as error:
+            raise ValueError(f"{rttm}: {error}") from None
+        items.append((recording, str(audio), turns_by_role(recording, turns, roles_of(metadata, recording))))
+    build(
+        DATASET,
+        source_digest(),
+        items,
+        _make,
+        workers,
+        metadata={
+            FFMPEG_KEY: ffmpeg_version(),
+            UPSAMPLING_KEY: INTERPOLATE_2X,
+            RESAMPLER_DELAY_KEY: repr(RESAMPLER_DELAY_MS),
+        },
+    )
