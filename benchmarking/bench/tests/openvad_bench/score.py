@@ -688,6 +688,61 @@ def test_markdown_marks_non_causal_and_prints_na():
     assert "## Onset and offset delays" in lines
 
 
+def test_a_16k_table_has_no_resampler_column():
+    frame = results_frame([rich_row("silero", 512)])
+    assert "Resampler delay" not in render_markdown("librivad-medium", frame)
+    with pytest.raises(ValueError, match="unknown dataset"):
+        render_markdown("not-registered", frame)
+
+
+def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
+    header = "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | Latency (ms) |"
+    for condition, dataset in (("8k", "librivad-medium-8k"), ("tel", "librivad-medium-tel")):
+        monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 8_000, condition, True, False))
+        frame = results_frame(
+            [
+                rich_row("silero", 512, dataset=dataset, resampler_delay_ms=2.0625),
+                rich_row("pyannote", None, causal=False, dataset=dataset),
+            ]
+        )
+        lines = render_markdown(dataset, frame, order=["silero", "pyannote"]).splitlines()
+        start = lines.index(f"{header} Resampler delay (ms) |")
+        assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        assert lines[start + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 32.0 | 2.0625 |"
+        assert lines[start + 3] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | n/a | 0 |"
+    native = "librivad-medium-8k-native"
+    monkeypatch.setitem(DATASETS, native, Dataset(native, "librivad-medium", 8_000, "8k-native", True, False))
+    lines = render_markdown(native, results_frame([rich_row("silero", 512, dataset=native)])).splitlines()
+    assert header in lines
+    assert "Resampler delay" not in "\n".join(lines)
+
+
+def test_notes_and_strata_tables_of_a_condition_follow_its_base(monkeypatch):
+    _register_derived_datasets(monkeypatch)
+
+    def render(dataset: str, *extra: dict[str, Any]) -> str:
+        rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
+        return render_markdown(dataset, results_frame([*rows, *extra]))
+
+    competing: dict[str, Any] = {"bg_far": 0.5, "competing_miss": 0.25}
+    noise = rich_row("silero", 512, dataset="librivad-medium-8k", kind="noise", stratum="Babble")
+    librivad = render("librivad-medium-8k", noise)
+    openvad = render(  # a noise row it must not tabulate: the per-stratum tables are the LibriVAD base's
+        "openvad-medium-tel",
+        rich_row("silero", 512, dataset="openvad-medium-tel", kind="competing", stratum="competing", **competing),
+        rich_row("silero", 512, dataset="openvad-medium-tel", kind="noise", stratum="Babble"),
+    )
+    assert "## AUC by noise" in librivad.splitlines()
+    assert NOTE_LIBRIVAD_INTERVALS in librivad
+    assert "## Competing talker" not in librivad
+    for note in (NOTE_TASK_DIFFERENCE, NOTE_BG_FAR):
+        assert note in openvad
+        assert note not in librivad
+    assert "## Competing talker" in openvad.splitlines()
+    assert NOTE_LIBRIVAD_INTERVALS not in openvad
+    assert "## AUC by noise" not in openvad
+
+
 def test_markdown_boundary_table():
     boundary = {
         "onset_median_ms": 30.0, "onset_p90_ms": 80.0, "offset_median_ms": -10.0, "offset_p90_ms": 120.0,

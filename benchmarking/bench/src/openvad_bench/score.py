@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from openvad_bench import bootstrap, boundaries, metrics
-from openvad_bench.datasets import family
+from openvad_bench.datasets import DATASETS, family
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.systems import Row
 from openvad_bench_driver.digest import file_sha256
@@ -510,6 +510,7 @@ _STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
 def render_markdown(
     dataset: str, frame: pl.DataFrame, order: Sequence[str] = (), *, resamples: int = bootstrap.RESAMPLES
 ) -> str:
+    base = family(dataset)  # an unregistered name is an error here, before anything is rendered
     rows = _sorted_rows(frame, order)
     overall = [r for r in rows if r["stratum_kind"] == "all"]
     lines = [
@@ -518,8 +519,10 @@ def render_markdown(
         "Scored at each system's default threshold on the raw speech_prob; intervals are 95% bootstrap intervals over "
         f"units ({resamples:,} resamples, seed {bootstrap.SEED}).",
     ]
+    narrowband = DATASETS[dataset].condition in ("8k", "tel")  # the 2:1 resampler's delay only exists there
     lines += _table(
-        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "Latency (ms)"),
+        ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "Latency (ms)")
+        + (("Resampler delay (ms)",) if narrowband else ()),
         (
             [
                 *_system_cells(r),
@@ -527,6 +530,7 @@ def render_markdown(
                 *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
                 _cell(r["prior"], ".3f"),
                 _cell(r["algorithmic_latency_ms"], ".1f"),
+                *([_cell(r["resampler_delay_ms"], "g")] if narrowband else []),
             ]
             for r in overall
         ),
@@ -537,7 +541,7 @@ def render_markdown(
         ([*_system_cells(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)] for r in overall),
     )
     lines += ["", NOTE_BOUNDARIES]
-    if family(dataset) == "librivad-medium":
+    if base == "librivad-medium":
         for kind, title, value_order in _STRATUM_TABLES:
             of_kind = [r for r in rows if r["stratum_kind"] == kind]
             if not of_kind:
@@ -565,9 +569,9 @@ def render_markdown(
             ([*_system_cells(r), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
         )
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
-    if family(dataset) == "openvad-medium":
+    if base == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
-    if family(dataset) == "librivad-medium":
+    if base == "librivad-medium":
         notes.append(NOTE_LIBRIVAD_INTERVALS)
     if notes:
         lines += ["", "## Notes", "", *(f"- {note}" for note in notes)]
