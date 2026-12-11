@@ -24,6 +24,10 @@ DATASETS: dict[str, Dataset] = {
         Dataset("librivad-medium", "librivad-medium", 16_000, "16k", True, True),
         Dataset("openvad-medium", "openvad-medium", 16_000, "16k", True, True),
         Dataset("librivad-small", "librivad-small", 16_000, "16k", False, False),
+        Dataset("librivad-medium-8k", "librivad-medium", 16_000, "8k", True, False),
+        Dataset("librivad-medium-tel", "librivad-medium", 16_000, "tel", True, False),
+        Dataset("openvad-medium-8k", "openvad-medium", 16_000, "8k", True, False),
+        Dataset("openvad-medium-tel", "openvad-medium", 16_000, "tel", True, False),
     )
 }
 # fixed at import: a test that adds a dataset patches these two as well where it needs them
@@ -31,7 +35,12 @@ SCORED_DATASETS = tuple(n for n, d in DATASETS.items() if d.scored)
 ACCURACY_DATASETS = tuple(n for n, d in DATASETS.items() if d.accuracy)
 # dataset name -> importable module with `prepare(dataset: str, workers: int) -> None`; the three bases are built by
 # `openvad_bench.prepare.prepare` itself
-PREPARERS: dict[str, str] = {}
+PREPARERS: dict[str, str] = {
+    "librivad-medium-8k": "openvad_bench.conditions",
+    "librivad-medium-tel": "openvad_bench.conditions",
+    "openvad-medium-8k": "openvad_bench.conditions",
+    "openvad-medium-tel": "openvad_bench.conditions",
+}
 
 
 def family(name: str) -> str:

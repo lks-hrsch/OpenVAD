@@ -12,10 +12,22 @@ import polars as pl
 import pytest
 
 from adapters_support import write_manifest_stub
+from openvad_bench import __main__ as cli
 from openvad_bench import conditions
 from openvad_bench.conditions import CONDITIONS, STOPBAND_EDGE_HZ, condition_digest, render
+from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import DIGEST_KEY, _read_cached, _write_cached, cache_relpath, missing_cache
+from openvad_bench.prepare import prepare as prepare_dataset
+from openvad_bench.score import (
+    NOTE_BG_FAR,
+    NOTE_LIBRIVAD_INTERVALS,
+    NOTE_TASK_DIFFERENCE,
+    load_prepared,
+    render_markdown,
+    results_frame,
+    strata,
+)
 from openvad_bench_driver import samples_sha256
 from openvad_train.dataset import g711, narrowband
 from prepared_support import librivad_files, openvad_files, write_audio, write_prepared
@@ -452,3 +464,109 @@ def test_split_refuses_a_name_without_a_condition_suffix(name):
 def test_prepare_refuses_no_workers():
     with pytest.raises(ValueError, match="workers must be at least 1, got 0"):
         conditions.prepare("openvad-medium-8k", 0)
+
+
+# the four registered condition datasets
+
+CONDITION_DATASETS = {"librivad-medium-8k", "librivad-medium-tel", "openvad-medium-8k", "openvad-medium-tel"}
+
+
+def result_row(dataset: str, kind: str = "all", stratum: str = "all", **extra) -> dict:
+    """The least a results row needs to be rendered: one causal system, no interval, no boundary delay."""
+    return {
+        "dataset": dataset, "system": "silero", "chunk_samples": 512, "causal": True, "binary": False,
+        "stratum_kind": kind, "stratum": stratum, "run_id": "silero-run", "threshold": 0.5, "prior": 0.5,
+        "algorithmic_latency_ms": 32.0,
+    } | extra  # fmt: skip
+
+
+def test_registered_condition_datasets_match_their_names():
+    found = set()
+    for name, entry in DATASETS.items():
+        # the loop is filtered on the two families and the two conditions: other lanes' datasets are not counted
+        if entry.family not in {"librivad-medium", "openvad-medium"} or entry.condition not in ("8k", "tel"):
+            continue
+        found.add(name)
+        assert name == f"{entry.family}-{entry.condition}"
+        assert conditions.split(name) == (entry.family, entry.condition)
+        assert PREPARERS[name] == "openvad_bench.conditions"
+        assert entry.rate == 16_000
+        assert entry.scored
+        assert not entry.accuracy
+        assert name in SCORED_DATASETS
+        assert name not in ACCURACY_DATASETS
+    assert found == CONDITION_DATASETS
+
+
+@pytest.mark.parametrize("dataset", sorted(CONDITION_DATASETS))
+def test_the_cli_takes_a_condition_dataset_and_a_bare_run_stays_on_the_bases(dataset):
+    parser = cli.build_parser()
+    assert parser.parse_args(["run", "--dataset", dataset]).dataset == [dataset]
+    assert parser.parse_args(["prepare", dataset]).dataset == dataset
+    assert parser.parse_args(["run"]).dataset is None  # `cmd_run` then takes the accuracy datasets
+    assert ACCURACY_DATASETS == ("librivad-medium", "openvad-medium")
+
+
+def test_condition_dataset_gets_the_strata_of_its_base():
+    write_prepared("openvad-medium", openvad_files())
+    write_prepared("openvad-medium-8k", openvad_files())
+    found = [(s.kind, s.value) for s in strata(load_prepared("openvad-medium-8k"))]
+    assert found == [(s.kind, s.value) for s in strata(load_prepared("openvad-medium"))]
+    assert found == [("all", "all"), ("competing", "competing")]
+    files = librivad_files(("Babble", "Noise1"), (0,))
+    write_prepared("librivad-medium", files)
+    write_prepared("librivad-medium-tel", files)
+    found = [(s.kind, s.value) for s in strata(load_prepared("librivad-medium-tel"))]
+    assert found == [(s.kind, s.value) for s in strata(load_prepared("librivad-medium"))]
+    assert {kind for kind, _ in found} == {"all", "noise", "snr_db", "concat"}
+
+
+def test_condition_dataset_table_carries_the_task_difference_note():
+    competing = {"bg_far": 0.5, "bg_far_lo": 0.4, "bg_far_hi": 0.6, "competing_miss": 0.25}
+    openvad = "openvad-medium-8k"
+    frame = results_frame(
+        [result_row(openvad), result_row(openvad, kind="competing", stratum="competing", **competing)]
+    )
+    table = render_markdown(openvad, frame)
+    assert table.splitlines()[0] == f"# {openvad}"
+    assert "## Competing talker" in table.splitlines()
+    assert NOTE_TASK_DIFFERENCE in table
+    assert NOTE_BG_FAR in table
+    assert NOTE_LIBRIVAD_INTERVALS not in table
+    librivad = "librivad-medium-tel"
+    table = render_markdown(librivad, results_frame([result_row(librivad)]))
+    assert table.splitlines()[0] == f"# {librivad}"
+    assert NOTE_LIBRIVAD_INTERVALS in table
+    assert NOTE_TASK_DIFFERENCE not in table
+    assert NOTE_BG_FAR not in table
+    assert "## Competing talker" not in table.splitlines()
+
+
+@pytest.mark.parametrize("dataset", sorted(CONDITION_DATASETS))
+def test_condition_dataset_prints_the_resampler_delay_column(dataset):
+    base = conditions.split(dataset)[0]
+    for name, printed in ((dataset, True), (base, False)):
+        lines = render_markdown(name, results_frame([result_row(name, resampler_delay_ms=2.0625)])).splitlines()
+        header = next(i for i, line in enumerate(lines) if line.startswith("| System | Chunk (ms) | Threshold |"))
+        columns = [cell.strip() for cell in lines[header].strip("|").split("|")]
+        cells = [cell.strip() for cell in lines[header + 2].strip("|").split("|")]
+        if printed:
+            assert columns[columns.index("Latency (ms)") + 1] == "Resampler delay (ms)" == columns[-1]
+            assert cells[-1] == "2.0625"
+        else:
+            assert "Resampler delay (ms)" not in columns
+            assert "2.0625" not in cells
+
+
+@pytest.mark.parametrize("dataset", sorted(CONDITION_DATASETS))
+def test_prepare_builds_a_registered_condition_dataset_from_its_prepared_base(dataset):
+    base_name, condition = conditions.split(dataset)
+    base = prepare_base(base_name)
+    prepare_dataset(dataset, 1)  # the front's own entry point, through the registry
+    built = manifest_of(dataset)
+    assert built["file_id"].to_list() == base["file_id"].to_list()
+    assert set(built["law"]) == {"none" if condition == "8k" else "A"}
+    metadata = pl.read_parquet_metadata(prepared_dir(dataset) / "manifest.parquet")
+    assert (metadata["upsampling"], metadata["resampler_delay_ms"]) == ("interpolate_2x", "2.0625")
+    assert metadata[DIGEST_KEY] == condition_digest(base_name, condition)
+    assert missing_cache(dataset) == []
