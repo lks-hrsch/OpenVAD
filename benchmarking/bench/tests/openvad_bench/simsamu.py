@@ -338,7 +338,7 @@ def test_prepare_writes_roles_collar_and_the_upsampling_metadata(stubbed):
     assert manifest["n_samples"].to_list() == [2 * N8, 2 * N8]
     assert manifest["n_frames"].to_list() == [frame_count(2 * N8)] * 2 == [100, 100]
     for row in manifest.iter_rows(named=True):  # the cache holds the upsampled decode
-        audio = _read_cached(cache_dir() / row["path"])
+        audio = _read_cached(cache_dir() / row["path"], 16_000)
         assert audio is not None
         np.testing.assert_array_equal(audio, to_16k(noise_of(Path(row["file_id"][len("simsamu/") :]))))
     labels = pl.read_parquet(prepared_dir("simsamu") / "labels.parquet")

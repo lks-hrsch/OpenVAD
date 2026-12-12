@@ -255,7 +255,7 @@ def test_prepare_writes_class_labels_and_one_unit_per_video(no_ffmpeg):
     assert manifest["n_frames"].to_list() == [20, 20]
     assert manifest["n_samples"].to_list() == [N_SAMPLES, N_SAMPLES]
     for row in manifest.iter_rows(named=True):  # the cache holds what the decode returned
-        audio = _read_cached(cache_dir() / row["path"])
+        audio = _read_cached(cache_dir() / row["path"], 16_000)
         assert audio is not None
         np.testing.assert_array_equal(
             audio, fake_decode(raw_dir("ava-speech") / "audio" / f"{row['file_id'][4:]}.flac")

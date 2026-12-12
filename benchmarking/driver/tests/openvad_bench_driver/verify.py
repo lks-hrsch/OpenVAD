@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from driver_support import (
+    ConstantDetector,
     ScriptedDetector,
     WindowDetector,
     cli_argv,
@@ -17,7 +18,8 @@ from driver_support import (
 from openvad_bench_driver import __main__ as cli
 from openvad_bench_driver import verify
 from openvad_bench_driver.protocol import PairError
-from openvad_bench_driver.verify import CHUNK_SIZES, poison, verify_detector
+from openvad_bench_driver.run import RATES
+from openvad_bench_driver.verify import CHUNK_SIZES, CHUNK_SIZES_BY_RATE, poison, verify_detector
 
 
 SR = 16_000
@@ -34,6 +36,18 @@ def kinds(report):
 
 def test_the_chunk_sizes_are_512_320_and_97():
     assert CHUNK_SIZES == (512, 320, 97)
+
+
+def test_chunk_sizes_by_rate_keep_the_16_khz_tuple():
+    assert CHUNK_SIZES_BY_RATE[16_000] == (512, 320, 97) == CHUNK_SIZES
+
+
+def test_the_chunk_sizes_cover_exactly_the_rates_of_the_driver():
+    assert set(CHUNK_SIZES_BY_RATE) == set(RATES)
+
+
+def test_the_8_khz_chunk_sizes_are_the_16_khz_ones_halved_and_the_same_97():
+    assert CHUNK_SIZES_BY_RATE[8_000] == (256, 160, 97)
 
 
 def test_honest_detector_passes_every_check():
@@ -212,6 +226,32 @@ def test_verify_command_passes_an_honest_adapter(one_thread, monkeypatch, tmp_pa
     assert capsys.readouterr().out.strip().endswith("fake: 17 checks, 0 failures")  # one file: 2 + 3 * 5
 
 
+class Recording(WindowDetector):
+    """Records the push lengths of every stream, one list per reset."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.streams: list[list[int]] = []
+
+    def reset(self, sample_rate):
+        super().reset(sample_rate)
+        self.streams.append([])
+
+    def push(self, chunk):
+        self.streams[-1].append(len(chunk))
+        return super().push(chunk)
+
+
+def test_cmd_verify_uses_the_manifest_rate_and_its_chunk_sizes(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, [("a", 4000, 50, 0.4), ("b", 3200, 40, 0.2)], sample_rate=8_000)
+    detector = Recording(256)
+    install_adapter(monkeypatch, "fake_adapter", detector)
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 0
+    assert detector.resets == [8_000] * len(detector.streams)
+    assert {n for stream in detector.streams for n in stream[:-1]} == {256, 160, 97}  # the last chunk is the remainder
+    assert capsys.readouterr().out.strip().endswith("fake: 17 checks, 0 failures")
+
+
 def test_verify_command_fails_a_dishonest_adapter_and_prints_why(one_thread, monkeypatch, tmp_path, capsys):
     data = make_dataset(tmp_path, SPECS)
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512, extra=160, stamp="end"))
@@ -244,6 +284,18 @@ def test_verify_command_fails_when_no_poison_check_ran(one_thread, monkeypatch, 
     assert "FAIL no poison check ran" in out
 
 
+def test_verify_command_counts_the_invariance_checks_of_the_rates_chunk_sizes(
+    one_thread, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setitem(verify.CHUNK_SIZES_BY_RATE, 16_000, (512, 320, 97, 64))  # three invariance checks per file
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ScriptedDetector([]))  # never emits a pair
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    out = capsys.readouterr().out
+    assert "fake: 3 checks, 0 failures" in out
+    assert "FAIL no poison check ran" in out
+
+
 def test_verify_command_fails_when_every_poison_check_is_inconclusive(one_thread, monkeypatch, tmp_path, capsys):
     data = make_dataset(tmp_path, SPECS)
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512, probs=[1.0] * 20))
@@ -267,6 +319,47 @@ def test_verify_command_passes_with_some_inconclusive_poison_checks_and_says_so(
     assert " inconclusive" in capsys.readouterr().out.strip().splitlines()[-1]
 
 
+def test_constant_output_skips_the_poison_check_and_passes(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector(1.0))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 0
+    assert capsys.readouterr().out.strip() == "fake: 2 checks, 0 failures"  # no poison run, so nothing inconclusive
+
+
+def test_constant_output_still_checks_chunk_invariance(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector(1.0, chunk_bug=True))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    assert "FAIL file 0 chunk 97 chunk-invariance" in capsys.readouterr().out
+
+
+def test_constant_output_that_is_not_constant_fails(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector((0.0, 1.0)))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    assert "FAIL fake declares constant_output but emitted 2 distinct probabilities" in capsys.readouterr().out
+
+
+def test_constant_output_must_hold_on_every_file(one_thread, monkeypatch, tmp_path, capsys):
+    class QuietFileAlternates(ConstantDetector):
+        def _prob(self, lo, hi):
+            return super()._prob(lo, hi) if self.buf[0] > 0.2 else float(self.done % 2)  # file c has level 0.1
+
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", QuietFileAlternates(0.5))
+    assert cli.main(verify_argv(data, tmp_path, files=2)) == 1  # the files a and c
+    assert "FAIL fake declares constant_output but emitted 2 distinct probabilities" in capsys.readouterr().out
+
+
+def test_an_undeclared_constant_still_fails_as_inconclusive(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector(1.0, declared=False))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    out = capsys.readouterr().out
+    assert "fake: 2 checks, 0 failures, 15 inconclusive" in out
+    assert "FAIL every poison check is inconclusive" in out
+
+
 @pytest.mark.parametrize("files", [0, -1])
 def test_verify_command_rejects_files_below_1(one_thread, monkeypatch, tmp_path, capsys, files):
     data = make_dataset(tmp_path, SPECS)
@@ -282,7 +375,9 @@ def test_verify_command_spreads_its_files_over_the_sorted_manifest(one_thread, m
     seen: list[int] = []
     real = verify.verify_detector
     monkeypatch.setattr(
-        verify, "verify_detector", lambda det, files, sr: seen.extend(len(f) for f in files) or real(det, files, sr)
+        verify,
+        "verify_detector",
+        lambda det, files, sr, sizes: seen.extend(len(f) for f in files) or real(det, files, sr, sizes),
     )
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512))
     cli.main(verify_argv(data, tmp_path, files=2))

@@ -11,7 +11,7 @@ lookahead_ms = 0.0
 lookahead_source = "py-webrtcvad is_speech(buf, rate) takes one 10/20/30 ms frame and returns a bool; the C core (WebRTC vad_core.c) uses the current frame and state built from earlier audio, including a hang-over after speech; no later audio"
 default_threshold = 0.5
 default_threshold_source = "none: the output is 0 or 1, so 0.5 thresholds it at no information loss"
-peak_rss_mb = 100
+peak_rss_mb = 300
 module = "openvad_adapter_webrtc"
 
 [[row]]

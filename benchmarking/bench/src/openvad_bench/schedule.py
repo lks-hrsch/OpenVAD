@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Protocol
 
 import openvad_bench_driver
+from openvad_bench.datasets import DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, runs_dir
 from openvad_bench.prepare import missing_cache
 from openvad_bench.systems import Row, weights_dir
@@ -76,15 +77,21 @@ def run_id(
 
 
 def current_run_id(row: Row, dataset: str, chunk_samples: int | None) -> str:
+    """`chunk_samples` counts samples at the dataset's rate, which is the rate hashed."""
     return run_id(
         manifest_digest(dataset),
         chunk_samples,
-        SAMPLE_RATE,
+        DATASETS[dataset].rate,
         row,
         lock_sha256(row.adapter_dir),
         source_digest(row.adapter_dir),
         source_digest(DRIVER_ROOT),
     )
+
+
+def row_rate(row: Row) -> int:
+    """The sample rate a row is fed at: `rate` in its variant, else the native 16 kHz."""
+    return row.variant.get("rate", SAMPLE_RATE)
 
 
 @dataclass(frozen=True)
@@ -106,11 +113,16 @@ class Job:
         return (self.out_dir / "meta.json").is_file()
 
 
-def plan_jobs(rows: list[Row], datasets: list[str], chunks: list[int]) -> list[Job]:
+def plan_jobs(rows: list[Row], datasets: list[str], chunks: Sequence[int]) -> list[Job]:
+    """A pair is planned only when the row's rate is the dataset's; `chunks` count samples at 16 kHz and are
+    converted to the dataset's rate (512 to 256 at 8 kHz) before the run id is built."""
     jobs = []
     for row in rows:
         for dataset in dict.fromkeys(datasets):
-            for chunk in dict.fromkeys(chunks) if row.causal else [None]:
+            rate = DATASETS[dataset].rate
+            if row_rate(row) != rate:
+                continue
+            for chunk in dict.fromkeys(c * rate // SAMPLE_RATE for c in chunks) if row.causal else [None]:
                 run = current_run_id(row, dataset, chunk)
                 manifest = prepared_dir(dataset) / "manifest.parquet"
                 jobs.append(Job(row, dataset, chunk, run, manifest, runs_dir() / row.name / run, weights_dir(row)))

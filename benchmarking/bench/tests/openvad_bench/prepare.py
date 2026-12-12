@@ -1035,6 +1035,31 @@ def test_cache_refills_only_missing_or_changed(published, decoded):
     assert missing_cache("openvad-medium") == []
 
 
+def test_missing_cache_checks_the_dataset_rate(published, decoded, monkeypatch):
+    prepare("librivad-medium", 1)
+    assert missing_cache("librivad-medium") == []
+    manifest = manifest_of("librivad-medium")
+    # the same manifest under a dataset of native 8 kHz audio: the 16 kHz files in the cache are no hit
+    entry = Dataset("librivad-medium", "librivad-medium", 8_000, "8k-native", True, False)
+    monkeypatch.setattr(prep, "DATASETS", prep.DATASETS | {entry.name: entry})
+    assert missing_cache("librivad-medium") == manifest["file_id"].to_list()
+    for relpath in manifest["path"]:
+        path = cache_dir() / relpath
+        prep._write_cached(path, sf.read(str(path), dtype="float32")[0], 8_000)  # the same samples at 8 kHz
+    assert missing_cache("librivad-medium") == []
+
+
+def test_cached_audio_is_written_at_the_dataset_rate(tmp_path):
+    audio = synthetic_audio("rate", 800)
+    path = tmp_path / "rate" / "a.wav"
+    prep._write_cached(path, audio, 8_000)
+    assert sf.info(str(path)).samplerate == 8_000
+    read = prep._read_cached(path, 8_000)
+    assert read is not None
+    assert np.array_equal(read, audio)
+    assert prep._read_cached(path, 16_000) is None  # a file of another rate is no hit
+
+
 def test_a_decode_that_differs_from_the_manifest_fails(published, decoded, monkeypatch):
     prepare("openvad-medium", 1)
     manifest = manifest_of("openvad-medium")
@@ -1121,14 +1146,14 @@ def test_an_audio_write_that_dies_leaves_no_file_under_the_final_name(published,
 def test_a_recording_above_the_wav_limit_is_cached_as_rf64_and_reads_back(tmp_path, monkeypatch):
     monkeypatch.setattr(prep, "WAV_LIMIT_BYTES", 1000)  # the real limit is 4 GiB
     audio = np.linspace(-1, 1, 300, dtype=np.float32)  # 1200 bytes
-    prep._write_cached(tmp_path / "a" / "x.wav", audio)
+    prep._write_cached(tmp_path / "a" / "x.wav", audio, 16_000)
     assert sf.info(tmp_path / "a" / "x.wav").format == "RF64"
-    np.testing.assert_array_equal(prep._read_cached(tmp_path / "a" / "x.wav"), audio)
+    np.testing.assert_array_equal(prep._read_cached(tmp_path / "a" / "x.wav", 16_000), audio)
 
 
 def test_a_recording_within_the_wav_limit_is_cached_as_wav(tmp_path, monkeypatch):
     monkeypatch.setattr(prep, "WAV_LIMIT_BYTES", 1000)
-    prep._write_cached(tmp_path / "x.wav", np.zeros(250, np.float32))  # exactly 1000 bytes
+    prep._write_cached(tmp_path / "x.wav", np.zeros(250, np.float32), 16_000)  # exactly 1000 bytes
     assert sf.info(tmp_path / "x.wav").format == "WAV"
 
 
@@ -1136,7 +1161,7 @@ def test_a_cache_file_that_comes_back_short_is_an_error_and_leaves_no_file(tmp_p
     write = sf.write
     monkeypatch.setattr(prep.sf, "write", lambda path, audio, *a, **k: write(path, audio[:-1], *a, **k))
     with pytest.raises(RuntimeError, match=r"x\.wav.*9.*10"):
-        prep._write_cached(tmp_path / "x.wav", np.zeros(10, np.float32))
+        prep._write_cached(tmp_path / "x.wav", np.zeros(10, np.float32), 16_000)
     assert list(tmp_path.iterdir()) == []  # neither the final name nor a .tmp file
 
 
@@ -1145,6 +1170,16 @@ def test_labels_that_disagree_with_the_audio_by_more_than_a_frame_fail(published
     with pytest.raises(ValueError, match=r"\d+ frames for 10401 samples"):
         prepare("librivad-medium", 1)
     assert not (prepared_dir("librivad-medium") / "manifest.parquet").exists()
+
+
+def test_manifest_check_accepts_80_sample_frames():
+    fields = {"file_id": CALL_A, "source": "callhome", "speaker": None, "condition": "as_is", "snr_db": None}
+    row = fields | {"labels": [0] * 10}
+    rows = pl.DataFrame([row], schema={k: prep.ROWS_SCHEMA[k] for k in row})
+    found = {CALL_A: (800, "0" * 64)}  # a row of 8 kHz audio: 10 frames of 80 samples
+    assert prep._manifest("openvad-medium", rows, found, samples_per_frame=80)["n_frames"].to_list() == [10]
+    with pytest.raises(ValueError, match="10 frames for 800 samples"):
+        prep._manifest("openvad-medium", rows, found)
 
 
 @pytest.mark.parametrize("labels", [[], [0, 1, 3, 0]])

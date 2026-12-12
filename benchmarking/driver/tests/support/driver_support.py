@@ -78,6 +78,26 @@ class WindowDetector:
         return self._meta
 
 
+class ConstantDetector(WindowDetector):
+    """One pair per 512 samples whose probability ignores the audio: `prob`, or a tuple of them cycled per pair.
+
+    `declared` puts constant_output in meta(). `chunk_bug` drops every pair of a 97-sample push, so that chunk size
+    emits a different number of pairs than the others.
+    """
+
+    def __init__(self, prob, declared=True, chunk_bug=False):
+        super().__init__(512, meta=default_meta(**({"constant_output": True} if declared else {})))
+        self.cycle = prob if isinstance(prob, tuple) else (prob,)
+        self.chunk_bug = chunk_bug
+
+    def _prob(self, lo, hi):
+        return self.cycle[self.done % len(self.cycle)]
+
+    def push(self, chunk):
+        pairs = super().push(chunk)
+        return [] if self.chunk_bug and len(chunk) == 97 else pairs
+
+
 class ScriptedDetector:
     """Returns `script[i]` from the i-th push of a file and `flush_pairs` from flush: for PairError cases."""
 
@@ -153,15 +173,20 @@ class Dataset(NamedTuple):
     rows: list[dict]
 
 
-def make_dataset(root: Path, specs: list[tuple[str, int, int, float]], dataset: str = "toy") -> Dataset:
-    """Write a float32 WAV per spec (file_id, n_samples, n_frames, level) and a manifest.parquet in spec order."""
+def make_dataset(
+    root: Path, specs: list[tuple[str, int, int, float]], dataset: str = "toy", sample_rate: int = 16_000
+) -> Dataset:
+    """Write a float32 WAV per spec (file_id, n_samples, n_frames, level) and a manifest.parquet in spec order.
+
+    The WAVs have `sample_rate`; the manifest carries it as `sample_rate` metadata unless it is 16 000 (no key).
+    """
     cache = root / "cache"
     (cache / dataset).mkdir(parents=True, exist_ok=True)
     rows = []
     for file_id, n_samples, n_frames, level in specs:
         audio = np.full(n_samples, level, np.float32)
         path = f"{dataset}/{hashlib.sha256(file_id.encode()).hexdigest()[:16]}.wav"
-        sf.write(cache / path, audio, 16_000, subtype="FLOAT")
+        sf.write(cache / path, audio, sample_rate, subtype="FLOAT")
         rows.append(
             {
                 "file_id": file_id,
@@ -180,6 +205,8 @@ def make_dataset(root: Path, specs: list[tuple[str, int, int, float]], dataset: 
             ("sha256", pa.string()),
         ]
     )
+    if sample_rate != 16_000:
+        schema = schema.with_metadata({"sample_rate": str(sample_rate)})
     manifest = root / "manifest.parquet"
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), manifest)
     return Dataset(manifest, cache, rows)

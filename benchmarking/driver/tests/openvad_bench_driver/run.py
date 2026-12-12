@@ -25,7 +25,7 @@ from driver_support import (
 from openvad_bench_driver import run
 from openvad_bench_driver.digest import file_sha256
 from openvad_bench_driver.protocol import PairError
-from openvad_bench_driver.run import load_audio_checked, load_manifest, predict, run_chunk_sha256
+from openvad_bench_driver.run import load_audio_checked, load_manifest, manifest_rate, predict, run_chunk_sha256
 from openvad_bench_driver.stream import chunk_bounds, chunk_digest
 
 
@@ -38,6 +38,8 @@ SPECS = [
     ("f3", 100, 1, 0.1),
     ("f4", 3200, 20, 0.0),
 ]
+# At 8 kHz a 10 ms frame is 80 samples: 400 samples are 5 frames, 320 samples 4.
+SPECS_8K = [("g0", 400, 5, 0.4), ("g1", 320, 4, 0.2)]
 VOLATILE = {"peak_rss_mb", "load_average", "threads"}
 
 
@@ -187,6 +189,80 @@ def test_reset_is_called_once_per_file_at_16_khz(monkeypatch, tmp_path):
     detector = WindowDetector(512)
     run_predict(monkeypatch, tmp_path, detector)
     assert detector.resets == [16_000] * 5
+
+
+def test_manifest_rate_reads_the_key_value_metadata(tmp_path):
+    table = pq.read_table(make_dataset(tmp_path, SPECS).manifest)
+    pq.write_table(table.replace_schema_metadata({"sample_rate": "8000"}), tmp_path / "tagged.parquet")
+    pq.write_table(table, tmp_path / "plain.parquet")
+    assert manifest_rate(tmp_path / "tagged.parquet") == 8_000
+    assert manifest_rate(tmp_path / "plain.parquet") == 16_000
+
+
+@pytest.mark.parametrize("value", ["abc", "16000.5"])
+def test_manifest_rate_names_the_path_and_a_value_that_is_not_an_integer(tmp_path, value):
+    table = pq.read_table(make_dataset(tmp_path, SPECS).manifest)
+    pq.write_table(table.replace_schema_metadata({"sample_rate": value}), tmp_path / "bad.parquet")
+    with pytest.raises(ValueError, match=rf"bad\.parquet.*{value}"):
+        manifest_rate(tmp_path / "bad.parquet")
+
+
+def test_missing_rate_key_means_16_khz(monkeypatch, tmp_path):
+    detector = WindowDetector(512)
+    _, out = run_predict(monkeypatch, tmp_path, detector)
+    assert detector.resets == [16_000] * 5
+    assert meta_of(out)["sample_rate"] == 16_000
+
+
+def test_run_passes_the_manifest_rate_to_reset(monkeypatch, tmp_path):
+    detector = WindowDetector(256)
+    run_predict(monkeypatch, tmp_path, detector, dataset=make_dataset(tmp_path, SPECS_8K, sample_rate=8_000))
+    assert detector.resets == [8_000] * 2
+
+
+def test_meta_records_the_sample_rate(monkeypatch, tmp_path):
+    dataset = make_dataset(tmp_path, SPECS_8K, sample_rate=8_000)
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(256), dataset=dataset)
+    assert meta_of(out)["sample_rate"] == 8_000
+
+
+def test_buffering_delay_ms_uses_the_manifest_rate(monkeypatch, tmp_path):
+    """The pair ending at 256 is emitted at 320: 64 samples are 8 ms at 8 kHz (the 16 kHz formula gives 4 ms)."""
+    dataset = make_dataset(tmp_path, SPECS_8K, sample_rate=8_000)
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(256), dataset=dataset)
+    assert meta_of(out)["buffering_delay_ms"] == 8.0
+
+
+def test_hold_uses_the_manifest_rate(monkeypatch, tmp_path):
+    """Frames are 80 samples at 8 kHz: the pair emitted at 320 holds from frame 3 on (at 16 kHz from frame 1)."""
+    dataset = make_dataset(tmp_path, SPECS_8K, sample_rate=8_000)
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(256), dataset=dataset)
+    predictions, _ = tables(out)
+    probs = {
+        file_id: [
+            p
+            for i, p in zip(predictions["file_id"].to_pylist(), predictions["speech_prob"].to_pylist(), strict=True)
+            if i == file_id
+        ]
+        for file_id in ("g0", "g1")
+    }
+    assert probs["g0"] == pytest.approx([0, 0, 0, 0.4, 0.4])
+    assert probs["g1"] == pytest.approx([0, 0, 0, 0.2])
+
+
+def test_an_unsupported_manifest_rate_is_refused_before_any_file_is_read(monkeypatch, tmp_path):
+    detector = WindowDetector(256)
+    with pytest.raises(ValueError, match="11025"):
+        run_predict(monkeypatch, tmp_path, detector, dataset=make_dataset(tmp_path, SPECS_8K, sample_rate=11_025))
+    assert detector.resets == []
+    assert not (tmp_path / "run").exists()  # no part file, no run directory
+
+
+def test_a_wav_at_another_rate_than_the_manifest_is_refused(tmp_path):
+    data = make_dataset(tmp_path, SPECS_8K, sample_rate=8_000)
+    sf.write(data.cache / data.rows[0]["path"], np.full(400, 0.4, np.float32), 16_000, subtype="FLOAT")
+    with pytest.raises(ValueError, match=r"differs from the manifest.*16000.*8000.*just bench-prepare toy"):
+        load_audio_checked(data.cache, data.rows[0], 8_000)
 
 
 def test_resumed_meta_equals_uninterrupted_meta(monkeypatch, tmp_path):

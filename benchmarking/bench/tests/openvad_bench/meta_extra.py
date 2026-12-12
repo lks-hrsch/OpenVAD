@@ -147,8 +147,8 @@ def test_add_static_fields_adds_the_keys_and_keeps_the_run_id(tmp_path):
     ("dataset", "metadata", "upsampling", "delay"),
     [
         ("librivad-medium-8k", None, "none", None),
-        ("plain", {"upsampling": "interpolate_2x", "resampler_delay_ms": "2.0625"}, "interpolate_2x", 2.0625),
-        ("plain", {"upsampling": "none", "resampler_delay_ms": "2.0625"}, "none", None),
+        ("librivad-medium", {"upsampling": "interpolate_2x", "resampler_delay_ms": "2.0625"}, "interpolate_2x", 2.0625),
+        ("librivad-medium", {"upsampling": "none", "resampler_delay_ms": "2.0625"}, "none", None),
     ],
     ids=["8k-name-without-key", "plain-name-with-key", "none-ignores-a-delay"],
 )
@@ -165,7 +165,7 @@ def test_upsampling_comes_from_the_manifest_not_the_dataset_name(tmp_path, datas
 @pytest.mark.parametrize("delay", [None, "slow", "nan", "inf"], ids=["missing", "text", "nan", "inf"])
 def test_interpolation_without_a_usable_delay_is_refused(tmp_path, delay):
     metadata = {"upsampling": "interpolate_2x"} | ({} if delay is None else {"resampler_delay_ms": delay})
-    row, job = _finished_run(tmp_path, "plain", metadata)
+    row, job = _finished_run(tmp_path, "librivad-medium", metadata)
     before = (job.out_dir / "meta.json").read_bytes()
     with pytest.raises(ValueError, match="resampler_delay_ms"):
         add_static_fields(job.out_dir, row, job.manifest)
@@ -263,7 +263,9 @@ def test_a_run_without_meta_json_raises_file_not_found(tmp_path):
 
 
 def test_a_kept_upsampling_decides_whether_a_delay_is_added(tmp_path):
-    row, job = _finished_run(tmp_path, "plain", {"upsampling": "interpolate_2x", "resampler_delay_ms": "2.0625"})
+    row, job = _finished_run(
+        tmp_path, "librivad-medium", {"upsampling": "interpolate_2x", "resampler_delay_ms": "2.0625"}
+    )
     path = job.out_dir / "meta.json"
     path.write_text(json.dumps(json.loads(path.read_text()) | {"upsampling": "none"}))
     assert sorted(add_static_fields(job.out_dir, row, job.manifest)) == ["pin", "runtime_versions", "upstream"]
