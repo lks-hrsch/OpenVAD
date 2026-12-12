@@ -62,7 +62,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 | `docs/tudcd-scr/` | the TU Dresden class bundle, a git submodule |
 | `docs/project/adr/` | architecture decision records, one decision each ([README](../adr/README.md)) |
 | `docs/project/spec/` | specs, `<topic>.md`: how a component is built and what it does; a spec headed `Historical:` is a superseded design, kept as the record |
-| `docs/project/notes/` | notes and research findings, `<topic>.md`, with their sources: build and hardware, datasets, forced alignment, speech quality, MFA model coverage, ready-made alignments |
+| `docs/project/notes/` | notes and research findings, `<topic>.md`, with their sources: build and hardware, datasets, forced alignment, speech quality, MFA model coverage, ready-made alignments, baseline results |
 
 - A new spec goes to `docs/project/spec/`, a new decision to `docs/project/adr/`, a new note or research finding to `docs/project/notes/`.
 - Implementation plans are working files: they stay uncommitted in `.superpowers/plan/` (git-ignored) and are not added to `docs/`.
