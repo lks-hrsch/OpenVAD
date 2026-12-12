@@ -11,18 +11,21 @@ defines `DEFAULT_FRAME_LEN = 512` (line 21) and `SILENCE = 0`, `UNKNOWN = 1`, `V
 them onto the harness labels: silence 0, voice 1, unknown masked (2).
 
 Measured on the real files: the wav is 16 kHz mono PCM_16 with 1,147,642,368 samples (19.9 h, 4.59 GB as float32, so
-the audio cache needs RF64 and a whole-file read is large). The label file has 2,241,489 lines, each an integer 0, 1
-or 2 (1,717,383 / 226,403 / 297,703), and its line count times 512 equals the wav's sample count exactly. On the 10 ms
-grid that is 7,172,765 frames: 5,495,599 silence, 952,724 voice and 724,442 masked (10.1 %); the first voice frame is
-frame 53.
+the audio cache needs RF64). Every driver process loads the whole file as float32 (`driver/.../run.py:41-55`, for
+causal rows too) and hashing it copies it once more (`driver/.../digest.py:16`, `tobytes()`), so one job holds 4.59 GB,
+and about 9.2 GB while the samples are hashed. The scheduler admits jobs by the row's declared `peak_rss_mb` only, so
+run this dataset with `--jobs 1` and expect it to need a larger budget than any row declares. The label file has
+2,241,489 lines, each an integer 0, 1 or 2 (1,717,383 / 226,403 / 297,703), and its line count times 512 equals the
+wav's sample count exactly. On the 10 ms grid that is 7,172,765 frames: 5,495,599 silence, 952,724 voice and 724,442
+masked (10.1 %); the first voice frame is frame 53.
 
 The rule: the label of the 10 ms frame `i` is the code of the label frame `round(i * 160 / 512)`. Upstream
 `benchmark.py:50` is `label_idx = round((i * frame_length) / DEFAULT_FRAME_LEN)`, where `frame_length` is each engine's
 own frame length (`detector.frame_length()`, `benchmark.py:40`); 160 samples is this harness's 10 ms grid. Python
 `round` sends halves to the even index and `np.rint` does the same; the products are multiples of 5/16, so the float
-arithmetic is exact. A frame whose index is past the last label frame is masked. The other rule that was considered,
-the frame centre `(160 f + 80) // 512`, is not implemented. Deviation: Picovoice scores each engine's ROC over its own
-frames; this harness scores the 10 ms grid, so the numbers are comparable in kind, not frame for frame.
+arithmetic is exact. A frame whose index is past the last label frame is masked. Deviation: Picovoice scores each
+engine's ROC over its own frames; this harness scores the 10 ms grid, so the numbers are comparable in kind, not frame
+for frame.
 
 The recording is one file in one unit (`picovoice:all`), so its rows carry a point and no interval (score.py).
 """

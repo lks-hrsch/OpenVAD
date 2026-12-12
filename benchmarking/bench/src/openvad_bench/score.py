@@ -144,7 +144,8 @@ NOTE_AVA = (
     "together cover more than half of it, and its class is the speech class with the largest share; frames not "
     "covered by any label are masked. The audio is the 900 s to 1800 s span of each video, mono by averaging the "
     "channels; nine labelled videos are not on the mirror and stay out. P_FA is the same for every class and is "
-    "reported under all."
+    "reported under all. The alignment of the label times to the audio is unverified to within about 3 to 6 frames, "
+    "so the onset and offset delays of this dataset are indicative."
 )
 NOTE_SIMSAMU = (
     "Labels: the turns of the RTTM files; pauses inside a turn are speech. Roles are caller and regulator; both marks "
@@ -365,7 +366,10 @@ def _frame_metrics(
     with_competing: bool,
     resamples: int,
 ) -> dict[str, float]:
-    """Point value and 95% unit interval of every metric over the frames of one stratum, masked ones included."""
+    """Point value and 95% unit interval of every metric over the frames of one stratum, masked ones included.
+
+    A stratum whose frames fall in fewer than two units gets the point only; its bounds are NaN.
+    """
     out: dict[str, float] = {}
 
     def put(name: str, point: float, interval: tuple[float, float]) -> None:

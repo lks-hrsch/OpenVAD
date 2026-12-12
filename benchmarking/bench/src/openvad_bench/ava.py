@@ -134,7 +134,12 @@ def ffmpeg_version() -> str:
 
 
 def source_digest() -> str:
-    """SHA-256 hex over the fetched tree, the ffmpeg version, the decode arguments and the averaging rule."""
+    """SHA-256 hex over the fetched tree, the ffmpeg version, the decode arguments and the averaging rule.
+
+    The digest covers the audio only. To apply a changed label rule, delete the prepared directory and prepare again
+    (`derived.build` returns before writing labels when a manifest exists); the run ids hold, because the labels are not
+    part of the manifest bytes.
+    """
     text = f"{raw_digest(raw_dir(RAW))}\n{ffmpeg_version()}\n{' '.join(DECODE_ARGS)}\nmean-of-channels"
     return hashlib.sha256(text.encode()).hexdigest()
 

@@ -108,7 +108,7 @@ def test_segments_move_by_the_900_s_offset():
         (f"vid,901.0,900.0,{CLEAN}", "line 1.*ends before it starts"),
     ],
 )
-def test_a_row_that_does_not_fit_the_assumed_layout_is_refused_with_its_line(row, message):
+def test_a_row_with_the_wrong_fields_label_or_times_is_refused_with_its_line(row, message):
     with pytest.raises(ValueError, match=message):
         read_segments(row + "\n")
     with pytest.raises(ValueError, match=message.replace("line 1", "line 3")):

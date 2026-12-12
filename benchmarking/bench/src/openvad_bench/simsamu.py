@@ -60,7 +60,9 @@ RTTM_FIELDS = 10
 
 
 def read_turns(rttm_text: str) -> list[tuple[int, int, str]]:
-    """The turns of an RTTM as `(start_ms, end_ms, speaker)`, in file order.
+    """The turns of an RTTM as `(start_ms, end_ms, label)`, in file order.
+
+    The label is the RTTM speaker field, which is the role.
 
     A row that is not a `SPEAKER` row of `RTTM_FIELDS` fields with a number as start and duration is a `ValueError`
     with its line (a blank line counts).
@@ -152,6 +154,10 @@ def source_digest() -> str:
 
     The taps are the interpolator's coefficients: a rebuilt wheel with other taps changes the audio without changing
     its version (as in `conditions.condition_digest`).
+
+    The digest covers the audio only. To apply a changed label rule, delete the prepared directory and prepare again
+    (`derived.build` returns before writing labels when a manifest exists); the run ids hold, because the labels are not
+    part of the manifest bytes.
     """
     lines = [raw_digest(raw_dir(DATASET)), ffmpeg_version(), " ".join(DECODE_ARGS), openvad_rs_version()]
     text = "\n".join([*lines, f"taps={taps_sha256()}"])
