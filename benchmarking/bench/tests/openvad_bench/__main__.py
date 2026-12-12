@@ -1069,7 +1069,7 @@ def test_speed_skips_rows_without_weights_and_rows_that_are_not_causal(monkeypat
 )
 def test_speed_with_no_row_to_time_is_an_error_not_an_empty_table(monkeypatch, tmp_path, capsys, flags, adapters):
     _, campaign = speed_scene(monkeypatch, tmp_path, adapters=adapters)
-    with pytest.raises(SystemExit, match="no row to time"):
+    with pytest.raises(SystemExit, match=r"no row to time.*rate other than 16 kHz"):
         cli.main(["speed", *flags])
     assert campaign.started == []
     assert not (results_dir() / "speed.md").exists()

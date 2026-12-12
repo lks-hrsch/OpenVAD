@@ -248,7 +248,9 @@ def cmd_speed(args: argparse.Namespace) -> int:
         for message in skipped:
             print(message, file=sys.stderr)
         if not runnable:
-            raise SystemExit("no row to time: every selected row is not causal or has no weights")
+            raise SystemExit(
+                "no row to time: every selected row is not causal, runs at a rate other than 16 kHz or has no weights"
+            )
         units = speed.plan_units(runnable, chunks)
         pending = [unit for unit in units if not unit.finished]
         if pending:

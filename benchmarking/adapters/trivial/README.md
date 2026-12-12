@@ -51,8 +51,9 @@ uv run --project benchmarking/adapters/trivial ruff format --check benchmarking/
 ```
 
 `just bench-verify rms-energy` runs the driver's end-sample test (chunk sizes 512, 320 and 97). `just bench-verify all-speech`
-fails by design until the driver's verify rule skips a declared `constant_output`: no pair can change when the output is
-constant, so it reports "every poison check is inconclusive".
+declares `constant_output`: the driver still runs the chunk-invariance check, switches the poison checks off (no pair can
+change when the output is constant) and requires exactly one distinct probability per file. A file with any other count
+fails, printed once as `FAIL all-speech declares constant_output but emitted <n> distinct probabilities`.
 
 ## Measured
 
