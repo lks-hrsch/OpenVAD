@@ -5,26 +5,36 @@
 
 """Simsamu as a benchmark dataset: simulated emergency calls (native 8 kHz) upsampled to 16 kHz, with a role per frame.
 
-Layout of the fetch: `metadata.csv` at the root of the raw tree and `<recording>/<recording>.{m4a,rttm}` below it (the
-fetcher mirrors the Hugging Face tree; `prepare` is the one place that layout is written down).
+Layout of the fetch: `<recording>/<recording>.{m4a,rttm}` below the raw tree (the fetcher mirrors the Hugging Face tree;
+`prepare` is the one place that layout is written down). `metadata.csv` is not read: its cells are speaker ids, not the
+RTTM labels.
 
-Roles: `metadata.csv` has the columns `METADATA_COLUMNS`. `medecin` is the regulator, `patient` the caller: one speaker
-id or two joined by `-`, and both are the caller. A recording that is not in the file, an empty field, a speaker in both
-roles, and an RTTM speaker with no role are each a `ValueError` naming the recording; nothing is guessed. Assumption,
-not verified against a real RTTM: the speaker labels of the RTTM are the same ids as those of `metadata.csv`, so
-`prepare` validates every recording before anything is decoded or written, and fails at once if they are not.
+Roles: the speaker label of an RTTM row (field 8) is the role. `medecin` is the regulator; `patient` and `patient_<N>`
+(a recording with two callers has `patient_1` and `patient_2`) are the caller. Any other label is a `ValueError` naming
+the label and the recording. Checked on all 61 recordings on 2026-12-12: no other label exists, and turns of different
+roles never overlap (370 pairs abut exactly), so the stratum `both` is empty on the real data. An RTTM row has 10
+space-separated fields: fields 2 and 3 are the literal text `<NA>`, start and duration have 2 decimals, and some files
+use CRLF line ends. `prepare` resolves every recording's turns before anything is decoded, so a bad label stops the run
+with nothing written.
 
 A frame is speech when the turns cover more than half of it; Simsamu stays turn-level, with no gap rule. Its `stratum`
 is the role with the larger share of the frame (a tie goes to the first of `ROLES`), `both` when any millisecond is
 covered by the two roles, and empty for a frame that is not speech. The `collar` column marks the frames within
 `COLLAR_MS` of a turn boundary, for the second scoring pass; the labels themselves carry no mask.
 
-The audio is decoded to 8 kHz by ffmpeg and upsampled by the one OpenVAD interpolator, advanced by its group delay so
-the labels line up. That delay is the system's latency and is recorded once as `resampler_delay_ms`.
+The audio is AAC-LC 8 kHz mono in m4a with one edit list, which ffmpeg applies, so there is no priming offset to
+correct. The alignment of the decode against the RTTM labels was measured on three recordings (energy against label
+correlation in 10 ms steps): the best lags were +10, +30 and +10 ms (positive: the audio is later than the labels), mean
++17 ms, within the error of the estimate (a resolution of about 30 ms); with the edit list ignored the peak moves to
++140 ms. The decode has `(nb_frames - 1) * 1024` samples, up to about 600 samples (75 ms) more than the container
+duration; that tail lies after the last turn and is label 0.
+
+The decoded audio is upsampled by the one OpenVAD interpolator, advanced by its group delay so the labels line up. That
+delay is the system's latency and is recorded once as `resampler_delay_ms`.
 """
 
-import csv
 import hashlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -43,7 +53,8 @@ ROLES = ("caller", "regulator")  # the order of a tie; the strata are these and 
 BOTH = "both"
 COLLAR_MS = 250
 DECODE_ARGS = ("-ac", "1", "-ar", "8000", "-f", "f32le")
-METADATA_COLUMNS = ("rec_name", "medecin", "patient")
+REGULATOR = "medecin"
+CALLER = re.compile(r"patient(_[0-9]+)?")
 FFMPEG_KEY = "ffmpeg_version"  # the manifest's key-value metadata, beside UPSAMPLING_KEY and RESAMPLER_DELAY_KEY
 RTTM_FIELDS = 10
 
@@ -74,49 +85,16 @@ def read_turns(rttm_text: str) -> list[tuple[int, int, str]]:
     return turns
 
 
-def roles_of(metadata_csv: str, recording: str) -> dict[str, str]:
-    """`{speaker: "caller" | "regulator"}` of `recording`, from the text of `metadata.csv`.
-
-    `ValueError` for a header other than `METADATA_COLUMNS`, a row of another width, a recording with no row or more
-    than one, an empty field, and a speaker that is both the regulator and a caller.
-    """
-    reader = csv.reader(metadata_csv.splitlines())
-    if tuple(next(reader, ())) != METADATA_COLUMNS:
-        raise ValueError(f"metadata.csv: the header is not {','.join(METADATA_COLUMNS)}")
-    rows = []
-    for row in reader:
-        if not row:
-            continue
-        if len(row) != len(METADATA_COLUMNS):
-            width = len(METADATA_COLUMNS)
-            raise ValueError(f"metadata.csv line {reader.line_num}: {len(row)} fields, expected {width}")
-        if row[0].strip() == recording:
-            rows.append(row)
-    if not rows:
-        raise ValueError(f"{recording}: not in metadata.csv")
-    if len(rows) > 1:
-        raise ValueError(f"{recording}: {len(rows)} rows in metadata.csv, expected one")
-    regulator = rows[0][1].strip()
-    callers = [speaker.strip() for speaker in rows[0][2].split("-")]
-    if not regulator or not all(callers):
-        raise ValueError(f"{recording}: an empty speaker in metadata.csv ({rows[0][1:]})")
-    for speaker in callers:
-        if speaker == regulator:
-            raise ValueError(f"{recording}: speaker {speaker!r} is in both roles in metadata.csv")
-    return {regulator: "regulator", **dict.fromkeys(callers, "caller")}
-
-
-def turns_by_role(
-    recording: str, turns: list[tuple[int, int, str]], roles: dict[str, str]
-) -> dict[str, list[tuple[int, int]]]:
-    """The `(start_ms, end_ms)` turns of every role in `ROLES`; a speaker without a role is a `ValueError`."""
+def turns_by_role(recording: str, turns: list[tuple[int, int, str]]) -> dict[str, list[tuple[int, int]]]:
+    """The `(start_ms, end_ms)` turns of every role in `ROLES`, by the RTTM label; any other label is a `ValueError`."""
     by_role: dict[str, list[tuple[int, int]]] = {role: [] for role in ROLES}
-    for start, end, speaker in turns:
-        if speaker not in roles:
-            raise ValueError(
-                f"{recording}: the RTTM speaker {speaker!r} has no role in metadata.csv, only {list(roles)}"
-            )
-        by_role[roles[speaker]].append((start, end))
+    for start, end, label in turns:
+        if label == REGULATOR:
+            by_role["regulator"].append((start, end))
+        elif CALLER.fullmatch(label):
+            by_role["caller"].append((start, end))
+        else:
+            raise ValueError(f"{recording}: the RTTM label {label!r} is not {REGULATOR!r}, 'patient' or 'patient_<N>'")
     return by_role
 
 
@@ -212,15 +190,12 @@ def _make(job: tuple[str, str, dict[str, list[tuple[int, int]]]]) -> Built:
 def prepare(dataset: str, workers: int) -> None:
     """Build `simsamu` from the fetched tree: one unit per recording that has audio.
 
-    Every recording's roles and turns are resolved here, before `build` decodes anything, so a metadata or RTTM that
-    does not fit stops the run with nothing written.
+    Every recording's turns and roles are resolved here, before `build` decodes anything, so an RTTM that does not fit
+    stops the run with nothing written.
     """
     if dataset != DATASET:
         raise ValueError(f"{dataset!r} is not {DATASET!r}")
     raw = raw_dir(DATASET)
-    if not (raw / "metadata.csv").is_file():
-        raise FileNotFoundError(f"{raw / 'metadata.csv'} is missing: run `just fetch simsamu`")
-    metadata = (raw / "metadata.csv").read_text()
     recordings = sorted({path.parent.name for path in raw.glob("*/*.m4a")})
     if not recordings:
         raise FileNotFoundError(f"no recording below {raw}: run `just fetch simsamu`")
@@ -234,7 +209,7 @@ def prepare(dataset: str, workers: int) -> None:
             turns = read_turns(rttm.read_text())
         except ValueError as error:
             raise ValueError(f"{rttm}: {error}") from None
-        items.append((recording, str(audio), turns_by_role(recording, turns, roles_of(metadata, recording))))
+        items.append((recording, str(audio), turns_by_role(recording, turns)))
     build(
         DATASET,
         source_digest(),

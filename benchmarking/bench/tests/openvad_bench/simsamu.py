@@ -27,7 +27,6 @@ from openvad_bench.simsamu import (
     decode_8k,
     frame_roles,
     read_turns,
-    roles_of,
     to_16k,
     turns_by_role,
 )
@@ -38,12 +37,9 @@ from openvad_train.raw import raw_dir
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg on PATH")
 N8 = 8000  # one second at 8 kHz: 16000 samples and 100 frames at 16 kHz
-HEADER = "rec_name,medecin,patient"
-# synthetic ids: recA has one caller, recB two (joined by "-"); in both the regulator is the `medecin`
-METADATA = f"{HEADER}\nrecA,speaker_1,speaker_2\nrecB,speaker_4,speaker_5-speaker_6\n"
-TURNS = {  # per recording: (start_s, duration_s, speaker) in the RTTM
-    "recA": [(0.0, 0.3, "speaker_2"), (0.4, 0.3, "speaker_1")],
-    "recB": [(0.1, 0.1, "speaker_5"), (0.5, 0.1, "speaker_6"), (0.8, 0.1, "speaker_4")],
+TURNS = {  # per recording: (start_s, duration_s, label) in the RTTM; recB has two callers, as `dj_2022_arme_2` does
+    "recA": [(0.0, 0.3, "patient"), (0.4, 0.3, "medecin")],
+    "recB": [(0.1, 0.1, "patient_1"), (0.5, 0.1, "patient_2"), (0.8, 0.1, "medecin")],
 }
 
 
@@ -51,20 +47,20 @@ def at(*spans: tuple[int, int]) -> list[tuple[int, int]]:
     return list(spans)
 
 
-def rttm_of(recording: str, turns) -> str:
-    return "".join(f"SPEAKER {recording} 1 {s:.3f} {d:.3f} <NA> <NA> {spk} <NA> <NA>\n" for s, d, spk in turns)
+def rttm_of(turns) -> str:
+    """The rows of a real RTTM: the file and channel fields are the text `<NA>`, times have 2 decimals."""
+    return "".join(f"SPEAKER <NA> <NA> {s:.2f} {d:.2f} <NA> <NA> {label} <NA> <NA>\n" for s, d, label in turns)
 
 
-def write_raw(metadata: str = METADATA, turns: dict[str, list] | None = None):
-    """The layout of the fetch: `metadata.csv` at the root and `<recording>/<recording>.{m4a,rttm}` (never the
-    manifest). The `.m4a` holds stub bytes: `decode_8k` is patched."""
+def write_raw(turns: dict[str, list] | None = None):
+    """The layout of the fetch: `<recording>/<recording>.{m4a,rttm}` (`metadata.csv` is not read, so it is not written).
+    The `.m4a` holds stub bytes: `decode_8k` is patched."""
     raw = raw_dir("simsamu")
     raw.mkdir(parents=True, exist_ok=True)
-    (raw / "metadata.csv").write_text(metadata)
     for recording, spans in (TURNS if turns is None else turns).items():
         (raw / recording).mkdir(exist_ok=True)
         (raw / recording / f"{recording}.m4a").write_bytes(b"stub")
-        (raw / recording / f"{recording}.rttm").write_text(rttm_of(recording, spans))
+        (raw / recording / f"{recording}.rttm").write_text(rttm_of(spans))
     return raw
 
 
@@ -93,20 +89,21 @@ def labels_of(file_id: str) -> pl.DataFrame:
 
 
 def test_read_turns_parses_the_rttm_columns():
-    assert read_turns("SPEAKER rec 1 1.250 0.500 <NA> <NA> spk0 <NA> <NA>\n") == [(1250, 1750, "spk0")]
-    turns = read_turns(rttm_of("rec", [(0.005, 0.1, "a"), (1.005, 0.0, "b")]) + "\n")
-    assert turns == [(5, 105, "a"), (1005, 1005, "b")]
+    assert read_turns("SPEAKER <NA> <NA> 3.45 0.70 <NA> <NA> patient <NA> <NA>\n") == [(3450, 4150, "patient")]
+    turns = read_turns(rttm_of([(0.01, 0.1, "patient"), (1.01, 0.0, "medecin")]) + "\n")
+    assert turns == [(10, 110, "patient"), (1010, 1010, "medecin")]
     assert all(type(t) is int for turn in turns for t in turn[:2])  # `rasterise` refuses floats
     assert read_turns("") == []
 
 
 def test_the_end_of_a_turn_is_the_rounded_true_end_so_abutting_turns_do_not_overlap():
     # 1.0006 + 0.5006 = 1.5012 s: the end is ms 1501, not 1001 + 501 = 1502, which would overlap the next turn by 1 ms
-    row = "SPEAKER rec 1 {} <NA> <NA> {} <NA> <NA>\n"
-    turns = read_turns(row.format("1.0006 0.5006", "speaker_2") + row.format("1.5012 0.5000", "speaker_1"))
-    assert turns == [(1001, 1501, "speaker_2"), (1501, 2001, "speaker_1")]
+    # (the real files have 2 decimals; the sub-millisecond times pin the rounding)
+    row = "SPEAKER <NA> <NA> {} <NA> <NA> {} <NA> <NA>\n"
+    turns = read_turns(row.format("1.0006 0.5006", "patient") + row.format("1.5012 0.5000", "medecin"))
+    assert turns == [(1001, 1501, "patient"), (1501, 2001, "medecin")]
     assert all(type(t) is int and start <= end for start, end, _ in turns for t in (start, end))
-    labels, roles = frame_roles(turns_by_role("recA", turns, roles_of(METADATA, "recA")), 2200 * 16)
+    labels, roles = frame_roles(turns_by_role("recA", turns), 2200 * 16)
     assert "both" not in roles.tolist()  # frame 150 is 1 ms of caller and 9 ms of regulator
     assert roles[150] == "regulator"
     assert labels[100:200].tolist() == [1] * 100
@@ -125,48 +122,36 @@ def test_a_row_that_is_not_a_turn_is_refused_with_its_line(row, message):
     with pytest.raises(ValueError, match=message):
         read_turns(row + "\n")
     with pytest.raises(ValueError, match=message.replace("line 1", "line 3")):
-        read_turns(rttm_of("rec", [(0, 1, "a")]) + f"\n{row}\n")  # a blank line counts
+        read_turns(rttm_of([(0, 1, "patient")]) + f"\n{row}\n")  # a blank line counts
 
 
-def test_the_roles_of_a_recording_come_from_its_metadata_row():
-    assert roles_of(METADATA, "recA") == {"speaker_1": "regulator", "speaker_2": "caller"}
-    # two ids joined by "-" are both the caller
-    assert roles_of(METADATA, "recB") == {"speaker_4": "regulator", "speaker_5": "caller", "speaker_6": "caller"}
+def test_crlf_line_ends_read_like_lf():
+    turns = [(3.45, 0.7, "patient"), (4.15, 1.2, "medecin")]
+    text = rttm_of(turns).replace("\n", "\r\n")
+    assert text.count("\r\n") == 2
+    assert read_turns(text) == read_turns(rttm_of(turns)) == [(3450, 4150, "patient"), (4150, 5350, "medecin")]
+
+
+def test_the_role_of_a_turn_is_its_rttm_label():
+    turns = read_turns(rttm_of([(0.0, 0.3, "patient"), (0.3, 0.2, "medecin"), (0.5, 0.1, "patient")]))
+    assert turns_by_role("rec", turns) == {"caller": [(0, 300), (500, 600)], "regulator": [(300, 500)]}
+    assert turns_by_role("rec", []) == {"caller": [], "regulator": []}
+
+
+def test_both_callers_of_a_two_patient_recording_are_the_caller():
+    # `dj_2022_arme_2`: `patient_1` and `patient_2` beside `medecin`
+    turns = read_turns(
+        rttm_of([(0.1, 0.1, "patient_1"), (0.5, 0.1, "patient_2"), (0.8, 0.1, "medecin"), (1.0, 0.1, "patient_10")])
+    )
+    assert turns_by_role("rec", turns) == {"caller": [(100, 200), (500, 600), (1000, 1100)], "regulator": [(800, 900)]}
 
 
 @pytest.mark.parametrize(
-    ("text", "recording", "message"),
-    [
-        (METADATA, "recC", "recC.*not in metadata.csv"),
-        (f"{HEADER}\nrecA,speaker_1,speaker_2\nrecA,speaker_1,speaker_2\n", "recA", "recA.*2 rows"),
-        (f"{HEADER}\nrecA,,speaker_2\n", "recA", "recA.*empty"),
-        (f"{HEADER}\nrecA,speaker_1,\n", "recA", "recA.*empty"),
-        (f"{HEADER}\nrecA,speaker_1,speaker_2-\n", "recA", "recA.*empty"),
-        (f"{HEADER}\nrecA,speaker_1,speaker_2-speaker_1\n", "recA", "recA.*speaker_1.*both roles"),
-        (f"{HEADER}\nrecA,speaker_1\n", "recA", "line 2.*2 fields, expected 3"),
-        ("rec_name,doctor,patient\nrecA,speaker_1,speaker_2\n", "recA", "header"),
-        ("", "recA", "header"),
-    ],
+    "label", ["speaker_1", "Patient", "doctor", "patient_", "patient_x", "patient_1a", "patient1", "medecin_1", ""]
 )
-def test_a_metadata_that_does_not_name_the_roles_unambiguously_is_refused(text, recording, message):
-    with pytest.raises(ValueError, match=message):
-        roles_of(text, recording)
-
-
-def test_the_turns_are_grouped_by_the_role_of_their_speaker():
-    roles = roles_of(METADATA, "recB")
-    turns = [(100, 200, "speaker_5"), (500, 600, "speaker_6"), (800, 900, "speaker_4"), (900, 950, "speaker_5")]
-    assert turns_by_role("recB", turns, roles) == {
-        "caller": [(100, 200), (500, 600), (900, 950)],
-        "regulator": [(800, 900)],
-    }
-    assert turns_by_role("recB", [], roles) == {"caller": [], "regulator": []}
-
-
-def test_a_speaker_of_the_rttm_without_a_role_is_an_error_naming_both():
-    with pytest.raises(ValueError, match=r"recA.*speaker_9") as raised:
-        turns_by_role("recA", [(0, 100, "speaker_2"), (200, 300, "speaker_9")], roles_of(METADATA, "recA"))
-    assert "'speaker_1'" in str(raised.value)  # what the metadata does name
+def test_a_label_that_is_not_a_role_is_an_error_naming_the_label_and_the_recording(label):
+    with pytest.raises(ValueError, match=rf"recA.*{label!r}"):
+        turns_by_role("recA", [(0, 100, "patient"), (200, 300, label)])
 
 
 # the frames
@@ -375,7 +360,7 @@ def test_prepare_writes_roles_collar_and_the_upsampling_metadata(stubbed):
 
 
 def test_a_recording_with_one_role_makes_no_stratum_of_the_other(stubbed):
-    write_raw(turns={"recA": [(0.2, 0.3, "speaker_2")], "recB": [(0.5, 0.2, "speaker_5"), (0.8, 0.1, "speaker_6")]})
+    write_raw(turns={"recA": [(0.2, 0.3, "patient")], "recB": [(0.5, 0.2, "patient_1"), (0.8, 0.1, "patient_2")]})
     simsamu.prepare("simsamu", 1)
     prepared = load_prepared("simsamu")
     assert prepared.stratum_names == ("caller",)
@@ -385,7 +370,7 @@ def test_a_recording_with_one_role_makes_no_stratum_of_the_other(stubbed):
     assert not prepared.collar.all()
 
 
-def test_a_speaker_without_a_role_stops_prepare_before_anything_is_written(stubbed):
+def test_a_label_without_a_role_stops_prepare_before_anything_is_written(stubbed):
     write_raw(turns={**TURNS, "recB": [*TURNS["recB"], (0.95, 0.04, "speaker_9")]})
     with pytest.raises(ValueError, match=r"recB.*speaker_9"):
         simsamu.prepare("simsamu", 1)
@@ -393,22 +378,15 @@ def test_a_speaker_without_a_role_stops_prepare_before_anything_is_written(stubb
     assert not (cache_dir() / "simsamu").exists()
 
 
-def test_a_recording_missing_from_the_metadata_stops_prepare(stubbed):
-    write_raw(metadata=f"{HEADER}\nrecA,speaker_1,speaker_2\n")
-    with pytest.raises(ValueError, match=r"recB.*not in metadata.csv"):
-        simsamu.prepare("simsamu", 1)
-    assert not prepared_dir("simsamu").exists()
-
-
 def test_a_malformed_rttm_names_its_file(stubbed):
     write_raw()
-    (raw_dir("simsamu") / "recB" / "recB.rttm").write_text("SPEAKER recB 1 x 0.5 <NA> <NA> speaker_4 <NA> <NA>\n")
+    (raw_dir("simsamu") / "recB" / "recB.rttm").write_text("SPEAKER <NA> <NA> x 0.50 <NA> <NA> medecin <NA> <NA>\n")
     with pytest.raises(ValueError, match=r"recB\.rttm.*line 1"):
         simsamu.prepare("simsamu", 1)
 
 
 def test_prepare_without_the_fetched_files_says_what_to_run(stubbed):
-    with pytest.raises(FileNotFoundError, match=r"metadata\.csv.*just fetch simsamu"):
+    with pytest.raises(FileNotFoundError, match=r"no recording.*just fetch simsamu"):
         simsamu.prepare("simsamu", 1)
     write_raw(turns={})
     with pytest.raises(FileNotFoundError, match=r"no recording.*just fetch simsamu"):
