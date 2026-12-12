@@ -5,21 +5,24 @@
 
 """The Picovoice benchmark mix as a benchmark dataset: one recording at 16 kHz with the upstream's labels.
 
-The fetch (`sources/picovoice/fetch.py`) writes `benchmark_speech.wav` and `benchmark_labels.txt`. Its info string says
-the label file has one line per 512-sample frame, `0` silence, `1` unknown (not scored) and `2` voice; the codes come
-from upstream `mixer.py` at `38351b25` (`SILENCE = 0`, `UNKNOWN = 1`, `VOICE = 2`). `CODES` maps them onto the harness
-labels: silence 0, voice 1, unknown masked (2).
+The fetch (`sources/picovoice/fetch.py`) writes `benchmark_speech.wav` and `benchmark_labels.txt`. The label file has
+one line per 512-sample frame: `0` silence, `1` unknown (not scored), `2` voice. Upstream `mixer.py` (at `38351b25`)
+defines `DEFAULT_FRAME_LEN = 512` (line 21) and `SILENCE = 0`, `UNKNOWN = 1`, `VOICE = 2` (lines 27-30). `CODES` maps
+them onto the harness labels: silence 0, voice 1, unknown masked (2).
 
-UNVERIFIED, nothing here has been read against the real files: that the wav is 16 kHz mono and that the label file is
-one integer per line with its line count times 512 within 512 samples of the wav's (all three fail loudly in
-`prepare`), and the exact upstream file and line that hold `label_idx`.
+Measured on the real files: the wav is 16 kHz mono PCM_16 with 1,147,642,368 samples (19.9 h, 4.59 GB as float32, so
+the audio cache needs RF64 and a whole-file read is large). The label file has 2,241,489 lines, each an integer 0, 1
+or 2 (1,717,383 / 226,403 / 297,703), and its line count times 512 equals the wav's sample count exactly. On the 10 ms
+grid that is 7,172,765 frames: 5,495,599 silence, 952,724 voice and 724,442 masked (10.1 %); the first voice frame is
+frame 53.
 
-The rule: the label of the 10 ms frame `i` is the code of the label frame `round(i * 160 / 512)`, the upstream
-benchmark's `label_idx = round((i * frame_length) / 512)` with `frame_length = 160`. Python `round` sends halves to the
-even index and `np.rint` does the same; the products are multiples of 5/16, so the float arithmetic is exact. A frame
-whose index is past the last label frame is masked. The other rule that was considered, the frame centre
-`(160 f + 80) // 512`, is not implemented. Deviation: Picovoice scores each engine's ROC over its own frames; this
-harness scores the 10 ms grid, so the numbers are comparable in kind, not frame for frame.
+The rule: the label of the 10 ms frame `i` is the code of the label frame `round(i * 160 / 512)`. Upstream
+`benchmark.py:50` is `label_idx = round((i * frame_length) / DEFAULT_FRAME_LEN)`, where `frame_length` is each engine's
+own frame length (`detector.frame_length()`, `benchmark.py:40`); 160 samples is this harness's 10 ms grid. Python
+`round` sends halves to the even index and `np.rint` does the same; the products are multiples of 5/16, so the float
+arithmetic is exact. A frame whose index is past the last label frame is masked. The other rule that was considered,
+the frame centre `(160 f + 80) // 512`, is not implemented. Deviation: Picovoice scores each engine's ROC over its own
+frames; this harness scores the 10 ms grid, so the numbers are comparable in kind, not frame for frame.
 
 The recording is one file in one unit (`picovoice:all`), so its rows carry a point and no interval (score.py).
 """
@@ -99,7 +102,8 @@ def _make(job: tuple[str, np.ndarray]) -> Built:
 def prepare(dataset: str, workers: int) -> None:
     """Build `picovoice` from the fetched files: one file, one unit.
 
-    The wav and the labels are checked here, before `build` writes anything.
+    The wav and the labels are checked here, before `build` writes anything, except that a wav of zero samples passes
+    these checks and `build` refuses it only after it has written the cache marker.
     """
     if dataset != DATASET:
         raise ValueError(f"{dataset!r} is not {DATASET!r}")

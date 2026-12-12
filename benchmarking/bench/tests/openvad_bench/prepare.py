@@ -1118,6 +1118,28 @@ def test_an_audio_write_that_dies_leaves_no_file_under_the_final_name(published,
     assert missing_cache("librivad-medium") == []
 
 
+def test_a_recording_above_the_wav_limit_is_cached_as_rf64_and_reads_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(prep, "WAV_LIMIT_BYTES", 1000)  # the real limit is 4 GiB
+    audio = np.linspace(-1, 1, 300, dtype=np.float32)  # 1200 bytes
+    prep._write_cached(tmp_path / "a" / "x.wav", audio)
+    assert sf.info(tmp_path / "a" / "x.wav").format == "RF64"
+    np.testing.assert_array_equal(prep._read_cached(tmp_path / "a" / "x.wav"), audio)
+
+
+def test_a_recording_within_the_wav_limit_is_cached_as_wav(tmp_path, monkeypatch):
+    monkeypatch.setattr(prep, "WAV_LIMIT_BYTES", 1000)
+    prep._write_cached(tmp_path / "x.wav", np.zeros(250, np.float32))  # exactly 1000 bytes
+    assert sf.info(tmp_path / "x.wav").format == "WAV"
+
+
+def test_a_cache_file_that_comes_back_short_is_an_error_and_leaves_no_file(tmp_path, monkeypatch):
+    write = sf.write
+    monkeypatch.setattr(prep.sf, "write", lambda path, audio, *a, **k: write(path, audio[:-1], *a, **k))
+    with pytest.raises(RuntimeError, match=r"x\.wav.*9.*10"):
+        prep._write_cached(tmp_path / "x.wav", np.zeros(10, np.float32))
+    assert list(tmp_path.iterdir()) == []  # neither the final name nor a .tmp file
+
+
 def test_labels_that_disagree_with_the_audio_by_more_than_a_frame_fail(published, decoded, monkeypatch):
     monkeypatch.setattr(prep, "load_audio", lambda row, data_root=None: synthetic_audio(row["file_id"], 10240 + 161))
     with pytest.raises(ValueError, match=r"\d+ frames for 10401 samples"):
