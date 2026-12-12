@@ -10,18 +10,17 @@ import numpy as np
 from .protocol import Event
 
 
-FRAME_SAMPLES = 160  # 10 ms at 16 kHz, kept for the 16 kHz callers
-
-
 def frame_samples(sample_rate: int) -> int:
-    """Return the samples of one 10 ms frame; ValueError when `sample_rate` is not a multiple of 100."""
-    if sample_rate % 100:
-        raise ValueError(f"the sample rate must be a multiple of 100, got {sample_rate}")
+    """Return the samples of one 10 ms frame; ValueError when `sample_rate` is not a positive multiple of 100."""
+    if sample_rate <= 0 or sample_rate % 100:
+        raise ValueError(f"the sample rate must be a positive multiple of 100, got {sample_rate}")
     return sample_rate // 100
 
 
 def hold(events: list[Event], n_samples: int, n_frames: int, causal: bool, sample_rate: int = 16_000) -> np.ndarray:
     """Return float32 `speech_prob` per 10 ms frame of a stream at `sample_rate`.
+
+    `sample_rate` is in Hz; `n_samples` and the events' `emit_sample` and `end_sample` count samples at that rate.
 
     Causal: the last pair whose emit_sample is <= the frame end, else 0.0. Non-causal: the first pair whose end_sample
     is >= the frame end, the last pair for frames past it, 0.0 without any pair.

@@ -18,6 +18,7 @@ from driver_support import (
 from openvad_bench_driver import __main__ as cli
 from openvad_bench_driver import verify
 from openvad_bench_driver.protocol import PairError
+from openvad_bench_driver.run import RATES
 from openvad_bench_driver.verify import CHUNK_SIZES, CHUNK_SIZES_BY_RATE, poison, verify_detector
 
 
@@ -39,6 +40,10 @@ def test_the_chunk_sizes_are_512_320_and_97():
 
 def test_chunk_sizes_by_rate_keep_the_16_khz_tuple():
     assert CHUNK_SIZES_BY_RATE[16_000] == (512, 320, 97) == CHUNK_SIZES
+
+
+def test_the_chunk_sizes_cover_exactly_the_rates_of_the_driver():
+    assert set(CHUNK_SIZES_BY_RATE) == set(RATES)
 
 
 def test_the_8_khz_chunk_sizes_are_the_16_khz_ones_halved_and_the_same_97():

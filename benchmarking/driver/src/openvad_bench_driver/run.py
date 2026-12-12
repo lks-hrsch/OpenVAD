@@ -41,9 +41,14 @@ def load_manifest(path: Path) -> list[dict]:
 
 def manifest_rate(path: Path) -> int:
     """Return the key-value metadata `sample_rate` of the manifest, 16_000 when absent; ValueError when not in RATES."""
-    rate = int((pq.read_metadata(path).metadata or {}).get(b"sample_rate", SAMPLE_RATE))
+    raw = (pq.read_metadata(path).metadata or {}).get(b"sample_rate", SAMPLE_RATE)
+    takes = f"the driver takes {' or '.join(map(str, RATES))}"
+    try:
+        rate = int(raw)
+    except ValueError:
+        raise ValueError(f"{path} has sample_rate {raw!r}, not an integer; {takes}") from None
     if rate not in RATES:
-        raise ValueError(f"{path} has sample_rate {rate}; the driver takes {' or '.join(map(str, RATES))}")
+        raise ValueError(f"{path} has sample_rate {rate}; {takes}")
     return rate
 
 
@@ -54,13 +59,12 @@ def load_audio_checked(cache: Path, row: dict, sample_rate: int = SAMPLE_RATE) -
     if not path.is_file():
         raise FileNotFoundError(f"{path} is missing from the cache; run {prepare}")
     audio, rate = sf.read(path, dtype="float32")
-    if (
-        rate != sample_rate
-        or audio.ndim != 1
-        or len(audio) != row["n_samples"]
-        or samples_sha256(audio) != row["sha256"]
-    ):
-        raise ValueError(f"{path} differs from the manifest (rate, shape or SHA-256 of the samples); run {prepare}")
+    if rate != sample_rate:
+        raise ValueError(
+            f"{path} differs from the manifest: it has {rate} Hz, the manifest says {sample_rate} Hz; run {prepare}"
+        )
+    if audio.ndim != 1 or len(audio) != row["n_samples"] or samples_sha256(audio) != row["sha256"]:
+        raise ValueError(f"{path} differs from the manifest (shape or SHA-256 of the samples); run {prepare}")
     audio.flags.writeable = False  # reused across passes; the slices an adapter gets inherit this
     return audio
 

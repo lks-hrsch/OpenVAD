@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from driver_support import WindowDetector
-from openvad_bench_driver.hold import buffering_delay, hold
+from openvad_bench_driver.hold import buffering_delay, frame_samples, hold
 from openvad_bench_driver.protocol import Event
 from openvad_bench_driver.stream import stream_file
 
@@ -136,6 +136,12 @@ def test_hold_defaults_to_16_khz():
 def test_hold_refuses_a_rate_that_is_not_a_multiple_of_100():
     with pytest.raises(ValueError, match="11025"):
         hold([], 1600, 10, causal=True, sample_rate=11_025)
+
+
+@pytest.mark.parametrize("rate", [0, -16_000])
+def test_frame_samples_refuses_a_rate_that_is_not_positive(rate):
+    with pytest.raises(ValueError, match=str(rate)):
+        frame_samples(rate)
 
 
 def test_hold_rejects_keys_that_decrease():

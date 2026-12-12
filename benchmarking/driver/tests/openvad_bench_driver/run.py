@@ -199,6 +199,14 @@ def test_manifest_rate_reads_the_key_value_metadata(tmp_path):
     assert manifest_rate(tmp_path / "plain.parquet") == 16_000
 
 
+@pytest.mark.parametrize("value", ["abc", "16000.5"])
+def test_manifest_rate_names_the_path_and_a_value_that_is_not_an_integer(tmp_path, value):
+    table = pq.read_table(make_dataset(tmp_path, SPECS).manifest)
+    pq.write_table(table.replace_schema_metadata({"sample_rate": value}), tmp_path / "bad.parquet")
+    with pytest.raises(ValueError, match=rf"bad\.parquet.*{value}"):
+        manifest_rate(tmp_path / "bad.parquet")
+
+
 def test_missing_rate_key_means_16_khz(monkeypatch, tmp_path):
     detector = WindowDetector(512)
     _, out = run_predict(monkeypatch, tmp_path, detector)
@@ -253,7 +261,7 @@ def test_an_unsupported_manifest_rate_is_refused_before_any_file_is_read(monkeyp
 def test_a_wav_at_another_rate_than_the_manifest_is_refused(tmp_path):
     data = make_dataset(tmp_path, SPECS_8K, sample_rate=8_000)
     sf.write(data.cache / data.rows[0]["path"], np.full(400, 0.4, np.float32), 16_000, subtype="FLOAT")
-    with pytest.raises(ValueError, match=r"differs from the manifest.*just bench-prepare toy"):
+    with pytest.raises(ValueError, match=r"differs from the manifest.*16000.*8000.*just bench-prepare toy"):
         load_audio_checked(data.cache, data.rows[0], 8_000)
 
 
