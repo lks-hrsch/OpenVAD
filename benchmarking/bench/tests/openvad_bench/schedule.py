@@ -19,6 +19,7 @@ import pytest
 from adapters_support import make_row, write_adapter, write_manifest_stub
 from fakes_support import FakeLauncher, FakeProc, make_jobs, no_sleep
 from openvad_bench import schedule
+from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, runs_dir
 from openvad_bench.schedule import (
     CHUNK_SAMPLES,
@@ -37,6 +38,7 @@ from openvad_bench.schedule import (
     predict_command,
     read_mem_available_mb,
     require_no_drivers,
+    row_rate,
     run_group,
     run_id,
     run_jobs,
@@ -56,7 +58,27 @@ def test_ten_ms_is_160_samples():
     assert CHUNK_SAMPLES[10] == 160
 
 
+@pytest.fixture
+def native_8k(monkeypatch):
+    """The registry of `schedule` (the module that binds it, see datasets.py) plus one dataset of native 8 kHz audio."""
+    entry = Dataset("librivad-small-8k-native", "librivad-small", 8_000, "8k-native", True, False)
+    monkeypatch.setattr(schedule, "DATASETS", schedule.DATASETS | {entry.name: entry})
+    return entry.name
+
+
+def two_rate_rows(adapters: Path):
+    """`silero` at the native 16 kHz and `silero-8k`, which declares its rate in the variant."""
+    write_adapter(adapters, "silero", rows=[("silero", "{}"), ("silero-8k", "{ rate = 8000 }")])
+    return load_rows(adapters)
+
+
 # run_id
+
+
+def test_row_rate_defaults_to_16_khz():
+    assert row_rate(make_row()) == 16_000
+    assert row_rate(make_row(variant={"other": 1})) == 16_000
+    assert row_rate(make_row(variant={"rate": 8_000})) == 8_000
 
 
 def test_run_id_changes_with_each_hashed_input():
@@ -120,6 +142,38 @@ def test_current_run_id_hashes_the_files_on_disk(tmp_path):
     fourth = current_run_id(row, "librivad-medium", 512)
     assert len({first, second, third, fourth}) == 4
 
+    # the condition datasets are rendered at 16 kHz, so their ids hash 16 000 too
+    write_manifest_stub("librivad-medium-8k", b"m3")
+    assert current_run_id(row, "librivad-medium-8k", 512) == run_id(
+        hashlib.sha256(b"m3").hexdigest(),
+        512,
+        16_000,
+        row,
+        hashlib.sha256((adapter / "uv.lock").read_bytes()).hexdigest(),
+        source_digest(adapter),
+        source_digest(DRIVER_ROOT),
+    )
+
+
+def test_current_run_id_hashes_the_dataset_rate(tmp_path, native_8k):
+    adapters = tmp_path / "adapters"
+    adapter = write_adapter(adapters, "silero")
+    row = load_rows(adapters)[0]
+    for dataset in (native_8k, "librivad-small"):  # the same manifest bytes: only the rate differs
+        write_manifest_stub(dataset, b"m")
+
+    at_8_khz = current_run_id(row, native_8k, 256)
+    assert at_8_khz == run_id(
+        hashlib.sha256(b"m").hexdigest(),
+        256,
+        8_000,
+        row,
+        hashlib.sha256((adapter / "uv.lock").read_bytes()).hexdigest(),
+        source_digest(adapter),
+        source_digest(DRIVER_ROOT),
+    )
+    assert at_8_khz != current_run_id(row, "librivad-small", 256)
+
 
 def test_missing_lock_is_refused(tmp_path):
     adapters = tmp_path / "adapters"
@@ -164,6 +218,41 @@ def test_plan_jobs_is_row_x_dataset_x_chunk_with_non_causal_once(tmp_path):
     assert job.label == "silero:librivad-medium:512"
     assert jobs[0].label == "pyannote:librivad-medium:file"
     assert len({job.run_id for job in jobs}) == 6
+
+
+def test_plan_jobs_pairs_rows_with_datasets_of_their_own_rate(tmp_path, native_8k):
+    rows = two_rate_rows(tmp_path / "adapters")
+    for dataset in ("librivad-small", native_8k):
+        write_manifest_stub(dataset, dataset.encode())
+    jobs = plan_jobs(rows, ["librivad-small", native_8k], [512])
+    assert [(job.row.name, job.dataset) for job in jobs] == [
+        ("silero", "librivad-small"),
+        ("silero-8k", native_8k),
+    ]
+
+
+def test_plan_jobs_halves_the_chunk_at_8_khz(tmp_path, native_8k):
+    rows = two_rate_rows(tmp_path / "adapters")
+    for dataset in ("librivad-small", native_8k):
+        write_manifest_stub(dataset, dataset.encode())
+    jobs = plan_jobs(rows, ["librivad-small", native_8k], [512, 320])
+    assert [(job.row.name, job.dataset, job.chunk_samples) for job in jobs] == [
+        ("silero", "librivad-small", 512),
+        ("silero", "librivad-small", 320),
+        ("silero-8k", native_8k, 256),
+        ("silero-8k", native_8k, 160),
+    ]
+    for job in jobs:  # the run id is built from the converted chunk, at the dataset's rate
+        assert job.run_id == current_run_id(job.row, job.dataset, job.chunk_samples)
+        assert job.out_dir == runs_dir() / job.row.name / job.run_id
+    assert len({job.run_id for job in jobs}) == 4
+
+
+def test_plan_jobs_plans_nothing_for_a_row_without_a_dataset_of_its_rate(tmp_path):
+    adapters = tmp_path / "adapters"  # no manifest is written: a skipped pair is not even looked at
+    write_adapter(adapters, "silero", rows=[("silero-8k", "{ rate = 8000 }")])
+    write_adapter(adapters, "pyannote", rows=[("pyannote-8k", "{ rate = 8000 }")], causal=False)
+    assert plan_jobs(load_rows(adapters), ["librivad-medium", "openvad-medium", "librivad-medium-8k"], [512, 320]) == []
 
 
 def test_finished_runs_are_reused_unless_forced(tmp_path):
