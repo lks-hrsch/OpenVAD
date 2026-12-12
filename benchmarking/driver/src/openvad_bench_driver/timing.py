@@ -18,7 +18,7 @@ import numpy as np
 from .hold import buffering_delay
 from .machine import machine_record, pin
 from .protocol import Detector, Pair
-from .run import SAMPLE_RATE, load_audio_checked, load_detector, load_manifest
+from .run import load_audio_checked, load_detector, load_manifest, manifest_rate
 from .stream import _event, chunk_bounds
 
 
@@ -175,11 +175,13 @@ def cmd_time(args: argparse.Namespace) -> int:
     rows = load_manifest(args.manifest)
     detector = load_detector(args.adapter, args.system, args.weights_dir)
     _require_causal(detector.meta())  # a bad row fails before gigabytes of audio are read
-    files = [load_audio_checked(args.cache, row) for row in rows]  # all audio is in memory before the clock starts
+    rate = manifest_rate(args.manifest)
+    # all audio is in memory before the clock starts
+    files = [load_audio_checked(args.cache, row, rate) for row in rows]
     result = time_system(
         lambda: detector,
         files,
-        SAMPLE_RATE,
+        rate,
         args.chunk_samples,
         args.cores,
         args.runs,

@@ -28,8 +28,9 @@ standard tests' skip for a missing weights directory into a failure; the end-sam
 adapters are the only skips left.
 
 A system whose output is constant declares `constant_output: True` in `meta()`; the distinct-probability check of the
-standard test accepts exactly that, and `just bench-verify` still treats such a row as inconclusive until the driver's
-verify rule skips it.
+standard test accepts exactly that. `just bench-verify` still runs the chunk-invariance check for such a row, switches the
+poison checks off and requires exactly one distinct probability per file; a file with any other count fails, printed once
+as `FAIL <system> declares constant_output but emitted <n> distinct probabilities`.
 
 ## Bundled runtime libraries
 

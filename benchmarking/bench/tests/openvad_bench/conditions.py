@@ -323,7 +323,7 @@ def prepare_base(name: str = "openvad-medium") -> pl.DataFrame:
 
 
 def cached(relpath: str) -> np.ndarray:
-    audio = _read_cached(cache_dir() / relpath)
+    audio = _read_cached(cache_dir() / relpath, 16_000)
     assert audio is not None, f"{relpath} is not cached"
     return audio
 
@@ -400,7 +400,7 @@ def test_prepare_refuses_a_base_whose_audio_is_missing():
 
 def test_prepare_refuses_a_base_whose_audio_changed():
     relpath = prepare_base()["path"][3]
-    _write_cached(cache_dir() / relpath, np.zeros(len(cached(relpath)), np.float32))
+    _write_cached(cache_dir() / relpath, np.zeros(len(cached(relpath)), np.float32), 16_000)
     with pytest.raises(ValueError, match="differs from the manifest; run: just bench-prepare openvad-medium"):
         conditions.prepare("openvad-medium-8k", 1)
     assert not (prepared_dir("openvad-medium-8k") / "manifest.parquet").exists()

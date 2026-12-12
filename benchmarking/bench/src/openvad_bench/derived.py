@@ -38,7 +38,7 @@ from openvad_bench.prepare import (
     cache_relpath,
 )
 from openvad_bench_driver import samples_sha256
-from openvad_train.dataset.labels import SAMPLES_PER_FRAME
+from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME
 from openvad_train.raw import write_text_atomic
 
 
@@ -75,7 +75,7 @@ def _fill_item(
     """Make one item, unless the manifest is known and the cache already holds its file; None when it did not."""
     item, expected_id, want = job
     if want is not None and expected_id is not None:
-        cached = _read_cached(root / cache_relpath(dataset, expected_id))
+        cached = _read_cached(root / cache_relpath(dataset, expected_id), SAMPLE_RATE)
         if cached is not None and samples_sha256(cached) == want:
             return None
     built = make(item)
@@ -114,7 +114,7 @@ def _fill_item(
             f"{prepared_dir(dataset)} and {root / dataset}"
         )
     relpath = cache_relpath(dataset, file_id)
-    _write_cached(root / relpath, audio)
+    _write_cached(root / relpath, audio, SAMPLE_RATE)
     return {**record, "path": relpath, "n_samples": len(audio), "sha256": sha}, labels
 
 

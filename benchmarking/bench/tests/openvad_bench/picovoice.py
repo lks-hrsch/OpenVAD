@@ -98,7 +98,7 @@ def test_prepare_writes_one_file_in_one_unit(tree):
     assert manifest["source"].to_list() == ["picovoice"]
     assert manifest["n_samples"].to_list() == [N_SAMPLES]
     assert manifest["n_frames"].to_list() == [frame_count(N_SAMPLES)]
-    cached = _read_cached(cache_dir() / manifest["path"][0])
+    cached = _read_cached(cache_dir() / manifest["path"][0], 16_000)
     assert cached is not None
     np.testing.assert_array_equal(cached, audio_of())
     labels = pl.read_parquet(prepared_dir("picovoice") / "labels.parquet")

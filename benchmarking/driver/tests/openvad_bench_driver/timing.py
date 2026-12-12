@@ -284,6 +284,16 @@ def time_argv(data, out, weights):
     )
 
 
+def test_time_command_uses_the_manifest_rate(calm_cpu, pins, one_thread, monkeypatch, tmp_path):
+    data = make_dataset(tmp_path, SPECS, sample_rate=8_000)
+    detector = WindowDetector(512)
+    install_adapter(monkeypatch, "fake_adapter", detector)
+    out = tmp_path / "timing.json"
+    assert cli.main(time_argv(data, out, tmp_path / "w")) == 0
+    assert json.loads(out.read_text())["audio_seconds"] == pytest.approx(0.6)  # 4800 samples at 8 kHz, not 0.3 s
+    assert set(detector.resets) == {8_000}
+
+
 def test_time_command_writes_timing_json(calm_cpu, pins, one_thread, monkeypatch, tmp_path):
     data = make_dataset(tmp_path, SPECS)
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512, meta=default_meta(system="adapter-own")))
@@ -335,7 +345,7 @@ def test_time_command_refuses_a_bad_row_before_reading_audio(one_thread, monkeyp
     data = make_dataset(tmp_path, SPECS)
     install_adapter(monkeypatch, "fake_adapter", WindowDetector(512, meta=meta), systems=systems)
 
-    def no_read(cache, row):
+    def no_read(cache, row, sample_rate):
         raise AssertionError(f"read {row['file_id']} before the row was checked")
 
     monkeypatch.setattr(timing, "load_audio_checked", no_read)

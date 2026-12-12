@@ -149,12 +149,18 @@ whole-file systems. The end-sample and cut-file standard tests are skipped for a
 
 Peak resident memory of the row `librivad-vit` (the `medium-LibriSpeech` checkpoint) on 2026-12-09 (`measure_rss.sh librivad-vit
 librivad-vit none`, whole-file `predict` on 11 files of `librivad-small` including the longest): 358.1 MB. The other two rows
-share the architecture and the features; their peak is not measured separately. `peak_rss_mb = 430` in `system.toml` is that
-peak plus 20 percent, rounded up to 10 MB.
+share the architecture and the features; their peak is not measured separately.
+On 2026-12-12 `peak_rss_mb` was raised from 430 to 710 MB: the largest `peak_rss_mb` in the `meta.json` of the first
+baseline runs of the row `librivad-vit` was 703 MB on the workstation (`librivad-medium`) and 536 MB on phobos
+(`openvad-medium`) (`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
+The budget is per adapter, so `librivad-vit-concat` and `librivad-vit-logit` use it too, assumed equal to the measured peak
+of `librivad-vit`.
 
 Memory grows with file length, because the features of the whole file are computed in one piece: 252 MB after loading the
-model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise). The figure
-has not been checked on the longest files of the medium datasets.
+model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise).
+The budget rests on the baseline runs above, which cover `librivad-medium` and `openvad-medium` only. By the growth
+figures a 900 s clip of `ava` needs about 2 GB (252 MB + 900 s * 2 MB per second, extrapolated, not measured), more than
+the budget, and the scheduler admits jobs by the budget alone.
 
 ## Notes
 

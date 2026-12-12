@@ -702,12 +702,13 @@ def _sorted_rows(frame: pl.DataFrame, order: Sequence[str]) -> list[dict[str, An
     return sorted(frame.iter_rows(named=True), key=key)
 
 
-def _system_cells(row: dict[str, Any]) -> list[str]:
+def _system_cells(row: dict[str, Any], rate: int) -> list[str]:
+    """The system and its chunk in ms; `chunk_samples` counts samples at `rate`, the rate of the dataset it ran on."""
     chunk = row["chunk_samples"]
     name = row["system"] if row.get("causal", True) else f"{row['system']} (non-causal)"
     if row.get("check_variant"):  # set by `render_markdown`; the speed rows have none
         name += " (check variant)"
-    return [name, _cell(None if chunk is None else chunk / 16, "g")]
+    return [name, _cell(None if chunk is None else chunk * 1000 / rate, "g")]
 
 
 def _table(columns: Sequence[str], body: Iterable[Sequence[str]]) -> list[str]:
@@ -747,14 +748,14 @@ def _threshold_cell(row: dict[str, Any]) -> str:
     return _cell(row["threshold"], ".2f") + (" (dev)" if row["threshold_source"] == "dev" else "")
 
 
-def _frame_metric_table(rows: Iterable[dict[str, Any]], *, narrowband: bool) -> list[str]:
+def _frame_metric_table(rows: Iterable[dict[str, Any]], *, narrowband: bool, rate: int) -> list[str]:
     """The main table: the frame metrics of `rows`, the 2:1 resampler's delay only on a narrowband dataset."""
     return _table(
         ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "DetER", "Latency (ms)")
         + (("Resampler delay (ms)",) if narrowband else ()),
         (
             [
-                *_system_cells(r),
+                *_system_cells(r, rate),
                 _threshold_cell(r),
                 *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
                 _cell(r["prior"], ".3f"),
@@ -791,23 +792,28 @@ def render_markdown(
         f"over units ({resamples:,} resamples, seed {bootstrap.SEED}).",
     ]
     narrowband = DATASETS[dataset].condition in ("8k", "tel")  # the 2:1 resampler's delay only exists there
-    lines += _frame_metric_table(overall, narrowband=narrowband)
+    rate = DATASETS[dataset].rate  # what a chunk's samples are counted at
+    lines += _frame_metric_table(overall, narrowband=narrowband, rate=rate)
     lines += ["", "## Onset and offset delays"]
     lines += _table(  # the Threshold column tells apart the two `all` rows a run has at two thresholds
         ["Threshold", *(title for title, _, _ in _DELAY_COLUMNS)],
         (
-            [*_system_cells(r), _threshold_cell(r), *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS)]
+            [
+                *_system_cells(r, rate),
+                _threshold_cell(r),
+                *(_cell(r[column], spec) for _, column, spec in _DELAY_COLUMNS),
+            ]
             for r in overall
         ),
     )
     lines += ["", NOTE_BOUNDARIES]
     if collared:
         lines += ["", f"## Frame metrics with a collar of {COLLAR_S} s"]
-        lines += _frame_metric_table(collared, narrowband=narrowband)
+        lines += _frame_metric_table(collared, narrowband=narrowband, rate=rate)
         lines += ["", NOTE_COLLAR]
     if word_union:
         lines += ["", "## Secondary reference: G = 0 (the word union)"]
-        lines += _frame_metric_table(word_union, narrowband=narrowband)
+        lines += _frame_metric_table(word_union, narrowband=narrowband, rate=rate)
         lines += ["", NOTE_G0]
     stratum_order = STRATUM_ORDER[base].index if base in STRATUM_ORDER else str
     for kind, title, value_order in (*_STRATUM_TABLES, ("stratum", STRATUM_TITLE.get(base, "stratum"), stratum_order)):
@@ -823,7 +829,7 @@ def render_markdown(
                 values,
                 (
                     [
-                        *_system_cells(r),
+                        *_system_cells(r, rate),
                         *(_interval(cells[*unit, v], metric) if (*unit, v) in cells else "n/a" for v in values),
                     ]
                     for unit, r in units.items()
@@ -834,7 +840,7 @@ def render_markdown(
         lines += ["", "## Competing talker"]
         lines += _table(
             ("BG-FAR", "P_miss on the dominant speaker (overlap)"),
-            ([*_system_cells(r), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
+            ([*_system_cells(r, rate), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
         )
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
     if any(r["check_variant"] for r in (*rows, *collared, *word_union)):
@@ -915,7 +921,7 @@ def render_speed_markdown(frame: pl.DataFrame, order: Sequence[str] = ()) -> str
         _SPEED_COLUMNS,
         (
             [
-                *_system_cells(r),
+                *_system_cells(r, 16_000),  # only 16 kHz rows are timed (speed.plan_units)
                 f"{r['rtf_mean']:.4f} ± {r['rtf_std']:.4f}",
                 *(_cell(r[f"push_{q}_us"], ".1f") for q in ("p50", "p99", "max")),
                 _cell(r["peak_rss_mb"], ".0f"),

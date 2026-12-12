@@ -11,8 +11,9 @@ from adapters_support import write_adapter, write_manifest_stub
 from campaign_support import FakeCampaign, make_units
 from fakes_support import no_sleep
 from openvad_bench import schedule
+from openvad_bench.datasets import ACCURACY_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, timing_dir
-from openvad_bench.speed import RAW, TIMING_DATASET, lanes, launch_unit, plan_units, run_campaign
+from openvad_bench.speed import RAW, TIMING_DATASET, lanes, launch_unit, plan_units, predict_run_ids, run_campaign
 from openvad_bench.systems import load_rows, weights_dir
 from openvad_bench.topology import Core, physical_cores
 from sysfs_support import ryzen_7900x
@@ -62,6 +63,17 @@ def test_a_repeated_chunk_size_plans_one_unit(tmp_path):
     write_manifest_stub(TIMING_DATASET)
     units = plan_units(load_rows(tmp_path / "adapters"), [512, 512, 320, 512])
     assert [unit.label for unit in units] == ["silero@512", "silero@320"]  # as plan_jobs: never two on one directory
+
+
+def test_speed_skips_rows_that_run_at_8_khz(tmp_path):
+    adapters = tmp_path / "adapters"  # a native 8 kHz row has no speed figure (grill question G33, recommendation)
+    write_adapter(adapters, "silero", rows=[("silero", "{}"), ("silero-8k", "{ rate = 8000 }")])
+    for dataset in (TIMING_DATASET, *ACCURACY_DATASETS):
+        write_manifest_stub(dataset, dataset.encode())
+    silero, silero_8k = load_rows(adapters)
+    assert [unit.label for unit in plan_units([silero, silero_8k], [512, 320])] == ["silero@512", "silero@320"]
+    assert len(predict_run_ids(silero, 512)) == len(ACCURACY_DATASETS)
+    assert predict_run_ids(silero_8k, 256) == []  # no 8 kHz run is asked for, so the peak memory column stays n/a
 
 
 def test_lanes_are_the_timing_cores_of_each_l3_group(tmp_path):

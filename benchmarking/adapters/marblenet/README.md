@@ -99,16 +99,18 @@ whole-file systems.
 ## Measured
 
 Peak resident memory on 2026-12-08 (`measure_rss.sh marblenet marblenet none`, whole-file `predict` on 11 files of
-`librivad-small` including the longest): 592.1 MB. `peak_rss_mb = 720` in `system.toml` is that peak plus 20 percent,
-rounded up to 10 MB.
+`librivad-small` including the longest): 592.1 MB.
+On 2026-12-12 `peak_rss_mb` was raised from 720 to 980 MB: the largest `peak_rss_mb` in the `meta.json` of the first
+baseline runs was 945 MB on the workstation (`librivad-medium`) and 971 MB on phobos (`openvad-medium`)
+(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
 
 ## Notes
 
 A non-causal system gets no speed figure, so there is no timing for this row.
 
 Upstream's script splits files longer than `prepare_manifest.split_duration` (400 s in the yaml); the adapter never
-splits. Memory grows with file length and `peak_rss_mb` was measured on files of about 40 s at most, so check both before
-running a dataset with longer files.
+splits. Memory grows with file length, and `peak_rss_mb` comes from the first baseline runs on `librivad-medium` and
+`openvad-medium`, so check both the split rule and `peak_rss_mb` before running a dataset with longer files.
 
 The model card lists LibriSpeech among both its training and its testing data without naming the splits;
 `librivad-small` is built from LibriSpeech test-clean.

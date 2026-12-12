@@ -28,6 +28,7 @@ from openvad_bench_driver import samples_sha256
 from openvad_bench_driver.digest import file_sha256
 from openvad_rs import GROUP_DELAY_16K, half_band_taps
 from openvad_train.dataset import g711, narrowband
+from openvad_train.dataset.labels import SAMPLE_RATE
 
 
 CONDITIONS = ("8k", "tel")  # "16k" is the base itself; "8k-native" is not rendered here
@@ -115,7 +116,7 @@ def _render_item(job: tuple[str, str, dict]) -> Built:
     """Render one base file (`job` is the base, the condition and the base manifest row); module level for the pool."""
     base, condition, row = job
     path = cache_dir() / row["path"]
-    audio = _read_cached(path)
+    audio = _read_cached(path, SAMPLE_RATE)
     if audio is None:
         raise FileNotFoundError(f"{path}: the base audio is missing or unreadable; run: just bench-prepare {base}")
     if samples_sha256(audio) != row["sha256"]:

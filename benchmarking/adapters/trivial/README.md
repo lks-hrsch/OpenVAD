@@ -50,14 +50,17 @@ uv run --project benchmarking/adapters/trivial ruff check benchmarking/adapters/
 uv run --project benchmarking/adapters/trivial ruff format --check benchmarking/adapters/trivial
 ```
 
-`just bench-verify rms-energy` runs the driver's end-sample test (chunk sizes 512, 320 and 97). `just bench-verify all-speech`
-fails by design until the driver's verify rule skips a declared `constant_output`: no pair can change when the output is
-constant, so it reports "every poison check is inconclusive".
+`just bench-verify rms-energy` runs the driver's end-sample test (chunk sizes 512, 320 and 97). `all-speech` declares
+`constant_output`, so `just bench-verify all-speech` still runs the chunk-invariance check, switches the poison checks off
+(no pair can change when the output is constant) and requires exactly one distinct probability per file. A file with any
+other count fails, printed once as `FAIL all-speech declares constant_output but emitted <n> distinct probabilities`.
 
 ## Measured
 
 Peak resident memory (`measure_rss.sh` on `librivad-small`, chunks 512 and 320): `all-speech` 90.5 MB, `rms-energy` 90.7 MB.
-`peak_rss_mb = 110` in `system.toml` is the larger peak plus 20 percent, rounded up to 10 MB.
+On 2026-12-12 `peak_rss_mb` was raised from 110 to 400 MB: the largest `peak_rss_mb` in the `meta.json` of the first
+baseline runs was 398 MB on the workstation (`librivad-medium`) and 338 MB on phobos (`openvad-medium`)
+(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
 
 ## Notes
 

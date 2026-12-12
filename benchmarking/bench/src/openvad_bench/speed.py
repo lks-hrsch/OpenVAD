@@ -60,6 +60,8 @@ def plan_units(rows: list[Row], chunks: Sequence[int]) -> list[Unit]:
     for row in rows:
         if not row.causal:  # a whole-file system has no speed figure (spec)
             continue
+        if schedule.row_rate(row) != schedule.SAMPLE_RATE:  # nor has a native 8 kHz row, until the owner answers G33
+            continue
         for chunk in dict.fromkeys(chunks):  # as plan_jobs: two units never share a directory
             run = schedule.current_run_id(row, TIMING_DATASET, chunk)
             out_dir = timing_dir() / row.name / str(chunk) / run
@@ -77,7 +79,10 @@ def lanes(cores: list[Core]) -> list[list[int]]:
 
 def predict_run_ids(row: Row, chunk: int) -> list[str]:
     """The current prediction runs of a row at a chunk size on the prepared accuracy datasets (what the speed table's
-    peak memory comes from; runs of an older manifest, adapter or driver do not count)."""
+    peak memory comes from; runs of an older manifest, adapter or driver do not count). A row that runs at 8 kHz has
+    none: the accuracy datasets are 16 kHz and it has no timing."""
+    if schedule.row_rate(row) != schedule.SAMPLE_RATE:
+        return []
     return [
         schedule.current_run_id(row, dataset, chunk)
         for dataset in ACCURACY_DATASETS
