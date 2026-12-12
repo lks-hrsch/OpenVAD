@@ -218,7 +218,7 @@ def write_audio(dataset: str, seed: int = 0) -> None:
         # a stable hash, never hash(): the noise of a file must not change between runs
         key = int.from_bytes(hashlib.sha256(f"{seed}/{file_id}".encode()).digest()[:8], "big")
         audio = np.random.default_rng(key).uniform(-0.5, 0.5, 160 * n_frames).astype(np.float32)
-        _write_cached(cache_dir() / relpath, audio)
+        _write_cached(cache_dir() / relpath, audio, 16_000)
         n_samples.append(len(audio))
         shas.append(samples_sha256(audio))
     manifest.with_columns(

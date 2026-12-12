@@ -82,7 +82,7 @@ def hashes_of(dataset: str = DATASET) -> dict[str, str]:
     """The `samples_sha256` of every cached file of the manifest, by `file_id`."""
     found = {}
     for file_id, path in manifest_of(dataset).select("file_id", "path").iter_rows():
-        audio = _read_cached(cache_dir() / path)
+        audio = _read_cached(cache_dir() / path, 16_000)
         assert audio is not None, f"{path} is not cached"
         found[file_id] = samples_sha256(audio)
     return found
@@ -129,7 +129,7 @@ def test_the_manifest_carries_the_extra_columns_and_the_hash_of_the_cached_sampl
     assert manifest["file_id"].to_list() == IDS
     assert manifest["law"].to_list() == ["A"] * len(ITEMS)
     for row in manifest.iter_rows(named=True):
-        audio = _read_cached(cache_dir() / row["path"])
+        audio = _read_cached(cache_dir() / row["path"], 16_000)
         assert audio is not None
         assert row["path"] == cache_relpath(DATASET, row["file_id"])
         assert row["n_samples"] == len(audio) == 160 * row["n_frames"]
@@ -164,7 +164,7 @@ def test_only_a_missing_or_changed_file_is_made_again():
     wanted = hashes_of()
     wav_of(IDS[1]).unlink()
     other = np.random.default_rng(7).uniform(-0.5, 0.5, 160 * ITEMS[2][1]).astype(np.float32)
-    prep._write_cached(wav_of(IDS[2]), other)
+    prep._write_cached(wav_of(IDS[2]), other, 16_000)
     calls: list[str] = []
     run(make=counting(calls))
     assert calls == [IDS[1], IDS[2]]
@@ -231,7 +231,7 @@ def prepared_base():
 
     def make_half(item):
         _, row = item
-        audio = _read_cached(cache_dir() / row["path"])
+        audio = _read_cached(cache_dir() / row["path"], 16_000)
         assert audio is not None
         record = {k: row[k] for k in base.columns if k not in ("path", "n_samples", "sha256")}
         return Built(audio=audio * np.float32(0.5), record=record | {"law": "none"})
@@ -243,7 +243,7 @@ def prepared_base():
 def test_labels_from_is_copied_byte_for_byte():
     base, labels, items, make_half = prepared_base()
     for row in base.iter_rows(named=True):  # write_audio leaves the manifest true to the audio it wrote
-        audio = _read_cached(cache_dir() / row["path"])
+        audio = _read_cached(cache_dir() / row["path"], 16_000)
         assert audio is not None
         assert row["n_samples"] == len(audio) == 160 * row["n_frames"]
         assert row["sha256"] == samples_sha256(audio)

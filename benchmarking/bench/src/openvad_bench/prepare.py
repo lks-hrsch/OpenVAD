@@ -234,14 +234,14 @@ def published_rows(dataset: str, known: pl.DataFrame | None = None) -> pl.DataFr
     return pl.concat(projected).sort("file_id").collect()
 
 
-def _read_cached(path: Path) -> np.ndarray | None:
+def _read_cached(path: Path, rate: int) -> np.ndarray | None:
     if not path.is_file():
         return None
     try:
-        audio, rate = sf.read(str(path), dtype="float32")
+        audio, file_rate = sf.read(str(path), dtype="float32")
     except RuntimeError:
         return None
-    return audio if rate == SAMPLE_RATE and audio.ndim == 1 else None
+    return audio if file_rate == rate and audio.ndim == 1 else None
 
 
 def _decode(row: dict) -> np.ndarray:
@@ -251,10 +251,10 @@ def _decode(row: dict) -> np.ndarray:
     return audio
 
 
-def _write_cached(path: Path, audio: np.ndarray) -> None:
+def _write_cached(path: Path, audio: np.ndarray, rate: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp")
-    sf.write(str(tmp), audio, SAMPLE_RATE, subtype="FLOAT", format="WAV")
+    sf.write(str(tmp), audio, rate, subtype="FLOAT", format="WAV")
     os.replace(tmp, path)
 
 
@@ -265,7 +265,7 @@ def _fill_item(job: tuple[Path, str, list[dict], dict[str, str]]) -> list[tuple[
         file_id = row["file_id"]
         path = cache / cache_relpath(dataset, file_id)
         want = expected.get(file_id)
-        audio = _read_cached(path)
+        audio = _read_cached(path, SAMPLE_RATE)
         if audio is not None and abs(len(audio) - round(row["duration"] * SAMPLE_RATE)) >= SHORTFALL_LIMIT:
             audio = None  # a file of another build of the dataset
         sha = samples_sha256(audio) if audio is not None else ""
@@ -280,7 +280,7 @@ def _fill_item(job: tuple[Path, str, list[dict], dict[str, str]]) -> list[tuple[
                     f"{file_id}: the decoded samples differ from the manifest; to rebuild, delete "
                     f"{prepared_dir(dataset)} and {cache / dataset}"
                 )
-            _write_cached(path, audio)
+            _write_cached(path, audio, SAMPLE_RATE)
         found.append((file_id, len(audio), sha))
     return found
 
@@ -409,13 +409,18 @@ def _small_labels(raw: Path, manifest: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _manifest(dataset: str, rows: pl.DataFrame, found: dict[str, tuple[int, str]]) -> pl.DataFrame:
+def _manifest(
+    dataset: str,
+    rows: pl.DataFrame,
+    found: dict[str, tuple[int, str]],
+    samples_per_frame: int = SAMPLES_PER_FRAME,
+) -> pl.DataFrame:
     records = []
     for row in rows.iter_rows(named=True):
         file_id = row["file_id"]
         n_samples, sha = found[file_id]
         n_frames = frame_count(n_samples) if dataset == "librivad-small" else len(row["labels"])
-        if abs(n_samples - SAMPLES_PER_FRAME * n_frames) > SAMPLES_PER_FRAME:
+        if abs(n_samples - samples_per_frame * n_frames) > samples_per_frame:
             raise ValueError(f"{file_id}: {n_frames} frames for {n_samples} samples")
         if row["source"] in LIBRIVAD_SOURCES:
             strata = librivad_strata(file_id)
@@ -520,9 +525,10 @@ def missing_cache(dataset: str) -> list[str]:
     manifest_path = prepared_dir(dataset) / "manifest.parquet"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"{manifest_path}: no manifest, prepare {dataset} first")
+    rate = DATASETS[dataset].rate
     missing = []
     for file_id, path, sha in pl.read_parquet(manifest_path, columns=["file_id", "path", "sha256"]).iter_rows():
-        audio = _read_cached(cache_dir() / path)
+        audio = _read_cached(cache_dir() / path, rate)
         if audio is None or samples_sha256(audio) != sha:
             missing.append(file_id)
     return missing
