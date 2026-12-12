@@ -21,11 +21,16 @@ the features are normalised per file, so it runs on the whole file and gets no s
 The dataset fetcher (`just fetch librivad`) leaves `Eval-ViT-MFCC/` out; `bench-fetch` of any of the three rows downloads both
 checkpoints listed in `CHECKPOINTS` (`fetch` takes every checkpoint the rows use), each once. The paper does not say which of the
 six released ViT-MFCC checkpoints (small, medium, large, each trained on LibriSpeech or LibriSpeechConcat) its tables use;
-the adapter runs the two medium ones. Upstream's `main_vit.sh` (at the pinned commit) names the model directory
-`medium-models/${trndatabase}_vit_MFCC` and trains 50 epochs; both files load strictly into the one `build_model()`, which is the
-check that they share an architecture.
+the adapter runs the two medium ones. Run `just bench-fetch librivad-vit-concat` before a run: a weights directory that holds
+only `medium-LibriSpeech.model` is not skipped by the scheduler, so the Concat job fails loudly and names that command.
 
-The checkpoint is loaded with `torch.load(..., weights_only=True)` and `strict=True`.
+Each checkpoint is loaded with `torch.load(..., weights_only=True)` and `strict=True`. Both files load into the one
+`build_model()`, which shows identical parameter names and tensor shapes and no more (the number of heads and the norm order
+carry no parameters). The configuration comes from upstream: `KWT3_vad.py` at the pinned commit sets one configuration at
+module level (lines 336 to 348: depth 12, 3 heads, width 192, MLP width 768, `pre_norm = 'False'`), with no branch on the
+model size or the training set (the model directory comes from `dir.txt`). `main_vit.sh` (same commit) names the
+medium directory `medium-models/${trndatabase}_vit_MFCC` and sets 50 epochs, but its loop runs `for size in small` (line 111), so it
+does not show how the released medium checkpoints were produced.
 
 ## What a pair means
 
@@ -75,8 +80,10 @@ results table marks the row "(check variant)".
 
 ## The logit row
 
-`librivad-vit-logit` ranks by the score upstream's own AUC uses, the class-1 logit `l1`, mapped monotonically into (0, 1) by
-`sigmoid(l1 / 8)` (`_score.py`) because the harness stores probabilities. The scale 8 keeps the map from saturating inside the
+`librivad-vit-logit` ranks by the score upstream's own AUC uses, the class-1 logit `l1`, mapped into (0, 1) by
+`sigmoid(l1 / 8)` (`_score.py`) because the harness stores probabilities. The map is non-decreasing within each of torch's two
+sigmoid loops (the vector loop for the full blocks of a call, the scalar loop for its tail); at the seam between them
+near-tied logits can swap by at most 1.2e-7 (`_score.py`). The scale 8 keeps the map from saturating inside the
 range the checkpoint produces: in float32 the output is exactly 1.0 from `l1` = 133.084, and it ties more as `l1` grows (the
 module docstring of `_score.py` has the widths). It is strictly increasing on integer logits from -100 to 100 and valid only
 below about 100 in magnitude.
@@ -89,8 +96,10 @@ when the weights are present.
 
 ## Parity with upstream
 
-Checked on 2026-12-09 with the `medium-LibriSpeech` checkpoint only (the Concat one is covered by the strict load and the
-template's tests) with `torch` 2.11.0+cpu, `numpy` 2.5.5 and `scipy` 1.18.1 against upstream's own functions at the
+The checks below use the `medium-LibriSpeech` checkpoint only; the Concat one is covered by the strict load and the template's
+tests.
+
+Checked on 2026-12-09 with `torch` 2.11.0+cpu, `numpy` 2.5.5 and `scipy` 1.18.1 against upstream's own functions at the
 pinned commit (`mfcc`, `cmvn`, `enframe`, the model classes with `pre_norm='False'` and `auc_Vit.split_data_into_sequences`,
 extracted with `ast`; upstream's scripts are never imported or run), by a scratch script that is not committed (no
 committed test pins the port or the placement, so re-run the script after any change of `uv.lock`):

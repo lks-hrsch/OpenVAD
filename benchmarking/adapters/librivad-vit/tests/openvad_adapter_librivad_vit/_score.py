@@ -193,11 +193,10 @@ def test_an_unknown_score_is_refused_when_the_detector_is_built():
 def test_concat_checkpoint_hash_is_pinned():
     sha256 = adapter.CHECKPOINTS[CONCAT][1]
     rows = {row["name"]: row for row in tomllib.loads((ROOT / "system.toml").read_text())["row"]}
-    # Red until Task 8.5: the real hash comes from the downloaded Concat checkpoint, so none is invented here.
-    later = "this stays red until Task 8.5 pins the real SHA-256 of the Concat checkpoint"
-    assert re.fullmatch("[0-9a-f]{64}", sha256), f"CHECKPOINTS[{CONCAT!r}] has no hash yet: {later}"
+    # The hash is the SHA-256 of the downloaded Concat checkpoint; the two places that hold it must agree.
+    assert re.fullmatch("[0-9a-f]{64}", sha256), f"CHECKPOINTS[{CONCAT!r}] is not 64 lowercase hex digits"
     assert rows.get("librivad-vit-concat", {}).get("weights_sha256") == sha256, (
-        f"system.toml has no matching row: {later}"
+        "the weights_sha256 of the row librivad-vit-concat in system.toml differs from CHECKPOINTS or is missing"
     )
 
 
@@ -228,5 +227,5 @@ def test_real_logits_stay_below_the_saturation_range():
     detector = adapter.make_detector(weights, **variant)
     got = detector._class_logits(synthetic_audio())
     assert got.shape[1] == 2
-    # A synthetic burst, not speech: the real evidence is the one-off range check on real speech in Task 8.5.
+    # A synthetic burst, not speech: the real evidence is the range check on real speech in the README, "The logit row".
     assert got[:, 1].abs().max() < 100, "the logit row's sigmoid(l1 / 8) loses its ranking near 100 (see _score.py)"
