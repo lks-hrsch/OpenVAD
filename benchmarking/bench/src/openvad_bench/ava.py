@@ -15,8 +15,9 @@ label time maps to an audio time by `t_audio = t_label - OFFSET_S`.
 A frame is speech when the three speech classes cover more than half of it and its `stratum` is the class with the
 largest share (a tie goes to the first in `SPEECH_CLASSES`). A non-speech frame with a millisecond that has no label is
 masked (label 2): 249 of the 13,590,072 frames of the 151 videos, in 44 videos and within their last 32 frames, because
-their labels end before 1800 s. The videos per class are CLEAN_SPEECH 144, SPEECH_WITH_MUSIC 146, SPEECH_WITH_NOISE 151
-and NO_SPEECH 151.
+the labels end before the audio does: they stop before 1800 s, or the flac is longer than 900 s (the 12 of the second
+open item, 6 frames each). The videos per class are CLEAN_SPEECH 144, SPEECH_WITH_MUSIC 146, SPEECH_WITH_NOISE 151 and
+NO_SPEECH 151.
 
 ffmpeg resamples to 16 kHz (ADR 0009 sends other rates to ffmpeg), so the manifest records its version and no
 `upsampling`. Channels are kept by ffmpeg and averaged here in numpy: whether its `-ac 1` downmix is normalised for
@@ -24,12 +25,10 @@ float output was not verified, and the mean is the plain definition.
 
 Open:
 
-- Whether the label times are on the timeline since the first timestamp of the container (then
-  `t_audio = t_label - OFFSET_S` is exact, because ffmpeg's input `-ss` is relative to the first timestamp) or on raw
-  container timestamps (then the labels are late by `start_time`, 3 to 4 frames, in the 90 videos whose manifest entry
-  has one, 0.033 to 0.043 s). An energy-versus-label lag measurement on 42 flacs favours the first reading at 48 kHz
-  (the difference of lags between videos with and without `start_time` is +18 ms, 95% interval +2 to +34 ms; the raw
-  reading predicts -39 ms) and could not test it at 44.1 kHz (two videos with `start_time`).
+- Whether the labels are on the timeline since the container's first timestamp (then `t_audio = t_label - OFFSET_S` is
+  exact) or on raw timestamps (then late by `start_time`, 3 to 4 frames, in the 90 videos that have one). The lag
+  difference of videos with and without `start_time` is +18 ms (95% interval +2 to +34 ms; 42 flacs, 48 kHz); the first
+  reading predicts 0, the second -39 ms. 44.1 kHz was not testable (two videos).
 - 12 flacs (all 44.1 kHz, none with `start_time`) are 56.8 to 59.8 ms longer than 900 s. Whether the surplus is at the
   head (a shift of 5 to 6 frames) or at the tail is undecided: the lag measurement could not separate the two.
 """
