@@ -13,11 +13,12 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .protocol import Detector, Event
-from .run import SAMPLE_RATE, load_audio_checked, load_detector, load_manifest
+from .run import load_audio_checked, load_detector, load_manifest, manifest_rate
 from .stream import stream_file
 
 
-CHUNK_SIZES = (512, 320, 97)
+CHUNK_SIZES_BY_RATE = {16_000: (512, 320, 97), 8_000: (256, 160, 97)}  # the 8 kHz sizes are halved, plus the odd 97
+CHUNK_SIZES = CHUNK_SIZES_BY_RATE[16_000]  # kept: the adapter test templates import it
 POISON_AMPLITUDE = 0.9
 
 
@@ -129,13 +130,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not detector.meta()["causal"]:
         print(f"{args.system} is non-causal: nothing to verify")
         return 0
-    files = [load_audio_checked(args.cache, row) for row in spread(load_manifest(args.manifest), args.files)]
-    report = verify_detector(detector, files, SAMPLE_RATE)
+    rate = manifest_rate(args.manifest)
+    sizes = CHUNK_SIZES_BY_RATE[rate]
+    files = [load_audio_checked(args.cache, row, rate) for row in spread(load_manifest(args.manifest), args.files)]
+    report = verify_detector(detector, files, rate, sizes)
     for failure in report.failures:
         print(f"FAIL file {failure.file_index} chunk {failure.chunk_samples} {failure.check}: {failure.detail}")
     summary = f"{args.system}: {report.checks} checks, {len(report.failures)} failures"
     print(summary + (f", {report.inconclusive} inconclusive" if report.inconclusive else ""))
-    if report.checks <= len(files) * (len(CHUNK_SIZES) - 1):  # only the chunk-invariance checks ran
+    if report.checks <= len(files) * (len(sizes) - 1):  # only the chunk-invariance checks ran
         if report.inconclusive:
             print(f"FAIL every poison check is inconclusive: no pair of {args.system} changed with the noise")
         else:
