@@ -225,6 +225,23 @@ def test_buffering_delay_ms_uses_the_manifest_rate(monkeypatch, tmp_path):
     assert meta_of(out)["buffering_delay_ms"] == 8.0
 
 
+def test_hold_uses_the_manifest_rate(monkeypatch, tmp_path):
+    """Frames are 80 samples at 8 kHz: the pair emitted at 320 holds from frame 3 on (at 16 kHz from frame 1)."""
+    dataset = make_dataset(tmp_path, SPECS_8K, sample_rate=8_000)
+    _, out = run_predict(monkeypatch, tmp_path, WindowDetector(256), dataset=dataset)
+    predictions, _ = tables(out)
+    probs = {
+        file_id: [
+            p
+            for i, p in zip(predictions["file_id"].to_pylist(), predictions["speech_prob"].to_pylist(), strict=True)
+            if i == file_id
+        ]
+        for file_id in ("g0", "g1")
+    }
+    assert probs["g0"] == pytest.approx([0, 0, 0, 0.4, 0.4])
+    assert probs["g1"] == pytest.approx([0, 0, 0, 0.2])
+
+
 def test_an_unsupported_manifest_rate_is_refused_before_any_file_is_read(monkeypatch, tmp_path):
     detector = WindowDetector(256)
     with pytest.raises(ValueError, match="11025"):
