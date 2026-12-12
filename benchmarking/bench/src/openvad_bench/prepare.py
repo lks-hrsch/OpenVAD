@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 LIBRIVAD_SOURCES = ("librivad", "librivad-small")
 ITEM_ROWS = 256
+WAV_LIMIT_BYTES = (1 << 32) - (1 << 20)  # a plain WAV holds 4 GiB with its header and PEAK chunk: above this, RF64
 PROCESSED = "datasets/processed/openvad-v1"
 DIGEST_KEY = "openvad_source_digest"  # in the manifest's key-value metadata
 MARKER = ".source-digest"  # in the cache directory of a dataset
@@ -254,7 +255,11 @@ def _decode(row: dict) -> np.ndarray:
 def _write_cached(path: Path, audio: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp")
-    sf.write(str(tmp), audio, SAMPLE_RATE, subtype="FLOAT", format="WAV")
+    wav = audio.size * 4 <= WAV_LIMIT_BYTES  # float32 on disk
+    sf.write(str(tmp), audio, SAMPLE_RATE, subtype="FLOAT", format="WAV" if wav else "RF64")
+    if (frames := sf.info(str(tmp)).frames) != len(audio):
+        tmp.unlink()
+        raise RuntimeError(f"{path}: {frames} frames were written for {len(audio)} samples")
     os.replace(tmp, path)
 
 

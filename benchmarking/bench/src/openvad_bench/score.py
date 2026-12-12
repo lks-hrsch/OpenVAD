@@ -139,6 +139,26 @@ NOTE_G0 = (
     "The primary tables label pauses shorter than 200 ms as speech (G = 200 ms); this table labels the word union "
     "(G = 0). CallHome stays turn-level in both."
 )
+NOTE_AVA = (
+    "Labels: a frame is speech when the three speech classes (clean speech, speech with music, speech with noise) "
+    "together cover more than half of it, and its class is the speech class with the largest share; frames not "
+    "covered by any label are masked. The audio is the 900 s to 1800 s span of each video, mono by averaging the "
+    "channels; nine labelled videos are not on the mirror and stay out. P_FA is the same for every class and is "
+    "reported under all. The alignment of the label times to the audio is unverified to within about 3 to 6 frames, "
+    "so the onset and offset delays of this dataset are indicative."
+)
+NOTE_SIMSAMU = (
+    "Labels: the turns of the RTTM files; pauses inside a turn are speech. Roles are caller and regulator; both marks "
+    "frames where the two speak at once. Rows with a collar of 0.25 s mask the frames around every turn boundary and "
+    "report frame metrics only; the boundary delays come from the labels without the collar. The caller's speech "
+    "runs through the telephone network, the regulator's does not."
+)
+NOTE_PICOVOICE = (
+    "Labels: each 10 ms frame takes the label of the nearest 512-sample label frame by the upstream rule; unknown "
+    "label frames are masked. One recording, so the row has no interval. The published Picovoice numbers are ROC "
+    "curves over each engine's own frames and are not comparable frame for frame."
+)
+FAMILY_NOTES = {"ava": NOTE_AVA, "simsamu": NOTE_SIMSAMU, "picovoice": NOTE_PICOVOICE}
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 NOTE_CHECK_VARIANT = "Rows marked (check variant) reproduce a published check and are not part of the comparison."
 NOTE_CHECK_VARIANT_THRESHOLD = (
@@ -361,13 +381,21 @@ def _frame_metrics(
     with_competing: bool,
     resamples: int,
 ) -> dict[str, float]:
-    """Point value and 95% unit interval of every metric over the frames of one stratum, masked ones included."""
+    """Point value and 95% unit interval of every metric over the frames of one stratum, masked ones included.
+
+    A stratum whose frames fall in fewer than two units gets the point only; its bounds are NaN.
+    """
     out: dict[str, float] = {}
 
     def put(name: str, point: float, interval: tuple[float, float]) -> None:
         out[name], out[f"{name}_lo"], out[f"{name}_hi"] = point, *interval
 
     codes, n_units = _dense(units)
+
+    def interval_of(*args: Any) -> tuple[float, float]:
+        # a bootstrap over one unit returns [x, x], which reads as certainty: no interval below two units
+        return bootstrap.bootstrap(*args) if n_units > 1 else (NAN, NAN)
+
     if binary:  # a 0/1 output has no ranking, so there is no AUC, AP, EER or minDCF (spec)
         for name in THRESHOLD_FREE:
             put(name, NAN, (NAN, NAN))
@@ -378,7 +406,7 @@ def _frame_metrics(
         del tp, fp
         hists = bootstrap.unit_hists(codes, scores, labels, n_units)
         for name, from_counts in THRESHOLD_FREE.items():
-            interval = bootstrap.bootstrap(hists, _on_histogram(from_counts), points[name], resamples)
+            interval = interval_of(hists, _on_histogram(from_counts), points[name], resamples)
             # the shift onto the exact value can push a bound past the metric's range
             put(name, points[name], tuple(np.clip(interval, 0.0, 1.0).tolist()))
         del hists
@@ -386,7 +414,7 @@ def _frame_metrics(
     cells = bootstrap.unit_confusions(codes, scores, labels, threshold, n_units)
     for name, rate in RATES.items():
         point = rate(confusion)
-        put(name, point, bootstrap.bootstrap(cells, _on_confusion(rate), point, resamples))
+        put(name, point, interval_of(cells, _on_confusion(rate), point, resamples))
     out["prior"] = metrics.prior(confusion)
     for name in ("bg_far", "competing_miss"):
         put(name, NAN, (NAN, NAN))
@@ -399,7 +427,7 @@ def _frame_metrics(
         ):
             point = rate(count(scores, labels, competing, threshold))
             restricted = bootstrap.unit_confusions(codes, scores, labels, threshold, n_units, where=where)
-            put(name, point, bootstrap.bootstrap(restricted, _on_confusion(rate), point, resamples))
+            put(name, point, interval_of(restricted, _on_confusion(rate), point, resamples))
     return out
 
 
@@ -658,6 +686,8 @@ def _cell(value: Any, spec: str = "") -> str:
 def _interval(row: dict[str, Any], name: str) -> str:
     if math.isnan(row[name]):
         return "n/a"
+    if math.isnan(row[f"{name}_lo"]):  # a row of one unit has no interval
+        return f"{row[name]:.3f}"
     return f"{row[name]:.3f} [{row[f'{name}_lo']:.3f}, {row[f'{name}_hi']:.3f}]"
 
 
@@ -707,6 +737,10 @@ _STRATUM_TABLES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
     ("concat", "plain or concatenated", ("plain", "concat").index),
     ("style", "read or spontaneous", ("read", "spontaneous").index),
 )
+
+# the word in "## AUC by <word>" of the tables of kind `stratum`, and the column order of a family that has one
+STRATUM_TITLE = {"ava": "class", "simsamu": "role"}
+STRATUM_ORDER = {"simsamu": ("caller", "regulator", "both")}  # other families: plain string order
 
 
 def _threshold_cell(row: dict[str, Any]) -> str:
@@ -775,7 +809,8 @@ def render_markdown(
         lines += ["", "## Secondary reference: G = 0 (the word union)"]
         lines += _frame_metric_table(word_union, narrowband=narrowband)
         lines += ["", NOTE_G0]
-    for kind, title, value_order in _STRATUM_TABLES:
+    stratum_order = STRATUM_ORDER[base].index if base in STRATUM_ORDER else str
+    for kind, title, value_order in (*_STRATUM_TABLES, ("stratum", STRATUM_TITLE.get(base, "stratum"), stratum_order)):
         of_kind = [r for r in rows if r["stratum_kind"] == kind]
         if not of_kind:
             continue
@@ -808,6 +843,8 @@ def render_markdown(
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
     if base in LIBRIVAD_FAMILIES:
         notes.append(NOTE_LIBRIVAD_INTERVALS)
+    if base in FAMILY_NOTES:
+        notes.append(FAMILY_NOTES[base])
     if any(r["stratum_kind"] == "style" for r in rows):
         notes.append(NOTE_STYLE)
     if overall:
