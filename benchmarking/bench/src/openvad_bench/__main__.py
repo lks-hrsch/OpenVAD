@@ -104,7 +104,8 @@ def _score(
     that were produced now or are not yet in the results under their run id and thresholds (`entries` say which);
     write after each run, so that a stop keeps what is done. A run is scored against each labels file there is: G = 200
     at every setting, G = 0 (a file only some datasets have) at the first, `all` stratum only. `check_variants` are
-    the rows the tables mark (those of every row, not only of `jobs`: the stored results hold more). Return how many."""
+    the names the tables mark, taken from every row and not only those of `jobs`, because the stored results hold
+    more. Return how many."""
     total = 0
     for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
         finished = [job for job in jobs if job.dataset == dataset and job.finished]

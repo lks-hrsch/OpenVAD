@@ -141,6 +141,11 @@ NOTE_G0 = (
 )
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
 NOTE_CHECK_VARIANT = "Rows marked (check variant) reproduce a published check and are not part of the comparison."
+NOTE_CHECK_VARIANT_THRESHOLD = (
+    "The binary metrics of a check variant use the default threshold of its adapter on its published output, which can "
+    "mean something else than for the other rows (librivad-vit-logit: 0.5 on sigmoid(l1 / 8) is l1 > 0, where upstream "
+    "decides by l1 > l0). AUC, AP, EER and minDCF do not depend on the threshold."
+)
 
 
 # the manifest's `source` names; VoxPopuli's place is an assumption, voices and speech-commands are in neither group
@@ -789,7 +794,7 @@ def render_markdown(
         )
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
     if any(r["check_variant"] for r in (*rows, *collared, *word_union)):
-        notes.append(NOTE_CHECK_VARIANT)
+        notes += [NOTE_CHECK_VARIANT, NOTE_CHECK_VARIANT_THRESHOLD]
     if base == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
     if base in LIBRIVAD_FAMILIES:

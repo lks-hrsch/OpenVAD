@@ -756,12 +756,15 @@ def test_the_results_state_the_resamples_used(monkeypatch, tmp_path):
     assert "(20 resamples" in (results_dir() / "librivad-medium.md").read_text()
 
 
+CHECK_ADAPTERS = {  # `causal` is the adapter's: each has a default row and one with `default = false`
+    "pyannote": {"causal": False, "rows": [("pyannote", "{}"), ("pyannote-check", "{ check = true }", False)]},
+    "silero": {"rows": [("silero", "{}"), ("silero-check", "{ check = true }", False)]},
+}
+CHECK_CELL = "pyannote-check (non-causal) (check variant)"
+
+
 def test_score_passes_the_non_default_rows_as_check_variants(monkeypatch, tmp_path):
-    adapters = {  # `causal` is the adapter's: each has a default row and one with `default = false`
-        "pyannote": {"causal": False, "rows": [("pyannote", "{}"), ("pyannote-check", "{ check = true }", False)]},
-        "silero": {"rows": [("silero", "{}"), ("silero-check", "{ check = true }", False)]},
-    }
-    make_scene(monkeypatch, tmp_path, adapters=adapters)
+    make_scene(monkeypatch, tmp_path, adapters=CHECK_ADAPTERS)
     checks = ["--system", "pyannote-check", "--system", "silero-check"]
     assert cli.main(["run", *checks, "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
     # the default rows are scored by a second command: the table is rewritten with the check rows of the first
@@ -770,11 +773,47 @@ def test_score_passes_the_non_default_rows_as_check_variants(monkeypatch, tmp_pa
     first_cells = {line.split(" | ")[0].removeprefix("| ") for line in text.splitlines() if line.startswith("| ")}
     assert {c for c in first_cells if c.startswith(("pyannote", "silero"))} == {
         "pyannote (non-causal)",  # a non-causal default row: not marked
-        "pyannote-check (non-causal) (check variant)",  # non-causal and `default = false`: marked
+        CHECK_CELL,  # non-causal and `default = false`: marked
         "silero",
         "silero-check",  # `default = false` but causal: not marked
     }
     assert text.count(score.NOTE_CHECK_VARIANT) == 1
+    assert text.count(score.NOTE_CHECK_VARIANT_THRESHOLD) == 1
+
+
+def _stop_before_scoring(monkeypatch):
+    def stopped(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(score, "score_run", stopped)  # the last table written is then the one of a drop
+
+
+def test_a_drop_of_stale_rows_keeps_the_check_variant_mark(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path, adapters=CHECK_ADAPTERS)
+    args = ["run", "--system", "pyannote-check", "--system", "silero", "--dataset", "librivad-medium"]
+    assert cli.main([*args, "--chunk-ms", "32"]) == 0
+    path = results_dir() / "librivad-medium.parquet"
+    stale = pl.when(pl.col("system") == "silero").then(pl.lit("old")).otherwise(pl.col("labels_sha256"))
+    pl.read_parquet(path).with_columns(labels_sha256=stale).write_parquet(path)  # only the silero rows are stale
+    _stop_before_scoring(monkeypatch)
+    assert cli.main([*args, "--chunk-ms", "32"]) == 130
+    assert set(pl.read_parquet(path)["system"]) == {"pyannote-check"}  # the drop wrote the table
+    text = (results_dir() / "librivad-medium.md").read_text()
+    assert f"| {CHECK_CELL} | n/a | " in text
+    assert score.NOTE_CHECK_VARIANT in text
+
+
+def test_a_forced_drop_of_a_run_keeps_the_check_variant_mark(monkeypatch, tmp_path):
+    make_scene(monkeypatch, tmp_path, adapters=CHECK_ADAPTERS)
+    args = ["run", "--system", "pyannote-check", "--system", "silero", "--dataset", "librivad-medium"]
+    assert cli.main([*args, "--chunk-ms", "32"]) == 0
+    _stop_before_scoring(monkeypatch)
+    assert cli.main(["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--force"]) == 130
+    path = results_dir() / "librivad-medium.parquet"
+    assert set(pl.read_parquet(path)["system"]) == {"pyannote-check"}  # the forced drop wrote the table
+    text = (results_dir() / "librivad-medium.md").read_text()
+    assert f"| {CHECK_CELL} | n/a | " in text
+    assert score.NOTE_CHECK_VARIANT in text
 
 
 # signals and processes (real children)

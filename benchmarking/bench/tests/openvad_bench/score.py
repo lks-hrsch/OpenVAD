@@ -24,6 +24,7 @@ from openvad_bench.score import (
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
     NOTE_CHECK_VARIANT,
+    NOTE_CHECK_VARIANT_THRESHOLD,
     NOTE_COLLAR,
     NOTE_FEWER_RUNS,
     NOTE_G0,
@@ -1733,6 +1734,20 @@ def test_the_check_variant_note_is_printed_only_when_such_a_row_exists():
     other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
     assert other == plain  # a name with no row changes nothing
     assert NOTE_CHECK_VARIANT not in render_markdown(
+        "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
+    )
+
+
+def test_the_check_variant_threshold_note_follows_the_check_variant_note():
+    frame = check_variant_frame()
+    marked = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK, "pyannote"}))
+    assert marked.count(NOTE_CHECK_VARIANT_THRESHOLD) == 1  # once, in the same tables as the other note
+    lines = marked.splitlines()
+    assert lines.index(f"- {NOTE_CHECK_VARIANT_THRESHOLD}") == lines.index(f"- {NOTE_CHECK_VARIANT}") + 1
+    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown("librivad-medium", frame)
+    other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
+    assert NOTE_CHECK_VARIANT_THRESHOLD not in other
+    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown(
         "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
     )
 
