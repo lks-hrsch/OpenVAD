@@ -32,7 +32,8 @@ from openvad_bench_driver.machine import machine_record
 
 
 DEFAULT_WORKERS = 4  # the share is IOPS-bound (a build is slowed by more readers); raise it with --workers
-VERIFY_DATASET = "librivad-small"  # the smallest prepared dataset; verify reads 10 files of it
+# the smallest prepared dataset of each rate; verify reads 10 files of it
+VERIFY_DATASETS = {16_000: "librivad-small", 8_000: "librivad-small-8k-native"}
 RESAMPLES = 1000  # bootstrap resamples per interval (04); the tests lower it
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)  # children are in own sessions: Ctrl-\\ too
 
@@ -81,7 +82,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     row = _row(args.row)
-    manifest = _manifest(args.dataset)
+    dataset = args.dataset or VERIFY_DATASETS[schedule.row_rate(row)]
+    manifest = _manifest(dataset)
     runnable, skipped = schedule.split_missing_weights([row])
     if not runnable:
         raise SystemExit(skipped[0])
@@ -90,7 +92,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         "--weights-dir", str(systems.weights_dir(row)), "--files", str(args.files),
     )  # fmt: skip
     with schedule.bench_lock(f"verify {row.name}"):  # the cache check and the sync load the machine too
-        schedule.check_cache([args.dataset])
+        schedule.check_cache([dataset])
         schedule.sync_environments([row.adapter_dir])
         return schedule.run_group(command, schedule.child_env())  # exit 2 without the single-thread variables
 
@@ -227,7 +229,7 @@ def cmd_speed(args: argparse.Namespace) -> int:
 
     def write_table() -> str:
         return score.write_speed_results(
-            rows,
+            [row for row in rows if schedule.row_rate(row) == schedule.SAMPLE_RATE],  # no 8 kHz row has a figure
             lambda row, chunk: schedule.current_run_id(row, speed.TIMING_DATASET, chunk),
             list(schedule.CHUNK_SAMPLES.values()),
             speed.predict_run_ids,
@@ -316,7 +318,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("verify", help="check that a row's end_sample is honest on real audio")
     p.add_argument("row")
     p.add_argument("--files", type=int, default=10)
-    p.add_argument("--dataset", choices=tuple(DATASETS), default=VERIFY_DATASET)
+    p.add_argument("--dataset", choices=tuple(DATASETS), help="default: the dataset of the row's sample rate")
 
     p = sub.add_parser("run", help="predict, then score, every row on the accuracy datasets")
     selection(p)

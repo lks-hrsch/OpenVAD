@@ -1557,6 +1557,25 @@ def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
     assert "Resampler delay" not in "\n".join(lines)
 
 
+@pytest.mark.parametrize(
+    ("rate", "chunk", "ms"), [(16_000, 512, "32"), (16_000, 320, "20"), (8_000, 256, "32"), (8_000, 160, "20")]
+)
+def test_markdown_prints_the_chunk_ms_from_the_dataset_rate(monkeypatch, rate, chunk, ms):
+    dataset = f"chunk-ms-{rate}"  # registered in `datasets`: `family` reads it there
+    monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "openvad-medium", rate, f"{rate // 1000}k", True, False))
+    competing: dict[str, Any] = {"bg_far": 0.5, "competing_miss": 0.25}
+    rows = [
+        rich_row("silero", chunk, dataset=dataset),
+        rich_row("silero", chunk, dataset=dataset, kind="noise", stratum="Babble"),
+        rich_row("silero", chunk, dataset=dataset, kind="competing", stratum="competing", **competing),
+    ]
+    lines = [
+        line for line in render_markdown(dataset, results_frame(rows)).splitlines() if line.startswith("| silero |")
+    ]
+    assert len(lines) == 5  # the frame metrics, the delays, AUC and P_miss by noise, the competing talker
+    assert all(line.startswith(f"| silero | {ms} | ") for line in lines)
+
+
 def test_notes_and_strata_tables_of_a_condition_follow_its_base(monkeypatch):
     _register_derived_datasets(monkeypatch)
 

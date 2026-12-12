@@ -17,10 +17,11 @@ import pytest
 import soundfile as sf
 
 from adapters_support import write_adapter, write_manifest_stub
-from campaign_support import FakeCampaign, two_ccds
-from cli_support import ADAPTERS, make_scene
+from campaign_support import FakeCampaign, raw_timing, two_ccds
+from cli_support import ADAPTERS, default_datasets, make_scene
 from openvad_bench import __main__ as cli
 from openvad_bench import paper_check, prepare, schedule, score, speed, systems
+from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
@@ -392,6 +393,30 @@ def test_verify_forwards_files_and_never_a_chunk_flag(monkeypatch, tmp_path):
     ]  # fmt: skip
     for name, value in single_thread_env().items():  # the driver exits 2 without them (02, question 8)
         assert env[name] == value
+
+
+def test_verify_picks_the_dataset_of_the_rows_rate(monkeypatch, tmp_path):
+    native = "librivad-small-8k-native"  # not registered yet: this test registers it
+    monkeypatch.setattr(
+        cli, "DATASETS", cli.DATASETS | {native: Dataset(native, "librivad-small", 8_000, "8k-native", True, False)}
+    )
+    two_rates = {**ADAPTERS, "silero": {"rows": [("silero", "{}"), ("silero-8k", "{ rate = 8000 }")]}}
+    scene = make_scene(
+        monkeypatch,
+        tmp_path,
+        adapters=two_rates,
+        datasets=default_datasets() | {native: librivad_files(("Babble",), (0,))},
+    )
+    for row, flags, dataset in (
+        ("silero", [], "librivad-small"),
+        ("silero-8k", [], native),
+        ("silero-8k", ["--dataset", "librivad-small"], "librivad-small"),  # an explicit dataset wins
+        ("silero", ["--dataset", "openvad-medium"], "openvad-medium"),
+    ):
+        scene.commands.clear()
+        assert cli.main(["verify", row, *flags]) == 0
+        [(command, _)] = scene.commands
+        assert command[command.index("--manifest") + 1] == str(prepared_dir(dataset) / "manifest.parquet")
 
 
 def test_verify_takes_no_chunk_flag(capsys):
@@ -973,6 +998,19 @@ def test_speed_runs_the_campaign_and_prints_the_table(monkeypatch, tmp_path, cap
     assert "| webrtc-m3 | 20 | 0.0123 ± 0.0004 |" in out
     assert "pyannote" not in out
     assert (results_dir() / "speed.md").read_text().strip() in out
+
+
+def test_the_speed_table_lists_no_row_that_runs_at_8_khz(monkeypatch, tmp_path, capsys):
+    two_rates = {**ADAPTERS, "silero": {"rows": [("silero", "{}"), ("silero-8k", "{ rate = 8000 }")]}}
+    speed_scene(monkeypatch, tmp_path, adapters=two_rates)
+    native = next(row for row in systems.load_rows(systems.ADAPTERS_ROOT) if row.name == "silero-8k")
+    stray = timing_dir() / "silero-8k" / "512" / schedule.current_run_id(native, speed.TIMING_DATASET, 512)
+    stray.mkdir(parents=True)  # a timing file where a unit of that row would have written one
+    (stray / "timing.json").write_text(json.dumps(raw_timing("silero-8k", 10)))
+    assert cli.main(["speed", "--chunk-ms", "32"]) == 0
+    out = capsys.readouterr().out
+    assert "| silero | 32 |" in out
+    assert "silero-8k" not in out  # not even a file that is there: the table lists rows that were timed at 16 kHz
 
 
 def test_run_speed_is_the_speed_command(monkeypatch, tmp_path):
