@@ -57,7 +57,9 @@ constant, so it reports "every poison check is inconclusive".
 ## Measured
 
 Peak resident memory (`measure_rss.sh` on `librivad-small`, chunks 512 and 320): `all-speech` 90.5 MB, `rms-energy` 90.7 MB.
-`peak_rss_mb = 110` in `system.toml` is the larger peak plus 20 percent, rounded up to 10 MB.
+On 2026-12-12 `peak_rss_mb` was raised from 110 to 400 MB: the largest `peak_rss_mb` in the `meta.json` of the first
+baseline runs (`librivad-medium` and `openvad-medium`) was 398 MB on the workstation and 338 MB on phobos
+(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
 
 ## Notes
 

@@ -86,7 +86,10 @@ uv run --project benchmarking/adapters/ten ruff format --check benchmarking/adap
 ## Measured
 
 Peak resident memory: 81.1 MB at most (2026-12-08; streaming `predict` on 11 `librivad-small` files, chunks 512 and 320,
-72.9 to 81.1 MB). `peak_rss_mb` in `system.toml` is that plus 20 percent, rounded up to 10 MB.
+72.9 to 81.1 MB).
+On 2026-12-12 `peak_rss_mb` was raised from 100 to 310 MB: the largest `peak_rss_mb` in the `meta.json` of the first
+baseline runs (`librivad-medium` and `openvad-medium`) was 302 MB on the workstation and 281 MB on phobos
+(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
 
 Speed figures for `ten` include the adapter's own work (float to `int16`, buffering, the return-code check): 5 to 10
 percent over a bare `process` loop per hop at chunk 512 (3 to 8 microseconds on 66 to 82). Indicative only: 2026-12-08,
