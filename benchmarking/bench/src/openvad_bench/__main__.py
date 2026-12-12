@@ -241,7 +241,10 @@ def cmd_speed(args: argparse.Namespace) -> int:
         for row in selected:
             if args.system and not row.causal:  # named by hand: say why nothing happens
                 print(f"skipping {row.name}: not causal, no speed figure", file=sys.stderr)
-        runnable, skipped = schedule.split_missing_weights([row for row in selected if row.causal])
+            elif args.system and schedule.row_rate(row) != schedule.SAMPLE_RATE:
+                print(f"skipping {row.name}: runs at 8 kHz, no speed figure", file=sys.stderr)
+        timed = [row for row in selected if row.causal and schedule.row_rate(row) == schedule.SAMPLE_RATE]
+        runnable, skipped = schedule.split_missing_weights(timed)
         for message in skipped:
             print(message, file=sys.stderr)
         if not runnable:

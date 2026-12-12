@@ -1562,7 +1562,8 @@ def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
 )
 def test_markdown_prints_the_chunk_ms_from_the_dataset_rate(monkeypatch, rate, chunk, ms):
     dataset = f"chunk-ms-{rate}"  # registered in `datasets`: `family` reads it there
-    monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "openvad-medium", rate, f"{rate // 1000}k", True, False))
+    condition = "16k" if rate == 16_000 else "8k-native"  # as the registry names a native 8 kHz dataset
+    monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "openvad-medium", rate, condition, True, False))
     competing: dict[str, Any] = {"bg_far": 0.5, "competing_miss": 0.25}
     rows = [
         rich_row("silero", chunk, dataset=dataset),
