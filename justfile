@@ -79,6 +79,46 @@ fetch dataset:
 dataset stage *args:
     uv run python -m openvad_train.dataset {{stage}} {{args}}
 
+# run the benchmark systems on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead (see docs/project/spec/benchmark-harness.md)
+bench *args:
+    uv run python -m openvad_bench run {{args}}
+
+# write one benchmark dataset's manifest and labels to $OPENVAD_DATA_DIR/benchmarks/prepared and its audio to $OPENVAD_BENCH_CACHE
+bench-prepare dataset *args:
+    uv run python -m openvad_bench prepare {{dataset}} {{args}}
+
+# download one benchmark system's pinned weights into $OPENVAD_DATA_DIR/models/<adapter directory>
+bench-fetch system:
+    uv run python -m openvad_bench fetch {{system}}
+
+# run the causality tests of one benchmark system on real audio with its real weights (not part of `just check`)
+bench-verify system *args:
+    uv run python -m openvad_bench verify {{system}} {{args}}
+
+# compare the librivad-vit AUC on librivad-small per noise and SNR with the LibriVAD paper's Table 11(a) (see docs/project/spec/benchmark-harness.md)
+bench-check-librivad *args:
+    uv run python -m openvad_bench check-librivad {{args}}
+
+# add upstream, pin, runtime_versions and upsampling to the meta.json of every current run (never while a campaign runs)
+bench-meta *args:
+    uv run python -m openvad_bench backfill-meta {{args}}
+
+# lock-check, lint and test every benchmark adapter in its own environment; needs the fetched weights (not part of `just check`)
+check-adapters:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=""
+    export OPENVAD_ADAPTER_REQUIRE_WEIGHTS=1
+    for project in benchmarking/adapters/*/pyproject.toml; do
+        dir=$(dirname "$project")
+        echo "== $dir"
+        cmp benchmarking/adapters/_template/test_adapter.py.tmpl "$dir"/tests/*/adapter.py
+        uv lock --check --project "$dir"
+        uv run --locked --project "$dir" ruff check "$dir"
+        uv run --locked --project "$dir" ruff format --check "$dir"
+        uv run --locked --project "$dir" pytest -rs "$dir/tests"
+    done
+
 # build Kaldi into tools/kaldi/dist and the MFA environment in tools/mfa (see tools/README.md)
 build-mfa:
     #!/usr/bin/env bash

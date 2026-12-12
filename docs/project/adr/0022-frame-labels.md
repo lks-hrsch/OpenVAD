@@ -29,6 +29,7 @@ It covers:
 - Turn-based sources (CallHome, Simsamu) use their turns as given (owner, 2026-11-04).
 - G = 200 ms (owner, 2026-11-06), after Kretzschmar 2023: people notice pauses from about 200 to 250 ms, and labels running from the first to the last word made his model sluggish.
 - G is a generator parameter, applied only when intervals are rasterised to the 10 ms grid, so a change of G never reruns the aligner. A G ablation is optional.
+- The test split of `openvad-medium` is also rasterised at G = 0 (the word union) for the sources with timings, and the benchmark reports it as a secondary table beside the G = 200 ms one ([0020](0020-evaluation-benchmarks.md#reporting)) (owner, 2026-12-11). Reason: ClusterVAD (El Hajal and Magimai.-Doss 2026) has the lowest error on its pause-level references, which keep every non-speech interval of 0.2 s or more (the value of G), and the second-lowest on the turn-level ones, where pyannote is strongest and in domain; its Figure 5 shows the granularity effect alone, so the granularity can change a ranking. Silero VAD 6.3 claims to find 96 to 128 ms pauses 62 % of the time and 160 to 256 ms pauses 91 % (release notes, 2026-11-23); under G = 200 ms the shorter ones are labelled speech, so finding them costs a system false speech-off events ([0020](0020-evaluation-benchmarks.md#boundary-metrics)). Turn-based sources keep their turns.
 - Audio decisions (the 20% coverage drop of [0025](0025-alignment-labelling.md), padding to 33% speech, the foreground side of the TIR over its active frames) use the word union at G = 0, so a G ablation changes labels and leaves audio bytes identical.
 - A frame is masked if any mask covers it; otherwise it takes the majority class of its samples.
 
@@ -39,7 +40,15 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 - one to three competing-talker segments covering 10 to 50% of the utterance, at a TIR of 0 to 15 dB, the foreground RMS over its speech-active samples against the talker RMS over the samples its segments cover, so the talker's level does not fall with the coverage (owner, 2026-11-10);
 - each with an RIR and a random low-pass between 1 and 4 kHz;
 - talkers drawn from speakers disjoint from the dominant-speaker pool;
-- tested at 9, 13 and 17 dB; BG-FAR uses a 6 dB margin against the reference without the competing talker.
+- tested at 9, 13 and 17 dB.
+
+### Background false-alarm rate
+
+- BG-FAR is the share of the `competing` frames labelled 0 (the competing talker speaks, the dominant speaker is silent) that a system calls speech (owner, 2026-12-04).
+- P_miss on the dominant speaker is reported beside it: the share of the `competing` frames labelled 1, where both talkers speak, that a system misses (owner, 2026-12-04).
+- A frame is `competing` when more than half of its 160 samples lie inside the competing-talker segments of its row.
+  The whole segment counts as the competing talker speaking, pauses inside it included.
+- The variant with a 6 dB margin, which needs each mix rendered again without the competing talker, is deferred (owner, 2026-12-04).
 
 ### Channel effects
 
@@ -57,11 +66,16 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 
 ## Open questions
 
-- What BG-FAR computes exactly. The only definition is the one in `docs/shared/acronyms.tex`, "false-alarm rate measured on background audio"; how the 6 dB margin enters is not recorded.
 - Whether 9, 13 and 17 dB are our test levels or the paper's. No test pool in [0020](0020-evaluation-benchmarks.md) uses them, and 17 dB lies above the training range of 0 to 15 dB.
 - Whether the gap rule also applies to LibriVAD's own labels, or they are used as they are. Proposed: as they are, per-sample `int16` labels reduced to 10 ms by majority.
+
+## Deferred
+
+- How the 6 dB margin enters is not defined.
 
 ## References
 
 - Foreground VAD (Yang et al. 2026, arXiv 2609.19856)
 - Kretzschmar 2023
+- ClusterVAD (El Hajal and Magimai.-Doss 2026, arXiv 2611.33059)
+- Silero VAD 6.3 release notes: <https://github.com/snakers4/silero-vad/releases/tag/v6.3>

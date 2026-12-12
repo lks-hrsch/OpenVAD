@@ -27,5 +27,5 @@ The grid under consideration: window 30 ms with stride 10 / 15 / 30 ms; window 3
 
 ## References
 
-- kiloVAD 2026
+- kiloVAD (Bauer et al., Interspeech 2026, doi 10.21437/interspeech.2026-2523)
 - Window Size Matters 2026

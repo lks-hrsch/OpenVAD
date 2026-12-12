@@ -113,6 +113,7 @@ The decisions:
 ## Consequences
 
 - Results are reported per dataset (owner, 2026-11-03): no macro averages over languages (owner, 2026-11-03), no per-language results and no per-family headline (owner, 2026-11-04).
+  Test-broad is the exception, pooled into one number ([0020](0020-evaluation-benchmarks.md#reporting)) (owner, 2026-12-04).
 - Common Voice dominates the pool with 75.2% of the kept hours; nothing caps it per source or language in the pool, while Small and Medium share each language's target over its sources ([0028](0028-small-tier.md), [0029](0029-medium-tier.md)).
 
 ## Open questions
@@ -127,6 +128,6 @@ The decisions:
 ## References
 
 - Kretzschmar 2023
-- LibriVAD 2025 (SSR)
+- LibriVAD (SSR; Stylianou et al., Computer Speech & Language 102, article 102043, doi 10.1016/j.csl.2026.102043; the preprint arXiv 2512.17281 is from 2025, the journal issue is dated 2027-02)
 - MLS (Pratap et al. 2020, arXiv 2012.03411)
 - WHAM! (Wichern et al. 2019, arXiv 1907.01160)

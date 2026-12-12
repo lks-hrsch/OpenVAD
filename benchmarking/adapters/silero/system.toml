@@ -1,0 +1,19 @@
+upstream = "https://github.com/snakers4/silero-vad"
+pin = "6.3"
+version = "6.3"
+code_licence = "MIT"
+weights_licence = "MIT"
+weights_sha256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+needs_weights = true
+causal = true
+binary = false
+lookahead_ms = 0.0
+lookahead_source = "src/silero_vad/utils_vad.py OnnxWrapper.__call__ at the v6.3 tag: the model sees the 64 samples before the window and the 512 samples of the window, nothing after"
+default_threshold = 0.5
+default_threshold_source = "src/silero_vad/utils_vad.py get_speech_timestamps(threshold=0.5) and VADIterator(threshold=0.5)"
+peak_rss_mb = 130
+module = "openvad_adapter_silero"
+
+[[row]]
+name = "silero"
+variant = {}

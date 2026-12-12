@@ -1,0 +1,19 @@
+upstream = "https://github.com/zhenghuatan/LibriVAD"
+pin = "code commit 29234bb66e04cd98281dfa7d4667edb3ed39bbc7, weights from LibriVAD/LibriVAD revision bc641946f7df3a9515eb87d4ea194374f03a2dd3"
+version = "29234bb66e04cd98281dfa7d4667edb3ed39bbc7"
+code_licence = "MIT"
+weights_licence = "CC BY-NC-SA 4.0 (benchmarking only, never redistributed)"
+weights_sha256 = "a2f086ae049af95d34ddd1124811cebb7ecfde5c06566628c81c907074365555"
+needs_weights = true
+causal = false
+binary = false
+lookahead_ms = 0.0
+lookahead_source = "Eval-ViT-MFCC/mfcc.py: MFCC frame i is the 25 ms window [160 i, 160 i + 400) and end_sample is that window's end, so end_sample lies 0 ms past the audio the probability describes; the whole-file peak normalisation and per-file mean and variance normalisation make the system non-causal (causal = false), which is not look-ahead, and no latency is derived from the figure"
+default_threshold = 0.5
+default_threshold_source = "none: upstream scores the class-1 logit and decides by argmax, which is a softmax probability above 0.5"
+peak_rss_mb = 430
+module = "openvad_adapter_librivad_vit"
+
+[[row]]
+name = "librivad-vit"
+variant = { checkpoint = "medium-LibriSpeech" }

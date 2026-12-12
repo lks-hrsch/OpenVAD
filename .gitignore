@@ -18,3 +18,5 @@ graphify-out/
 
 # Working files of the superpowers skills (plans, ledgers, review packages)
 .superpowers/
+# machine-local Claude files (CLAUDE.local.md, hookify rules)
+*.local.md

@@ -11,7 +11,7 @@ The benchmark output is `speech_prob` per 10 ms frame ([spec](../spec/benchmark-
 ## Proposal
 
 - No denoising front end.
-- Post-processing is not part of the benchmark, also not for the reference VADs: every system is scored on its raw `speech_prob` against a threshold from dev (owner, 2026-11-04).
+- Post-processing is not part of the benchmark, also not for the reference VADs: every system is scored on its raw `speech_prob` against a threshold from dev (owner, 2026-11-04), except in the first baseline, which uses default thresholds ([0004](0004-project-scope.md)) (owner, 2026-12-04).
 - If post-processing is used, its parameters are tuned on dev only.
 
 ## Consequences

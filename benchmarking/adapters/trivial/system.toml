@@ -1,0 +1,23 @@
+upstream = "none"
+pin = "none"
+version = "1"
+code_licence = "MPL-2.0"
+weights_licence = "none"
+weights_sha256 = "none"
+needs_weights = false
+causal = true
+binary = false
+lookahead_ms = 0.0
+lookahead_source = "none: a pair is computed from the samples up to its end_sample only"
+default_threshold = 0.5
+default_threshold_source = "none documented: 0.5 is below the constant 1.0 of all-speech and equals -40 dBFS on the RMS mapping of rms-energy"
+peak_rss_mb = 110
+module = "openvad_adapter_trivial"
+
+[[row]]
+name = "all-speech"
+variant = { kind = "all-speech" }
+
+[[row]]
+name = "rms-energy"
+variant = { kind = "rms-energy" }

@@ -54,6 +54,8 @@
             pkgs.lib.makeLibraryPath [
               pkgs.stdenv.cc.cc.lib
               pkgs.zlib
+              # libc++.so.1 and libc++abi.so.1 for the TEN VAD benchmark adapter.
+              pkgs.llvmPackages.libcxx
             ]
             + ":/run/opengl-driver/lib";
         };
