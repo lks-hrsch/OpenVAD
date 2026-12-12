@@ -5,16 +5,33 @@
 
 """AVA-Speech as a benchmark dataset: the fetched 900 s spans at 16 kHz mono, with a class for every speech frame.
 
-The label file `ava_speech_labels_v1.csv` is read as the plan assumes it: no header and the columns `COLUMNS`, the times
-in seconds of the video and the four labels `LABELS` (`docs/project/spec/datasets.md` says the same). Nobody has read
-the real file against this yet; `COLUMNS` is the one place to fix if it differs. The fetch cut the span 900 s to 1800 s
-of each video, so a label time maps to an audio time by `t_audio = t_label - OFFSET_S`. A frame is speech when the three
-speech classes cover more than half of it and its `stratum` is the class with the largest share (a tie goes to the
-first in `SPEECH_CLASSES`). A non-speech frame with a millisecond that has no label is masked (label 2).
+The label file `ava_speech_labels_v1.csv` has no header and the columns `COLUMNS`, the times in seconds of the video
+and exactly the four labels `LABELS` (`docs/project/spec/datasets.md` says the same). It has 39,874 rows for 160 videos,
+of which 151 are on the mirror and 9 are in `missing.txt`. The rows of a video run from 900.0 s without overlap or gap
+and end at 1800.0 s, except in 37 videos that end at 1799.68, 1799.93 or 1799.98 s. One row has zero length
+(`uPJPNPbWMFk,1140,1140`, a video that is not on the mirror). The fetch cut the span 900 s to 1800 s of each video, so a
+label time maps to an audio time by `t_audio = t_label - OFFSET_S`.
+
+A frame is speech when the three speech classes cover more than half of it and its `stratum` is the class with the
+largest share (a tie goes to the first in `SPEECH_CLASSES`). A non-speech frame with a millisecond that has no label is
+masked (label 2): 249 of the 13,590,072 frames of the 151 videos, in 44 videos and within their last 32 frames, because
+their labels end before 1800 s. The videos per class are CLEAN_SPEECH 144, SPEECH_WITH_MUSIC 146, SPEECH_WITH_NOISE 151
+and NO_SPEECH 151.
 
 ffmpeg resamples to 16 kHz (ADR 0009 sends other rates to ffmpeg), so the manifest records its version and no
 `upsampling`. Channels are kept by ffmpeg and averaged here in numpy: whether its `-ac 1` downmix is normalised for
 float output was not verified, and the mean is the plain definition.
+
+Open:
+
+- Whether the label times are on the timeline since the first timestamp of the container (then
+  `t_audio = t_label - OFFSET_S` is exact, because ffmpeg's input `-ss` is relative to the first timestamp) or on raw
+  container timestamps (then the labels are late by `start_time`, 3 to 4 frames, in the 90 videos whose manifest entry
+  has one, 0.033 to 0.043 s). An energy-versus-label lag measurement on 42 flacs favours the first reading at 48 kHz
+  (the difference of lags between videos with and without `start_time` is +18 ms, 95% interval +2 to +34 ms; the raw
+  reading predicts -39 ms) and could not test it at 44.1 kHz (two videos with `start_time`).
+- 12 flacs (all 44.1 kHz, none with `start_time`) are 56.8 to 59.8 ms longer than 900 s. Whether the surplus is at the
+  head (a shift of 5 to 6 frames) or at the tail is undecided: the lag measurement could not separate the two.
 """
 
 import csv
@@ -31,7 +48,7 @@ from openvad_train.raw import raw_digest, raw_dir
 
 DATASET = "ava"
 RAW = "ava-speech"
-COLUMNS = ("video_id", "start_s", "end_s", "label")  # as assumed by the plan, not read from the real file
+COLUMNS = ("video_id", "start_s", "end_s", "label")  # the real file has exactly these columns and no header
 SPEECH_CLASSES = ("CLEAN_SPEECH", "SPEECH_WITH_MUSIC", "SPEECH_WITH_NOISE")  # the tie order
 LABELS = ("NO_SPEECH", *SPEECH_CLASSES)
 OFFSET_S = 900  # t_audio = t_label - 900
