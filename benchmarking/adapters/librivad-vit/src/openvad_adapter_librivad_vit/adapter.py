@@ -27,15 +27,14 @@ SAMPLE_RATE = 16_000
 SEQUENCE = 100  # frames per transformer window
 VERSION = "29234bb66e04cd98281dfa7d4667edb3ed39bbc7"  # zhenghuatan/LibriVAD, the code the features and model come from
 REVISION = "bc641946f7df3a9515eb87d4ea194374f03a2dd3"  # LibriVAD/LibriVAD on Hugging Face (dataset repository)
-UNPINNED = "unpinned-until-task-8.5"  # not a hash: no download is accepted and no file passes until the real one is set
 CHECKPOINTS = {  # name -> (path below Eval-ViT-MFCC/ in the repository, SHA-256)
     "medium-LibriSpeech": (
         "medium-models/LibriSpeech_vit_MFCC/model_epoch_50.model",
         "a2f086ae049af95d34ddd1124811cebb7ecfde5c06566628c81c907074365555",
     ),
-    "medium-LibriSpeechConcat": (  # the path is by analogy with the one above, to be confirmed with the hash
+    "medium-LibriSpeechConcat": (
         "medium-models/LibriSpeechConcat_vit_MFCC/model_epoch_50.model",
-        UNPINNED,
+        "df0e3763dea838bc6c791dd3e20c7ff3cdddbd3783331a32cdc0c3efc36a866d",
     ),
 }
 DEFAULT = "medium-LibriSpeech"

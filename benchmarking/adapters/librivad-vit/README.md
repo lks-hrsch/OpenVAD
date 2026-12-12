@@ -1,7 +1,13 @@
 # librivad-vit
 
-The ViT-MFCC detector of the LibriVAD paper (arXiv 2512.17281), one row `librivad-vit`. It is a **non-causal** upper bound:
+The ViT-MFCC detector of the LibriVAD paper (arXiv 2512.17281), three rows. It is a **non-causal** upper bound:
 the features are normalised per file, so it runs on the whole file and gets no speed figure.
+
+| Row | Checkpoint | Score | Part of the comparison |
+|---|---|---|---|
+| `librivad-vit` | the released medium checkpoint trained on LibriSpeech | softmax probability of class 1 | yes |
+| `librivad-vit-concat` | the released medium checkpoint trained on LibriSpeechConcat | softmax probability of class 1 | yes |
+| `librivad-vit-logit` | the same file as `librivad-vit` | `sigmoid(l1 / 8)` of the class-1 logit | no: a check variant, `default = false` in `system.toml`, run only with `--system librivad-vit-logit` |
 
 ## Upstream
 
@@ -9,12 +15,15 @@ the features are normalised per file, so it runs on the whole file and gets no s
 |---|---|
 | Project | https://github.com/zhenghuatan/LibriVAD (`Eval-ViT-MFCC/`), commit `29234bb66e04cd98281dfa7d4667edb3ed39bbc7` |
 | Code | `_kwt.py` and `_mfcc.py` are vendored and adapted from `KWT3_vad.py`, `mfcc.py` and `auc_bdnn.py` (`enframe`) (MIT, see `NOTICE`); the model code goes back to https://github.com/wdjose/keyword-transformer (MIT), which adapts the Vision Transformer of https://github.com/lucidrains/vit-pytorch (MIT, Copyright (c) 2020 Phil Wang). The files stay under this repository's MPL-2.0 header with the upstream notices kept (owner, 2026-12-08) |
-| Weights | Hugging Face dataset `LibriVAD/LibriVAD` at revision `bc641946f7df3a9515eb87d4ea194374f03a2dd3`, not gated: `Eval-ViT-MFCC/medium-models/LibriSpeech_vit_MFCC/model_epoch_50.model`, 21,492,764 bytes, SHA-256 `a2f086ae049af95d34ddd1124811cebb7ecfde5c06566628c81c907074365555`; stored locally as `medium-LibriSpeech.model` |
-| Weights licence | CC BY-NC-SA 4.0: benchmarking only, never committed, never redistributed; `bench-fetch` downloads them |
+| Weights | Hugging Face dataset `LibriVAD/LibriVAD` at revision `bc641946f7df3a9515eb87d4ea194374f03a2dd3`, not gated. `Eval-ViT-MFCC/medium-models/LibriSpeech_vit_MFCC/model_epoch_50.model`, 21,492,764 bytes, SHA-256 `a2f086ae049af95d34ddd1124811cebb7ecfde5c06566628c81c907074365555`, stored locally as `medium-LibriSpeech.model` (rows `librivad-vit` and `librivad-vit-logit`). `Eval-ViT-MFCC/medium-models/LibriSpeechConcat_vit_MFCC/model_epoch_50.model`, 21,492,764 bytes, SHA-256 `df0e3763dea838bc6c791dd3e20c7ff3cdddbd3783331a32cdc0c3efc36a866d`, stored locally as `medium-LibriSpeechConcat.model` (row `librivad-vit-concat`). Both hashes are those of the downloaded files; the Concat one equals the LFS object id the repository tree lists for it |
+| Weights licence | CC BY-NC-SA 4.0 for both checkpoints (the licence field of the repository card covers the whole repository): benchmarking only, never committed, never redistributed; `bench-fetch` downloads them |
 
-The dataset fetcher (`just fetch librivad`) leaves `Eval-ViT-MFCC/` out; `bench-fetch librivad-vit` downloads only the checkpoint listed in
-`SYSTEMS`. The paper does not say which of the six released ViT-MFCC checkpoints (small, medium, large, each trained on
-LibriSpeech or LibriSpeechConcat) its tables use; this adapter runs the medium LibriSpeech one (owner, 2026-12-08: one row).
+The dataset fetcher (`just fetch librivad`) leaves `Eval-ViT-MFCC/` out; `bench-fetch` of any of the three rows downloads both
+checkpoints listed in `CHECKPOINTS` (`fetch` takes every checkpoint the rows use), each once. The paper does not say which of the
+six released ViT-MFCC checkpoints (small, medium, large, each trained on LibriSpeech or LibriSpeechConcat) its tables use;
+the adapter runs the two medium ones. Upstream's `main_vit.sh` (at the pinned commit) names the model directory
+`medium-models/${trndatabase}_vit_MFCC` and trains 50 epochs; both files load strictly into the one `build_model()`, which is the
+check that they share an architecture.
 
 The checkpoint is loaded with `torch.load(..., weights_only=True)` and `strict=True`.
 
@@ -24,8 +33,8 @@ Features (`_mfcc.py`): peak normalisation of the whole file, 25 ms Hamming windo
 triangles, 512-point FFT, log, DCT, c0 dropped, 12 coefficients plus log energy, deltas and delta-deltas (39 dimensions),
 then per-file mean and variance normalisation over all frames. The model (`_kwt.py`): 12 transformer layers, 3 heads of 64,
 width 192, MLP 768, on windows of 100 frames; the last window is zero-padded after the normalisation and its logits cut back,
-as upstream's `auc_Vit.auc_acc` does. `softmax(logits)[1]` is the speech probability (upstream decides by the argmax, the
-same as above 0.5).
+as upstream's `auc_Vit.auc_acc` does. For the two softmax rows `softmax(logits)[1]` is the speech probability (upstream decides by
+the argmax, the same as above 0.5); the logit row publishes `sigmoid(l1 / 8)` instead ("The logit row").
 
 Frame i covers samples `[160 i, 160 i + 400)`, the 25 ms window whose majority label upstream trains and scores the
 frame on. Its pair is stamped with that window's end, `end_sample = min(n_samples, 160 i + 400)`, so the driver's
@@ -55,13 +64,33 @@ standard deviation is NaN upstream): the features are zeros. Files under 400 sam
 
 0.5 on the softmax probability: upstream scores the class-1 logit and decides by `argmax`; no other threshold is documented.
 
-The harness ranks by the probability, upstream's own AUC by the raw class-1 logit, so AUC and AP of this row are not the
-paper's figures computed the same way; the decision at 0.5 is the same. On the 24 labelled files above the pooled AUC
+The harness ranks by the probability, upstream's own AUC by the raw class-1 logit, so AUC and AP of the softmax rows are not
+the paper's figures computed the same way; the decision at 0.5 is the same. On the 24 labelled files above the pooled AUC
 against upstream's own labels is the same to six digits for both scores (0.981094).
+
+The logit row keeps the shared `default_threshold = 0.5`. For `sigmoid(l1 / 8)` that means `l1 > 0`, whereas upstream decides by
+`l1 > l0`, a softmax probability above 0.5. So the logit row's binary metrics use `l1 > 0`, not upstream's decision, and are
+not comparable with the other two rows (owner decision, 2026-12-12). AUC, AP and EER do not depend on the threshold. The
+results table marks the row "(check variant)".
+
+## The logit row
+
+`librivad-vit-logit` ranks by the score upstream's own AUC uses, the class-1 logit `l1`, mapped monotonically into (0, 1) by
+`sigmoid(l1 / 8)` (`_score.py`) because the harness stores probabilities. The scale 8 keeps the map from saturating inside the
+range the checkpoint produces: in float32 the output is exactly 1.0 from `l1` = 133.084, and it ties more as `l1` grows (the
+module docstring of `_score.py` has the widths). It is strictly increasing on integer logits from -100 to 100 and valid only
+below about 100 in magnitude.
+
+Measured range of the real logits: on five `librivad-small` files of different noise type, SNR and utterance (Babble at
+-5 dB, SSN at 0 dB, Street at 5 dB, Office at 10 dB, Nature at 20 dB, 247 to 1,197 frames each; a one-off check with the
+`medium-LibriSpeech` checkpoint, not part of the committed code), the largest `|l1|` is 4.24 (class-1 logits from -2.9 to 4.2),
+far below 100. The committed test `test_real_logits_stay_below_the_saturation_range` repeats the bound on synthetic audio
+when the weights are present.
 
 ## Parity with upstream
 
-Checked on 2026-12-09 with `torch` 2.11.0+cpu, `numpy` 2.5.5 and `scipy` 1.18.1 against upstream's own functions at the
+Checked on 2026-12-09 with the `medium-LibriSpeech` checkpoint only (the Concat one is covered by the strict load and the
+template's tests) with `torch` 2.11.0+cpu, `numpy` 2.5.5 and `scipy` 1.18.1 against upstream's own functions at the
 pinned commit (`mfcc`, `cmvn`, `enframe`, the model classes with `pre_norm='False'` and `auc_Vit.split_data_into_sequences`,
 extracted with `ast`; upstream's scripts are never imported or run), by a scratch script that is not committed (no
 committed test pins the port or the placement, so re-run the script after any change of `uv.lock`):
@@ -105,13 +134,14 @@ uv run --project benchmarking/adapters/librivad-vit ruff format --check benchmar
 ```
 
 `just bench-verify librivad-vit` loads the real weights and prints `librivad-vit is non-causal: nothing to verify`: the driver has no check for
-whole-file systems. The end-sample and cut-file standard tests are skipped for a non-causal system, so pytest reports two skipped tests.
+whole-file systems. The end-sample and cut-file standard tests are skipped for a non-causal system, so pytest reports six skipped tests (two per row).
 
 ## Measured
 
-Peak resident memory on 2026-12-09 (`measure_rss.sh librivad-vit librivad-vit none`, whole-file `predict` on 11 files of
-`librivad-small` including the longest): 358.1 MB. `peak_rss_mb = 430` in `system.toml` is that peak plus 20 percent,
-rounded up to 10 MB.
+Peak resident memory of the row `librivad-vit` (the `medium-LibriSpeech` checkpoint) on 2026-12-09 (`measure_rss.sh librivad-vit
+librivad-vit none`, whole-file `predict` on 11 files of `librivad-small` including the longest): 358.1 MB. The other two rows
+share the architecture and the features; their peak is not measured separately. `peak_rss_mb = 430` in `system.toml` is that
+peak plus 20 percent, rounded up to 10 MB.
 
 Memory grows with file length, because the features of the whole file are computed in one piece: 252 MB after loading the
 model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise). The figure
@@ -119,7 +149,7 @@ has not been checked on the longest files of the medium datasets.
 
 ## Notes
 
-A non-causal system gets no speed figure, so there is no timing for this row.
+A non-causal system gets no speed figure, so there is no timing for any of the three rows.
 
 Upstream's `mfcc` prints `Mismatch Label and feature frames` when run by a parity check; it is harmless: with SciPy 1.11 or
 later `stats.mode` returns a 1-D array, so upstream's label check compares 1 with the frame count. The features are not
