@@ -80,7 +80,7 @@ results table marks the row "(check variant)".
 
 ## The logit row
 
-`librivad-vit-logit` ranks by the score upstream's own AUC uses, the class-1 logit `l1`, mapped into (0, 1) by
+`librivad-vit-logit` ranks by the score upstream's own AUC uses, the class-1 logit `l1`, mapped into [0, 1] by
 `sigmoid(l1 / 8)` (`_score.py`) because the harness stores probabilities. The map is non-decreasing within each of torch's two
 sigmoid loops (the vector loop for the full blocks of a call, the scalar loop for its tail); at the seam between them
 near-tied logits can swap by at most 1.2e-7 (`_score.py`). The scale 8 keeps the map from saturating inside the

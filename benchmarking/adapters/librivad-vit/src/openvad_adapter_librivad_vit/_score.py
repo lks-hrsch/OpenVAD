@@ -11,8 +11,10 @@ and the run containing 100 is 0.26 wide) and it is exactly 1.0 from logit 133.08
 `1 + exp(-x / 8)` rounds to 1). It never reaches 0.0 on the negative side before `exp` overflows near -710.
 
 It is monotone within each of torch's two sigmoid loops, the vector loop for the full blocks of a call and the scalar
-loop for its tail (the last n mod block frames). The loops differ by at most 1.2e-7 at about 4 percent of the points, so
-equal or near-tied logits can swap at that seam.
+loop for its tail (the last n mod block frames). The loops differ by at most 1.2e-7, and at about 4 percent of the
+points: 3.9 to 4.1 percent of 100,000 float32 class-1 logits drawn with `numpy.random.default_rng(0)`, uniform on
+[-10, 10], [-40, 40] and [-150, 150] and normal with mean 0 and standard deviation 20 (torch 2.11.0, CPU wheel, AVX512
+workstation; the largest difference measured was 1.19e-7). So equal or near-tied logits can swap at that seam.
 """
 
 from collections.abc import Callable
@@ -24,7 +26,7 @@ LOGIT_SCALE = 8.0
 
 
 def softmax_probability(logits: torch.Tensor) -> torch.Tensor:
-    """The class-1 softmax probability, float32: the value the row librivad-vit has always produced."""
+    """The class-1 softmax probability, float32: the value the row librivad-vit produces."""
     return torch.softmax(logits, dim=-1)[:, 1]
 
 

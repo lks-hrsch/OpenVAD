@@ -175,7 +175,7 @@ def test_fetch_downloads_each_checkpoint_once(monkeypatch, tmp_path):
 
 def test_softmax_row_output_is_unchanged():
     got, rows = flushed("softmax")
-    by_window = torch.cat([torch.softmax(w, -1)[:, 1] for w in rows.split(SEQUENCE)])  # a window at a time, as before
+    by_window = torch.cat([torch.softmax(w, -1)[:, 1] for w in rows.split(SEQUENCE)])  # each window on its own
     assert got == pairs(SAMPLES, by_window[:FRAMES].numpy())
 
 
@@ -198,6 +198,25 @@ def test_concat_checkpoint_hash_is_pinned():
     assert rows.get("librivad-vit-concat", {}).get("weights_sha256") == sha256, (
         "the weights_sha256 of the row librivad-vit-concat in system.toml differs from CHECKPOINTS or is missing"
     )
+
+
+def test_every_row_declares_the_hash_of_its_checkpoint():
+    declared = tomllib.loads((ROOT / "system.toml").read_text())
+    rows = declared["row"]
+    assert [row["name"] for row in rows] == list(adapter.SYSTEMS)
+    for row in rows:  # a row's own weights_sha256, else the top-level one
+        pinned = adapter.CHECKPOINTS[row["variant"]["checkpoint"]][1]
+        assert row.get("weights_sha256", declared["weights_sha256"]) == pinned, row["name"]
+
+
+def test_only_the_logit_row_is_a_check_variant():
+    rows = tomllib.loads((ROOT / "system.toml").read_text())["row"]
+    # None is a row without a default key; the logit row alone says default = false
+    assert {row["name"]: row.get("default") for row in rows} == {
+        "librivad-vit": None,
+        "librivad-vit-concat": None,
+        "librivad-vit-logit": False,
+    }
 
 
 def test_a_missing_concat_checkpoint_names_the_fetch_command(tmp_path):

@@ -143,8 +143,8 @@ NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column.
 NOTE_CHECK_VARIANT = "Rows marked (check variant) reproduce a published check and are not part of the comparison."
 NOTE_CHECK_VARIANT_THRESHOLD = (
     "The binary metrics of a check variant use the default threshold of its adapter on its published output, which can "
-    "mean something else than for the other rows (librivad-vit-logit: 0.5 on sigmoid(l1 / 8) is l1 > 0, where upstream "
-    "decides by l1 > l0). AUC, AP, EER and minDCF do not depend on the threshold."
+    "mean something other than for the other rows (librivad-vit-logit: 0.5 on sigmoid(l1 / 8) is l1 > 0, where "
+    "upstream decides by l1 > l0). AUC, AP, EER and minDCF do not depend on the threshold."
 )
 
 
