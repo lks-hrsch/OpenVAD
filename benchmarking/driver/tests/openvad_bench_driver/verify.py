@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from driver_support import (
+    ConstantDetector,
     ScriptedDetector,
     WindowDetector,
     cli_argv,
@@ -311,6 +312,47 @@ def test_verify_command_passes_with_some_inconclusive_poison_checks_and_says_so(
     install_adapter(monkeypatch, "fake_adapter", SaturatedAfter2048(512))
     assert cli.main(verify_argv(data, tmp_path, files=1)) == 0
     assert " inconclusive" in capsys.readouterr().out.strip().splitlines()[-1]
+
+
+def test_constant_output_skips_the_poison_check_and_passes(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector(1.0))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 0
+    assert capsys.readouterr().out.strip() == "fake: 2 checks, 0 failures"  # no poison run, so nothing inconclusive
+
+
+def test_constant_output_still_checks_chunk_invariance(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector(1.0, chunk_bug=True))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    assert "FAIL file 0 chunk 97 chunk-invariance" in capsys.readouterr().out
+
+
+def test_constant_output_that_is_not_constant_fails(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector((0.0, 1.0)))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    assert "FAIL fake declares constant_output but emitted 2 distinct probabilities" in capsys.readouterr().out
+
+
+def test_constant_output_must_hold_on_every_file(one_thread, monkeypatch, tmp_path, capsys):
+    class QuietFileAlternates(ConstantDetector):
+        def _prob(self, lo, hi):
+            return super()._prob(lo, hi) if self.buf[0] > 0.2 else float(self.done % 2)  # file c has level 0.1
+
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", QuietFileAlternates(0.5))
+    assert cli.main(verify_argv(data, tmp_path, files=2)) == 1  # the files a and c
+    assert "FAIL fake declares constant_output but emitted 2 distinct probabilities" in capsys.readouterr().out
+
+
+def test_an_undeclared_constant_still_fails_as_inconclusive(one_thread, monkeypatch, tmp_path, capsys):
+    data = make_dataset(tmp_path, SPECS)
+    install_adapter(monkeypatch, "fake_adapter", ConstantDetector(1.0, declared=False))
+    assert cli.main(verify_argv(data, tmp_path, files=1)) == 1
+    out = capsys.readouterr().out
+    assert "fake: 2 checks, 0 failures, 15 inconclusive" in out
+    assert "FAIL every poison check is inconclusive" in out
 
 
 @pytest.mark.parametrize("files", [0, -1])

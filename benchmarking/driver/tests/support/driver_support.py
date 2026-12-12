@@ -78,6 +78,26 @@ class WindowDetector:
         return self._meta
 
 
+class ConstantDetector(WindowDetector):
+    """One pair per 512 samples whose probability ignores the audio: `prob`, or a tuple of them cycled per pair.
+
+    `declared` puts constant_output in meta(). `chunk_bug` drops every pair of a 97-sample push, so that chunk size
+    emits a different number of pairs than the others.
+    """
+
+    def __init__(self, prob, declared=True, chunk_bug=False):
+        super().__init__(512, meta=default_meta(**({"constant_output": True} if declared else {})))
+        self.cycle = prob if isinstance(prob, tuple) else (prob,)
+        self.chunk_bug = chunk_bug
+
+    def _prob(self, lo, hi):
+        return self.cycle[self.done % len(self.cycle)]
+
+    def push(self, chunk):
+        pairs = super().push(chunk)
+        return [] if self.chunk_bug and len(chunk) == 97 else pairs
+
+
 class ScriptedDetector:
     """Returns `script[i]` from the i-th push of a file and `flush_pairs` from flush: for PairError cases."""
 

@@ -113,6 +113,11 @@ def verify_detector(
     return Report(checks, failures, inconclusive)
 
 
+def distinct_probabilities(detector: Detector, audio: np.ndarray, sample_rate: int, chunk_samples: int) -> int:
+    """Return the number of distinct `prob` values the detector emits for one file, 0 when it emits no pair."""
+    return len({e.prob for e in stream_file(detector, audio, sample_rate, chunk_samples, causal=True)})
+
+
 def spread(rows: list[dict], count: int) -> list[dict]:
     """Return `count` rows evenly spaced over the sorted manifest, whose head is a single condition."""
     count = min(count, len(rows))
@@ -122,7 +127,11 @@ def spread(rows: list[dict], count: int) -> list[dict]:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    """Verify `--files` rows spread over the manifest; exit 1 on any failure or when no poison check ran."""
+    """Verify `--files` rows spread over the manifest; exit 1 on any failure or when no poison check ran.
+
+    A detector that declares `constant_output` runs the chunk-invariance checks only and must emit one distinct
+    probability per file: no later audio can change a pair, so a poison check could only be inconclusive.
+    """
     if args.files < 1:
         print(f"error: --files must be at least 1, got {args.files}", file=sys.stderr)
         return 1
@@ -133,11 +142,22 @@ def cmd_verify(args: argparse.Namespace) -> int:
     rate = manifest_rate(args.manifest)
     sizes = CHUNK_SIZES_BY_RATE[rate]
     files = [load_audio_checked(args.cache, row, rate) for row in spread(load_manifest(args.manifest), args.files)]
-    report = verify_detector(detector, files, rate, sizes)
+    constant = detector.meta().get("constant_output") is True
+    if constant:
+        report = verify_detector(detector, files, rate, sizes, pairs_per_file=0)
+    else:
+        report = verify_detector(detector, files, rate, sizes)
     for failure in report.failures:
         print(f"FAIL file {failure.file_index} chunk {failure.chunk_samples} {failure.check}: {failure.detail}")
     summary = f"{args.system}: {report.checks} checks, {len(report.failures)} failures"
     print(summary + (f", {report.inconclusive} inconclusive" if report.inconclusive else ""))
+    if constant:
+        for audio in files:
+            n = distinct_probabilities(detector, audio, rate, sizes[0])
+            if n != 1:
+                print(f"FAIL {args.system} declares constant_output but emitted {n} distinct probabilities")
+                return 1
+        return 1 if report.failures else 0
     if report.checks <= len(files) * (len(sizes) - 1):  # only the chunk-invariance checks ran
         if report.inconclusive:
             print(f"FAIL every poison check is inconclusive: no pair of {args.system} changed with the noise")
