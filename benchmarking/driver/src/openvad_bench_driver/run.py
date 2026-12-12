@@ -25,6 +25,7 @@ from .stream import chunk_bounds, chunk_digest, stream_file
 
 
 SAMPLE_RATE = 16_000
+RATES = (8_000, 16_000)
 MANIFEST_COLUMNS = ["file_id", "path", "n_samples", "n_frames", "sha256"]
 REQUIRED_META = ("system", "version", "weights_sha256", "runtime", "causal", "lookahead_ms", "default_threshold")
 PREDICTION_SCHEMA = pa.schema([("file_id", pa.string()), ("frame", pa.int32()), ("speech_prob", pa.float32())])
@@ -38,7 +39,15 @@ def load_manifest(path: Path) -> list[dict]:
     return pq.read_table(path, columns=MANIFEST_COLUMNS).sort_by("file_id").to_pylist()
 
 
-def load_audio_checked(cache: Path, row: dict) -> np.ndarray:
+def manifest_rate(path: Path) -> int:
+    """Return the key-value metadata `sample_rate` of the manifest, 16_000 when absent; ValueError when not in RATES."""
+    rate = int((pq.read_metadata(path).metadata or {}).get(b"sample_rate", SAMPLE_RATE))
+    if rate not in RATES:
+        raise ValueError(f"{path} has sample_rate {rate}; the driver takes {' or '.join(map(str, RATES))}")
+    return rate
+
+
+def load_audio_checked(cache: Path, row: dict, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Read a cached float32 WAV and check rate, length and samples_sha256 against the manifest row."""
     path = Path(cache) / row["path"]
     prepare = f"`just bench-prepare {Path(row['path']).parts[0]}`"
@@ -46,7 +55,7 @@ def load_audio_checked(cache: Path, row: dict) -> np.ndarray:
         raise FileNotFoundError(f"{path} is missing from the cache; run {prepare}")
     audio, rate = sf.read(path, dtype="float32")
     if (
-        rate != SAMPLE_RATE
+        rate != sample_rate
         or audio.ndim != 1
         or len(audio) != row["n_samples"]
         or samples_sha256(audio) != row["sha256"]
@@ -124,8 +133,9 @@ def _write_part(
     chunk_samples: int | None,
     causal: bool,
     part_size: int,
+    sample_rate: int,
 ) -> None:
-    """Run the detector over the rows of part k and write its events and predictions files."""
+    """Run the detector over the rows of part k at `sample_rate` and write its events and predictions files."""
     file_ids: list[str] = []
     frames: list[np.ndarray] = []
     probs: list[np.ndarray] = []
@@ -134,9 +144,9 @@ def _write_part(
     end: list[int] = []
     ev_prob: list[float] = []
     for row in rows:
-        audio = load_audio_checked(cache, row)
+        audio = load_audio_checked(cache, row, sample_rate)
         try:
-            events = stream_file(detector, audio, SAMPLE_RATE, chunk_samples, causal)
+            events = stream_file(detector, audio, sample_rate, chunk_samples, causal)
         except PairError as error:
             raise PairError(f"{row['file_id']}: {error}") from error
         except Exception as error:
@@ -145,7 +155,7 @@ def _write_part(
         n_frames = row["n_frames"]
         file_ids += [row["file_id"]] * n_frames
         frames.append(np.arange(n_frames, dtype=np.int32))
-        probs.append(hold(events, row["n_samples"], n_frames, causal))
+        probs.append(hold(events, row["n_samples"], n_frames, causal, sample_rate))
         ev_ids += [row["file_id"]] * len(events)
         emit += [e.emit_sample for e in events]
         end += [e.end_sample for e in events]
@@ -209,6 +219,7 @@ def predict(
     rows = load_manifest(manifest)
     if not rows:
         raise ValueError(f"{manifest} has no rows")
+    rate = manifest_rate(manifest)
     detector = load_detector(adapter, system, Path(weights_dir))
     detector_meta = detector.meta()
     causal = bool(detector_meta["causal"])
@@ -235,13 +246,15 @@ def predict(
             chunk_samples,
             causal,
             part_size,
+            rate,
         )
 
     delay, peak = _summarise_events(out_dir, n_parts, len(rows), causal, system)
-    buffering_ms = None if delay is None else delay * 1000 / SAMPLE_RATE
+    buffering_ms = None if delay is None else delay * 1000 / rate
     meta = {
         **detector_meta,
         "system": system,  # the row name the front passed, not the adapter's own name
+        "sample_rate": rate,
         "chunk_samples": chunk_samples,
         "causal": causal,
         "buffering_delay_ms": buffering_ms,
