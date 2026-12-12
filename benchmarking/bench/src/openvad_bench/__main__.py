@@ -103,12 +103,19 @@ def _cpus(jobs: int | None) -> list[int]:
 
 
 def _score(
-    datasets: list[str], jobs: list[schedule.Job], ran: set[Path], order: list[str], entries: Sequence[thresholds.Entry]
+    datasets: list[str],
+    jobs: list[schedule.Job],
+    ran: set[Path],
+    order: list[str],
+    entries: Sequence[thresholds.Entry],
+    check_variants: frozenset[str],
 ) -> int:
     """Drop the results scored against other labels or under an older results schema, then score the finished runs
     that were produced now or are not yet in the results under their run id and thresholds (`entries` say which);
     write after each run, so that a stop keeps what is done. A run is scored against each labels file there is: G = 200
-    at every setting, G = 0 (a file only some datasets have) at the first, `all` stratum only. Return how many."""
+    at every setting, G = 0 (a file only some datasets have) at the first, `all` stratum only. `check_variants` are
+    the names the tables mark, taken from every row and not only those of `jobs`, because the stored results hold
+    more. Return how many."""
     total = 0
     for dataset in dict.fromkeys(datasets):  # `--dataset X --dataset X` scores once
         finished = [job for job in jobs if job.dataset == dataset and job.finished]
@@ -126,7 +133,7 @@ def _score(
         # the run id covers the manifest only; the G = 0 file is optional, and without it its rows go
         labels = {reference: file_sha256(file) for reference, file in files.items() if file.is_file()}
         references = tuple(labels)
-        dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES)
+        dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES, check_variants=check_variants)
         if dropped:
             print(
                 f"{dataset}: dropped {dropped} runs scored against other labels or under an older results schema; "
@@ -160,7 +167,9 @@ def _score(
                 for reference in references
                 for s in (todo if reference == "g200" else todo[:1])
             ]  # fmt: skip
-            score.write_results(dataset, frames, order, resamples=RESAMPLES)  # one call: the key is system and chunk
+            score.write_results(  # one call: the key is system and chunk
+                dataset, frames, order, resamples=RESAMPLES, check_variants=check_variants
+            )
         print(f"{dataset}: scored {len(due)} runs; {results_dir() / f'{dataset}.md'}")
         total += len(due)
     return total
@@ -176,13 +185,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     datasets: list[str] = args.dataset or list(ACCURACY_DATASETS)
     chunks = [schedule.CHUNK_SAMPLES[ms] for ms in args.chunk_ms or schedule.DEFAULT_CHUNK_MS]
     order = [row.name for row in rows]
+    # the tables mark only non-causal check variants (spec); the stored results hold rows beyond this run's jobs
+    check_variants = frozenset(row.name for row in rows if not row.default and not row.causal)
     ran: set[Path] = set()
     failed: list[schedule.JobResult] = []
 
     def launch(job: schedule.Job, cpu: int) -> schedule.Proc:
         if args.force:  # only now: sync and memory check have passed, and a job that never starts keeps its run
             # its rows go first, with the same run id they would otherwise keep: a stop before the rescore leaves it due
-            score.drop_run_results(job.dataset, job.row.name, job.chunk_samples, order, resamples=RESAMPLES)
+            score.drop_run_results(
+                job.dataset, job.row.name, job.chunk_samples, order, resamples=RESAMPLES, check_variants=check_variants
+            )
             schedule.discard_runs([job])
         return schedule.launch_job(job, cpu)
 
@@ -208,7 +221,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     log = result.job.out_dir / "predict.log"
                     print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
         meta_extra.complete_runs(jobs)
-        scored = _score(datasets, jobs, ran, order, entries)  # after the jobs: never next to adapters
+        scored = _score(datasets, jobs, ran, order, entries, check_variants)  # after the jobs: never next to adapters
     for dataset in dict.fromkeys(datasets):  # also when nothing was due: the table is the result
         table = results_dir() / f"{dataset}.md"
         if table.is_file():

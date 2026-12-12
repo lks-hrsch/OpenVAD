@@ -5,6 +5,7 @@
 
 """Adapter trees, rows and manifest stubs for the front's tests."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -52,12 +53,15 @@ version = "0.1.0"
 
 
 def write_adapter(
-    root: Path, name: str, rows: list[tuple[str, str] | tuple[str, str, bool]] | None = None, **fields: Any
+    root: Path,
+    name: str,
+    rows: list[tuple[str, str] | tuple[str, str, bool] | tuple[str, str, dict[str, Any]]] | None = None,
+    **fields: Any,
 ) -> Path:
     """`root/<name>` with `system.toml`, a minimal `pyproject.toml`, a `uv.lock` (numpy 2.5.5 and the driver) and one
-    source file. `rows` are (row name, inline variant table) or (row name, inline variant table, default) tuples,
-    default one row called like the adapter with an empty variant; a third element is written as the row's `default`
-    key."""
+    source file. `rows` are (row name, inline variant table) or (row name, inline variant table, extra) tuples,
+    default one row called like the adapter with an empty variant; a bool `extra` is written as the row's `default`
+    key, a dict as its row-level keys."""
     values: dict[str, Any] = {
         "version": "1.0",
         "weights_sha256": "ab" * 32,
@@ -70,10 +74,11 @@ def write_adapter(
     } | fields
     shown = {key: str(value).lower() if isinstance(value, bool) else value for key, value in values.items()}
     text = _SYSTEM_TOML.format(name=name, **shown)
-    for row_name, variant, *default in rows or [(name, "{}")]:
+    for row_name, variant, *extra in rows or [(name, "{}")]:
         text += f'\n[[row]]\nname = "{row_name}"\nvariant = {variant}\n'
-        if default:
-            text += f"default = {str(default[0]).lower()}\n"
+        keys = extra[0] if extra else {}
+        for key, value in (keys if isinstance(keys, dict) else {"default": keys}).items():
+            text += f"{key} = {json.dumps(value)}\n"  # JSON scalars are TOML scalars
     directory = root / name
     source = directory / "src" / f"openvad_adapter_{name}"
     source.mkdir(parents=True)

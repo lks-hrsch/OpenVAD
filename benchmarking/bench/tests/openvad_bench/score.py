@@ -23,6 +23,8 @@ from openvad_bench.score import (
     COLLAR_S,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
+    NOTE_CHECK_VARIANT,
+    NOTE_CHECK_VARIANT_THRESHOLD,
     NOTE_COLLAR,
     NOTE_FEWER_RUNS,
     NOTE_G0,
@@ -1705,6 +1707,88 @@ def test_notes_follow_the_dataset():
     assert NOTE_BOUNDARIES in openvad
     causal_only = render_markdown("librivad-medium", results_frame([rich_row("silero", 512)]))
     assert NOTE_NON_CAUSAL not in causal_only
+
+
+CHECK = "pyannote-logit"  # a non-causal check variant of the tests below
+CHECK_CELL = "pyannote-logit (non-causal) (check variant)"
+
+
+def check_variant_frame(dataset: str = "librivad-medium") -> pl.DataFrame:
+    """Every kind of table has a row of `CHECK`: main, delays, strata, competing, collar and G = 0."""
+    competing: dict[str, Any] = {
+        "bg_far": 0.5, "bg_far_lo": 0.4, "bg_far_hi": 0.6,
+        "competing_miss": 0.25, "competing_miss_lo": 0.2, "competing_miss_hi": 0.3,
+    }  # fmt: skip
+    rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
+    extras: list[dict[str, Any]] = [
+        {},
+        {"kind": "noise", "stratum": "Babble"},
+        {"kind": "competing", "stratum": "competing", **competing},
+        {"collar_s": COLLAR_S},
+        {"reference": "g0"},
+    ]
+    for extra in extras:
+        rows.append(rich_row(CHECK, None, causal=False, dataset=dataset, **extra))
+    return results_frame(rows)
+
+
+def test_a_check_variant_is_marked_in_the_markdown():
+    frame = check_variant_frame()
+    text = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK}))
+    own = [line for line in text.splitlines() if line.startswith(f"| {CHECK}")]
+    assert len(own) == 7  # main, delays, collar, G = 0, AUC and P_miss by noise, competing
+    assert all(line.startswith(f"| {CHECK_CELL} | n/a | ") for line in own)
+    assert "| pyannote (non-causal) | n/a | " in text
+    rest = [line for line in text.splitlines() if line.startswith("| ") and not line.startswith(f"| {CHECK}")]
+    assert rest
+    assert not any("(check variant)" in line for line in rest)  # the note's own words are not a table row
+    assert "(check variant)" not in render_markdown("librivad-medium", frame)  # unmarked unless it is told
+
+
+def test_the_check_variant_note_is_printed_only_when_such_a_row_exists():
+    frame = check_variant_frame()
+    marked = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK, "pyannote"}))
+    assert marked.count(NOTE_CHECK_VARIANT) == 1  # once, whatever the number of marked rows and tables
+    assert f"- {NOTE_CHECK_VARIANT}" in marked.splitlines()
+    plain = render_markdown("librivad-medium", frame)
+    assert NOTE_CHECK_VARIANT not in plain
+    other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
+    assert other == plain  # a name with no row changes nothing
+    assert NOTE_CHECK_VARIANT not in render_markdown(
+        "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
+    )
+
+
+def test_the_check_variant_threshold_note_follows_the_check_variant_note():
+    frame = check_variant_frame()
+    marked = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK, "pyannote"}))
+    assert marked.count(NOTE_CHECK_VARIANT_THRESHOLD) == 1  # once, in the same tables as the other note
+    lines = marked.splitlines()
+    assert lines.index(f"- {NOTE_CHECK_VARIANT_THRESHOLD}") == lines.index(f"- {NOTE_CHECK_VARIANT}") + 1
+    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown("librivad-medium", frame)
+    other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
+    assert NOTE_CHECK_VARIANT_THRESHOLD not in other
+    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown(
+        "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
+    )
+
+
+def test_a_rewrite_of_the_results_keeps_the_check_variant_mark():
+    check = frozenset({CHECK})
+    rows = [rich_row("silero", 512, labels_sha256="old"), rich_row(CHECK, None, causal=False, labels_sha256="a")]
+    kept = f"| {CHECK_CELL} | n/a | "
+
+    def table() -> str:
+        return (results_dir() / "librivad-medium.md").read_text()
+
+    assert kept in write_results("librivad-medium", [results_frame(rows)], check_variants=check)
+    assert drop_stale_results("librivad-medium", "a", resamples=50, check_variants=check) == 1  # the silero row goes
+    assert kept in table()
+    assert NOTE_CHECK_VARIANT in table()
+    write_results("librivad-medium", [results_frame([rich_row("silero", 512)])], check_variants=check)
+    drop_run_results("librivad-medium", "silero", 512, resamples=50, check_variants=check)
+    assert kept in table()
+    assert NOTE_CHECK_VARIANT in table()
 
 
 def test_markdown_states_the_resamples_it_was_given():

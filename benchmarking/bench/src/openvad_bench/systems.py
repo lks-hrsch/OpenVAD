@@ -86,7 +86,7 @@ def load_rows(adapters_root: Path) -> list[Row]:
             if not _text(name):
                 raise ValueError(f"{where}: a [[row]] table needs a non-empty string 'name', got {name!r}")
             for key in table:
-                if key not in ("name", "variant", "default"):
+                if key not in ("name", "variant", "default", "weights_sha256"):
                     raise ValueError(f"{where}: row '{name}' may not set '{key}'")
             variant = table.get("variant", {})
             if not isinstance(variant, dict):
@@ -99,6 +99,11 @@ def load_rows(adapters_root: Path) -> list[Row]:
                     raise ValueError(f"{where}: missing key '{key}' (row '{name}')")
                 if not valid(system[key]):
                     raise ValueError(f"{where}: row '{name}': {key} must be {wanted}, got {system[key]!r}")
+            weights_sha256 = table.get("weights_sha256", system["weights_sha256"])  # the system value is checked above
+            if not _text(weights_sha256):
+                raise ValueError(
+                    f"{where}: row '{name}': weights_sha256 must be a non-empty string, got {weights_sha256!r}"
+                )
             if system["binary"] and system["default_threshold"] == 0:  # every 0/1 output would be speech
                 raise ValueError(f"{where}: row '{name}': default_threshold must be > 0 for a binary system, got 0")
             if name in rows:
@@ -116,7 +121,7 @@ def load_rows(adapters_root: Path) -> list[Row]:
                 default_threshold=float(system["default_threshold"]),
                 peak_rss_mb=system["peak_rss_mb"],
                 version=system["version"],
-                weights_sha256=system["weights_sha256"],
+                weights_sha256=weights_sha256,
                 upstream=system["upstream"],
                 pin=system["pin"],
                 default=default,

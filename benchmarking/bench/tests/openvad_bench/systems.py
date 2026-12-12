@@ -126,7 +126,7 @@ def test_row_must_be_a_list_of_tables(tmp_path, tail):
         load_rows(tmp_path)
 
 
-def test_a_row_may_only_carry_name_variant_and_default(tmp_path):
+def test_a_row_may_only_carry_name_variant_default_and_weights_sha256(tmp_path):
     adapter = write_adapter(tmp_path, "silero")
     path = adapter / "system.toml"
     text = path.read_text()
@@ -153,6 +153,24 @@ def test_default_must_be_a_bool(tmp_path):
     path = adapter / "system.toml"
     path.write_text(path.read_text().replace("default = false", 'default = "no"'))
     with pytest.raises(ValueError, match=r"vit/system\.toml: row 'vit-logit': default must be true or false"):
+        load_rows(tmp_path)
+
+
+def test_a_row_may_set_its_own_weights_sha256(tmp_path):
+    write_adapter(tmp_path, "vit", rows=[("vit", "{}"), ("vit-concat", "{}", {"weights_sha256": "cd" * 32})])
+    assert [row.weights_sha256 for row in load_rows(tmp_path)] == ["ab" * 32, "cd" * 32]
+
+
+def test_a_row_without_one_takes_the_system_value(tmp_path):
+    write_adapter(tmp_path, "vit", rows=[("vit", "{}"), ("vit-logit", "{}", False)], weights_sha256="ef" * 32)
+    assert [row.weights_sha256 for row in load_rows(tmp_path)] == ["ef" * 32] * 2
+
+
+def test_an_empty_row_weights_sha256_is_refused(tmp_path):
+    write_adapter(tmp_path, "vit", rows=[("vit", "{}"), ("vit-concat", "{}", {"weights_sha256": ""})])
+    with pytest.raises(
+        ValueError, match=r"vit/system\.toml: row 'vit-concat': weights_sha256 must be a non-empty string"
+    ):
         load_rows(tmp_path)
 
 
