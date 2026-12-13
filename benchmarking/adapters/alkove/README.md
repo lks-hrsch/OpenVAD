@@ -34,9 +34,8 @@ is 30.0.
 Sources of the 30 ms: the model card's table ("probability that someone is speaking, 1 step (30 ms) late"),
 `alkove-cue-1.json` (`lag_steps` of the `vad` plan is 1, "steps of 30 ms after the audio") and `Cue::step` in
 `crates/core/src/cue.rs` of `alkove` 0.6.1, which returns the frame of the step before. It is look-ahead and not only
-a delayed output: on 2026-12-13, with the chunk sizes 512, 320, 160, 97 and 480, replacing the audio from sample
-`480 (n + 1)` on changed probability `n` (for n = 5, 10 and 20), and replacing it from `480 (n + 2)` on did not. The
-standard test `test_nothing_after_end_sample_changes_a_pair` pins that no probability uses audio past its `end_sample`.
+a delayed output: on 2026-12-13, at chunk 512, replacing the audio from sample `480 (n + 1)` on changed probability `n`
+(for n = 5, 10 and 20), and replacing it from `480 (n + 2)` on did not. The standard test `test_nothing_after_end_sample_changes_a_pair` pins that no probability uses audio past its `end_sample`.
 
 `flush` emits nothing. The partial last step has no probability, and the frame still in the lag has none either, so the
 causal hold gives the last frames of a file (at most 60 ms) the last emitted probability. `Processor.end` would score
@@ -55,8 +54,8 @@ that, as for Silero. The card tunes the decision behind Focus (7.75 % missed spe
 Checked on 2026-12-13 with `alkove` 0.6.1 on 60 steps of noise and a harmonic burst: the probabilities of the adapter's
 streaming path at the chunk sizes 512, 320, 160, 97 and 480 are bit for bit the first 59 of the 66 that
 `alkove.process(models, pcm, cue=True, trace=True)` gives for the whole recording; its last 7 rows come from the zeros that
-`process` appends at the end. Audio that has no power over 4 kHz (decimated to 8 kHz and interpolated back) also gave the
-same probabilities at 512 and at 97 samples.
+`process` appends at the end. Audio that has no power over 4 kHz (decimated to 8 kHz and interpolated back with the
+package's own resampler) also gave the same probabilities at 512 and at 97 samples.
 
 ## Setup and checks
 
