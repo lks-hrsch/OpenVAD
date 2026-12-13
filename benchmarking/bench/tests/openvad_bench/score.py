@@ -19,13 +19,10 @@ from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, 
 from openvad_bench.prepare import DIGEST_KEY
 from openvad_bench.score import (
     BOUNDARY_COLUMNS,
-    CELL_KIND,
     COLLAR_S,
     NOTE_AVA,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
-    NOTE_CHECK_VARIANT,
-    NOTE_CHECK_VARIANT_THRESHOLD,
     NOTE_COLLAR,
     NOTE_FEWER_RUNS,
     NOTE_G0,
@@ -38,7 +35,6 @@ from openvad_bench.score import (
     NOTE_THRESHOLDS,
     RESULT_SCHEMA,
     Stratum,
-    cell_value,
     deter,
     drop_run_results,
     drop_stale_results,
@@ -343,48 +339,10 @@ def test_score_run_strata_for_librivad(tmp_path):
     assert (rows[("snr_db", "-5")]["n_files"], rows[("concat", "plain")]["n_files"]) == (18, 54)
 
 
-def test_librivad_small_has_the_marginal_strata_and_the_plain_cells():
+def test_librivad_small_has_the_marginal_strata():
     write_prepared("librivad-small", librivad_files(NOISES, SNRS))
-    prepared = load_prepared("librivad-small")
-    found = strata(prepared)
-    kinds = [s.kind for s in found]
-    assert list(dict.fromkeys(kinds)) == ["all", "noise", "snr_db", "concat", "cell"]
-    cells = [s for s in found if s.kind == "cell"]
-    assert len(cells) == 54
-    assert (cells[0].kind, cells[0].value) == ("cell", "Babble|-5")
-    assert (cells[-1].kind, cells[-1].value) == ("cell", "Noise8|20")
-    assert [c.value for c in cells] == [cell_value(n, s) for n in NOISES for s in SNRS]
-    concat = prepared.manifest["concat"].to_numpy()
-    for cell in cells:
-        assert cell.files.sum() == 1, cell.value
-        assert not concat[cell.files].any(), cell.value
-
-
-def test_librivad_medium_has_no_cells():
-    write_prepared("librivad-medium", librivad_files(NOISES, SNRS))
-    assert "cell" not in {s.kind for s in strata(load_prepared("librivad-medium"))}
-
-
-def test_a_cell_without_plain_files_is_not_created():
-    files = [f for f in librivad_files(NOISES, SNRS) if not (f.noise == "Babble" and f.snr_db == 5 and not f.concat)]
-    write_prepared("librivad-small", files)
-    values = [s.value for s in strata(load_prepared("librivad-small")) if s.kind == CELL_KIND]
-    assert len(values) == 53
-    assert cell_value("Babble", 5) not in values
-    assert cell_value("Babble", 0) in values
-
-
-def test_the_cells_of_a_scored_small_run_are_in_the_results_and_not_in_the_markdown(tmp_path):
-    frame = run_and_score(
-        tmp_path, "librivad-small", librivad_files(NOISES, SNRS), perfect, make_row("silero"), resamples=20
-    )
-    cells = [r for r in frame.iter_rows(named=True) if r["stratum_kind"] == CELL_KIND]
-    assert len(cells) == 54
-    assert all(math.isfinite(r["auc"]) for r in cells)
-    markdown = render_markdown("librivad-small", frame)
-    assert "## AUC by noise" in markdown
-    assert NOTE_LIBRIVAD_INTERVALS in markdown
-    assert "Babble|-5" not in markdown
+    kinds = [s.kind for s in strata(load_prepared("librivad-small"))]
+    assert list(dict.fromkeys(kinds)) == ["all", "noise", "snr_db", "concat"]
 
 
 def test_every_stratum_row_carries_its_speech_prior(tmp_path):
@@ -1827,86 +1785,11 @@ def test_notes_follow_the_dataset():
     assert NOTE_NON_CAUSAL not in causal_only
 
 
-CHECK = "pyannote-logit"  # a non-causal check variant of the tests below
-CHECK_CELL = "pyannote-logit (non-causal) (check variant)"
-
-
-def check_variant_frame(dataset: str = "librivad-medium") -> pl.DataFrame:
-    """Every kind of table has a row of `CHECK`: main, delays, strata, competing, collar and G = 0."""
-    competing: dict[str, Any] = {
-        "bg_far": 0.5, "bg_far_lo": 0.4, "bg_far_hi": 0.6,
-        "competing_miss": 0.25, "competing_miss_lo": 0.2, "competing_miss_hi": 0.3,
-    }  # fmt: skip
-    rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
-    extras: list[dict[str, Any]] = [
-        {},
-        {"kind": "noise", "stratum": "Babble"},
-        {"kind": "competing", "stratum": "competing", **competing},
-        {"collar_s": COLLAR_S},
-        {"reference": "g0"},
-    ]
-    for extra in extras:
-        rows.append(rich_row(CHECK, None, causal=False, dataset=dataset, **extra))
-    return results_frame(rows)
-
-
-def test_a_check_variant_is_marked_in_the_markdown():
-    frame = check_variant_frame()
-    text = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK}))
-    own = [line for line in text.splitlines() if line.startswith(f"| {CHECK}")]
-    assert len(own) == 7  # main, delays, collar, G = 0, AUC and P_miss by noise, competing
-    assert all(line.startswith(f"| {CHECK_CELL} | n/a | ") for line in own)
-    assert "| pyannote (non-causal) | n/a | " in text
-    rest = [line for line in text.splitlines() if line.startswith("| ") and not line.startswith(f"| {CHECK}")]
-    assert rest
-    assert not any("(check variant)" in line for line in rest)  # the note's own words are not a table row
-    assert "(check variant)" not in render_markdown("librivad-medium", frame)  # unmarked unless it is told
-
-
-def test_the_check_variant_note_is_printed_only_when_such_a_row_exists():
-    frame = check_variant_frame()
-    marked = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK, "pyannote"}))
-    assert marked.count(NOTE_CHECK_VARIANT) == 1  # once, whatever the number of marked rows and tables
-    assert f"- {NOTE_CHECK_VARIANT}" in marked.splitlines()
-    plain = render_markdown("librivad-medium", frame)
-    assert NOTE_CHECK_VARIANT not in plain
-    other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
-    assert other == plain  # a name with no row changes nothing
-    assert NOTE_CHECK_VARIANT not in render_markdown(
-        "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
-    )
-
-
-def test_the_check_variant_threshold_note_follows_the_check_variant_note():
-    frame = check_variant_frame()
-    marked = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK, "pyannote"}))
-    assert marked.count(NOTE_CHECK_VARIANT_THRESHOLD) == 1  # once, in the same tables as the other note
-    lines = marked.splitlines()
-    assert lines.index(f"- {NOTE_CHECK_VARIANT_THRESHOLD}") == lines.index(f"- {NOTE_CHECK_VARIANT}") + 1
-    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown("librivad-medium", frame)
-    other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
-    assert NOTE_CHECK_VARIANT_THRESHOLD not in other
-    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown(
-        "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
-    )
-
-
-def test_a_rewrite_of_the_results_keeps_the_check_variant_mark():
-    check = frozenset({CHECK})
-    rows = [rich_row("silero", 512, labels_sha256="old"), rich_row(CHECK, None, causal=False, labels_sha256="a")]
-    kept = f"| {CHECK_CELL} | n/a | "
-
-    def table() -> str:
-        return (results_dir() / "librivad-medium.md").read_text()
-
-    assert kept in write_results("librivad-medium", [results_frame(rows)], check_variants=check)
-    assert drop_stale_results("librivad-medium", "a", resamples=50, check_variants=check) == 1  # the silero row goes
-    assert kept in table()
-    assert NOTE_CHECK_VARIANT in table()
-    write_results("librivad-medium", [results_frame([rich_row("silero", 512)])], check_variants=check)
-    drop_run_results("librivad-medium", "silero", 512, resamples=50, check_variants=check)
-    assert kept in table()
-    assert NOTE_CHECK_VARIANT in table()
+def test_a_stored_row_that_is_no_longer_a_system_is_rendered_after_the_known_ones():
+    frame = results_frame([rich_row("gone", None, causal=False), rich_row("silero", 512)])
+    lines = render_markdown("librivad-medium", frame, ["silero"]).splitlines()
+    cells = [line.split(" | ")[0] for line in lines if line.startswith(("| silero", "| gone"))]
+    assert cells == ["| silero", "| gone (non-causal)"] * 2  # the main and the delay table
 
 
 def test_markdown_states_the_resamples_it_was_given():

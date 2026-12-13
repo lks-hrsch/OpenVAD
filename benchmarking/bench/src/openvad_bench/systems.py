@@ -63,7 +63,6 @@ class Row:
     weights_sha256: str
     upstream: str
     pin: str
-    default: bool = True  # false: selected only by --system
 
 
 def load_rows(adapters_root: Path) -> list[Row]:
@@ -86,14 +85,11 @@ def load_rows(adapters_root: Path) -> list[Row]:
             if not _text(name):
                 raise ValueError(f"{where}: a [[row]] table needs a non-empty string 'name', got {name!r}")
             for key in table:
-                if key not in ("name", "variant", "default", "weights_sha256"):
+                if key not in ("name", "variant", "weights_sha256"):
                     raise ValueError(f"{where}: row '{name}' may not set '{key}'")
             variant = table.get("variant", {})
             if not isinstance(variant, dict):
                 raise ValueError(f"{where}: row '{name}': variant must be a table, got {variant!r}")
-            default = table.get("default", True)
-            if not _flag(default):
-                raise ValueError(f"{where}: row '{name}': default must be true or false, got {default!r}")
             for key, (valid, wanted) in _FIELDS.items():
                 if key not in system:
                     raise ValueError(f"{where}: missing key '{key}' (row '{name}')")
@@ -124,7 +120,6 @@ def load_rows(adapters_root: Path) -> list[Row]:
                 weights_sha256=weights_sha256,
                 upstream=system["upstream"],
                 pin=system["pin"],
-                default=default,
             )
     if not rows:
         raise SystemExit(f"no rows: no */system.toml under {adapters_root}")
@@ -140,7 +135,7 @@ def find_row(rows: list[Row], name: str) -> Row:
 
 def select_rows(rows: list[Row], names: list[str] | None) -> list[Row]:
     if not names:
-        return [row for row in rows if row.default]
+        return rows
     wanted = {find_row(rows, name).name for name in names}
     return [row for row in rows if row.name in wanted]
 

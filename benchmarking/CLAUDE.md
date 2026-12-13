@@ -10,4 +10,4 @@
 - Everything here runs on CPU, one thread per adapter process, pinned on Linux. Timing numbers come from the reference CPU only.
 - `$OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`) holds the cached audio as temporary local copies, never on the share; `just bench-prepare <dataset>` refills it after a reboot.
 - The TEN VAD adapter stays isolated: it has extra non-OSI conditions (Agora non-compete). Document its licence in the adapter.
-- Never redistribute or commit third-party weights, data, predictions or per-file results. Scripts fetch them. The one exception is the LibriVAD paper's AUC cells ([harness spec](../docs/project/spec/benchmark-harness.md#check-against-the-librivad-paper)).
+- Never redistribute or commit third-party weights, data, predictions or per-file results. Scripts fetch them.

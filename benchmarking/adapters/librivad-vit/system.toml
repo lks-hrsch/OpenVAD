@@ -10,7 +10,7 @@ binary = false
 lookahead_ms = 0.0
 lookahead_source = "Eval-ViT-MFCC/mfcc.py: MFCC frame i is the 25 ms window [160 i, 160 i + 400) and end_sample is that window's end, so end_sample lies 0 ms past the audio the probability describes; the whole-file peak normalisation and per-file mean and variance normalisation make the system non-causal (causal = false), which is not look-ahead, and no latency is derived from the figure"
 default_threshold = 0.5
-default_threshold_source = "none: upstream scores the class-1 logit and decides by argmax, which is a softmax probability above 0.5; for the row librivad-vit-logit the same 0.5 on sigmoid(l1 / 8) means l1 > 0"
+default_threshold_source = "none: upstream scores the class-1 logit and decides by argmax, which is a softmax probability above 0.5"
 peak_rss_mb = 710
 module = "openvad_adapter_librivad_vit"
 
@@ -22,8 +22,3 @@ variant = { checkpoint = "medium-LibriSpeech" }
 name = "librivad-vit-concat"
 variant = { checkpoint = "medium-LibriSpeechConcat" }
 weights_sha256 = "df0e3763dea838bc6c791dd3e20c7ff3cdddbd3783331a32cdc0c3efc36a866d"
-
-[[row]]
-name = "librivad-vit-logit"
-variant = { checkpoint = "medium-LibriSpeech", score = "logit" }
-default = false

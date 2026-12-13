@@ -160,12 +160,6 @@ NOTE_PICOVOICE = (
 )
 FAMILY_NOTES = {"ava": NOTE_AVA, "simsamu": NOTE_SIMSAMU, "picovoice": NOTE_PICOVOICE}
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
-NOTE_CHECK_VARIANT = "Rows marked (check variant) reproduce a published check and are not part of the comparison."
-NOTE_CHECK_VARIANT_THRESHOLD = (
-    "The binary metrics of a check variant use the default threshold of its adapter on its published output, which can "
-    "mean something other than for the other rows (librivad-vit-logit: 0.5 on sigmoid(l1 / 8) is l1 > 0, where "
-    "upstream decides by l1 > l0). AUC, AP, EER and minDCF do not depend on the threshold."
-)
 
 
 # the manifest's `source` names; VoxPopuli's place is an assumption, voices and speech-commands are in neither group
@@ -294,12 +288,7 @@ class Stratum:
     frames: np.ndarray | None = None  # bool mask over the frames; None: all frames of `files`
 
 
-CELL_KIND = "cell"  # a plain noise x SNR cell of `librivad-small`; scored and stored, never tabulated
 LIBRIVAD_FAMILIES = ("librivad-medium", "librivad-small")
-
-
-def cell_value(noise: str, snr_db: int) -> str:
-    return f"{noise}|{snr_db}"
 
 
 def strata(prepared: Prepared) -> list[Stratum]:
@@ -311,13 +300,6 @@ def strata(prepared: Prepared) -> list[Stratum]:
             out += [Stratum(kind, str(v), (column == v).to_numpy()) for v in column.unique().sort()]
         concat = prepared.manifest["concat"].to_numpy()
         out += [Stratum("concat", name, m) for name, m in (("plain", ~concat), ("concat", concat)) if m.any()]
-        if family(prepared.dataset) == "librivad-small":  # the 54 plain noise x SNR cells; none on the larger set
-            noise, snr = prepared.manifest["noise"], prepared.manifest["snr_db"]
-            for n in noise.unique().sort():
-                for s in snr.unique().sort():
-                    mask = ((noise == n) & (snr == s)).to_numpy() & ~concat
-                    if mask.any():
-                        out.append(Stratum(CELL_KIND, cell_value(n, s), mask))
     elif family(prepared.dataset) == "openvad-medium":
         source = prepared.manifest["source"]
         for name, group in (("read", READ_SOURCES), ("spontaneous", SPONTANEOUS_SOURCES)):
@@ -606,7 +588,6 @@ def write_results(
     order: Sequence[str] = (),
     *,
     resamples: int = bootstrap.RESAMPLES,
-    check_variants: frozenset[str] = frozenset(),
 ) -> str:
     old = _stored(dataset)
     if old is None:
@@ -616,7 +597,7 @@ def write_results(
         key = ["system", "chunk_samples"]
         old = old.join(new.select(key).unique(), on=key, how="anti", nulls_equal=True, maintain_order="left")
     merged = pl.concat([old, new]).sort("system", "chunk_samples", nulls_last=True, maintain_order=True)
-    table = render_markdown(dataset, merged, order, resamples=resamples, check_variants=check_variants)
+    table = render_markdown(dataset, merged, order, resamples=resamples)
     return _write_table(dataset, merged, table)
 
 
@@ -626,7 +607,6 @@ def drop_stale_results(
     order: Sequence[str] = (),
     *,
     resamples: int = bootstrap.RESAMPLES,
-    check_variants: frozenset[str] = frozenset(),
 ) -> int:
     """Remove the rows scored against other labels from both results files, all of them if the file is of an older
     schema; return how many runs went. `labels_sha256` maps each reference to the SHA of its labels file, a str is that
@@ -642,9 +622,7 @@ def drop_stale_results(
     else:
         kept = results_frame([])
     if kept.height != old.height:
-        _write_table(
-            dataset, kept, render_markdown(dataset, kept, order, resamples=resamples, check_variants=check_variants)
-        )
+        _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
 
     def runs(frame: pl.DataFrame) -> int:  # a run scored at two thresholds has two `all` rows; an old file no reference
         keys = [name for name in ("system", "chunk_samples", "reference") if name in frame.columns]
@@ -660,7 +638,6 @@ def drop_run_results(
     order: Sequence[str] = (),
     *,
     resamples: int = bootstrap.RESAMPLES,
-    check_variants: frozenset[str] = frozenset(),
 ) -> None:
     """Remove the rows of one system and chunk size from both results files: the run they were scored from is being
     replaced, and until its successor is scored it must count as not scored."""
@@ -669,9 +646,7 @@ def drop_run_results(
         return
     kept = old.filter(~((pl.col("system") == system) & pl.col("chunk_samples").eq_missing(chunk_samples)))
     if kept.height != old.height:
-        _write_table(
-            dataset, kept, render_markdown(dataset, kept, order, resamples=resamples, check_variants=check_variants)
-        )
+        _write_table(dataset, kept, render_markdown(dataset, kept, order, resamples=resamples))
 
 
 # Markdown
@@ -706,8 +681,6 @@ def _system_cells(row: dict[str, Any], rate: int) -> list[str]:
     """The system and its chunk in ms; `chunk_samples` counts samples at `rate`, the rate of the dataset it ran on."""
     chunk = row["chunk_samples"]
     name = row["system"] if row.get("causal", True) else f"{row['system']} (non-causal)"
-    if row.get("check_variant"):  # set by `render_markdown`; the speed rows have none
-        name += " (check variant)"
     return [name, _cell(None if chunk is None else chunk * 1000 / rate, "g")]
 
 
@@ -774,10 +747,8 @@ def render_markdown(
     order: Sequence[str] = (),
     *,
     resamples: int = bootstrap.RESAMPLES,
-    check_variants: frozenset[str] = frozenset(),
 ) -> str:
     base = family(dataset)  # an unregistered name is an error here, before anything is rendered
-    frame = frame.with_columns(pl.col("system").is_in(check_variants).alias("check_variant"))  # read by _system_cells
     primary = pl.col("collar_s") == 0.0  # every table and note comes from the primary pass; the collar rows add one
     g200, g0 = pl.col("reference") == "g200", pl.col("reference") == "g0"  # likewise from the G = 200 labels only
     all_stratum = pl.col("stratum_kind") == "all"
@@ -843,8 +814,6 @@ def render_markdown(
             ([*_system_cells(r, rate), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
         )
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
-    if any(r["check_variant"] for r in (*rows, *collared, *word_union)):
-        notes += [NOTE_CHECK_VARIANT, NOTE_CHECK_VARIANT_THRESHOLD]
     if base == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
     if base in LIBRIVAD_FAMILIES:

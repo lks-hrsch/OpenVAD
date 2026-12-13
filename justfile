@@ -95,10 +95,6 @@ bench-fetch system:
 bench-verify system *args:
     uv run python -m openvad_bench verify {{system}} {{args}}
 
-# compare the librivad-vit AUC on librivad-small per noise and SNR with the LibriVAD paper's Table 11(a) (see docs/project/spec/benchmark-harness.md)
-bench-check-librivad *args:
-    uv run python -m openvad_bench check-librivad {{args}}
-
 # add upstream, pin, runtime_versions and upsampling to the meta.json of every current run (never while a campaign runs)
 bench-meta *args:
     uv run python -m openvad_bench backfill-meta {{args}}

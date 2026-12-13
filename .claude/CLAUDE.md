@@ -41,7 +41,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 ## Licensing
 
 - No GPL or unlicensed third-party code in the release.
-- Never commit data or weights, except the small parity fixtures in `inferencing/fixtures` and the LibriVAD paper's AUC cells ([harness spec](../docs/project/spec/benchmark-harness.md#check-against-the-librivad-paper)). Datasets and third-party weights are never redistributed; scripts fetch them.
+- Never commit data or weights, except the small parity fixtures in `inferencing/fixtures`. Datasets and third-party weights are never redistributed; scripts fetch them.
 - Every training dataset and anything rendered from it stays on the owner's network share; the workstation may read it and hold temporary copies. Training on TU Dresden Capella or the company cluster is blocked until the owner decides otherwise ([ADR 0024](../docs/project/adr/0024-training-data-licence-policy.md)).
 - The TEN VAD adapter stays isolated (Agora non-compete, [ADR 0003](../docs/project/adr/0003-isolated-benchmark-adapters.md)).
 
@@ -125,7 +125,6 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k` and `<base>-tel` of the first two, rendered from their prepared base, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
-- `just bench-check-librivad [--system <row>]`: compare the AUC of `librivad-vit` on `librivad-small` per noise and SNR with the LibriVAD paper's Table 11(a); exit 0 reproduced, 1 a rule fails, 2 cells missing.
 - `just bench-meta [flags]`: add `upstream`, `pin`, `runtime_versions` and `upsampling` to the `meta.json` of every current run that lacks them; refuses next to a bench command or a leftover driver.
 - `just check-adapters`: lock-check, lint and test every benchmark adapter in its own environment, with the weights required; not part of `just check`.
 - `just fixtures`: regenerate the parity fixture (`just check` fails if the committed one is stale).
