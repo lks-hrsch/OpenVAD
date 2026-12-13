@@ -8,7 +8,7 @@
 import json
 import math
 import os
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -690,6 +690,59 @@ def _table(columns: Sequence[str], body: Iterable[Sequence[str]]) -> list[str]:
     return ["", f"| {' | '.join(header)} |", f"|{'---|' * len(header)}", *(f"| {' | '.join(r)} |" for r in body)]
 
 
+FLOORS = ("all-speech", "rms-energy")  # the trivial references: never in bold, and not in the contest for it
+_HIGHER_IS_BETTER = {"auc": True, "ap": True, "f1": True}  # every other metric of a table is better lower
+
+
+def winners(values: Sequence[float | None], groups: Sequence[Hashable | None], higher: bool) -> set[int]:
+    """The indices holding the best value of their group, every index of a tie. A None or NaN value and a None group
+    never win, so a floor row (group None) neither wins nor takes the win from another. The values are compared as
+    given: the caller rounds them to the precision the table shows."""
+    valid = [
+        (i, v, g)
+        for i, (v, g) in enumerate(zip(values, groups, strict=True))
+        if v is not None and not math.isnan(v) and g is not None
+    ]
+    best = {g: (max if higher else min)(v for _, v, group in valid if group == g) for g in {g for _, _, g in valid}}
+    return {i for i, v, g in valid if v == best[g]}
+
+
+def _group(row: dict[str, Any]) -> str | None:
+    """The contest a row is in: its causality, none for a floor row. The speed table has no `causal` column."""
+    if row["system"] in FLOORS:
+        return None
+    return "causal" if row.get("causal", True) else "non-causal"
+
+
+def _bolded(
+    rows: Sequence[dict[str, Any]],
+    body: Iterable[Sequence[str]],
+    columns: Mapping[int, tuple[Callable[[dict[str, Any]], float | None], bool]],
+    digits: int = 3,
+) -> list[list[str]]:
+    """`body`, one list of cells per entry of `rows`, with the value of every winning cell in bold: of each column
+    of `columns` (cell index -> value of a row, higher is better), the best causal row and the best non-causal row
+    at `digits` decimals. Only the leading token is bold, so an interval or a spread stays plain."""
+    out = [list(cells) for cells in body]
+    groups = [_group(r) for r in rows]
+    for index, (value, higher) in columns.items():
+        values = [None if (v := value(r)) is None else round(v, digits) for r in rows]
+        for i in winners(values, groups, higher):
+            head, *tail = out[i][index].split(" ", 1)
+            out[i][index] = " ".join([f"**{head}**", *tail])
+    return out
+
+
+def _stratum_value(
+    cells: Mapping[tuple, dict[str, Any]], metric: str, value: str
+) -> Callable[[dict[str, Any]], float | None]:
+    def get(row: dict[str, Any]) -> float | None:
+        cell = cells.get((row["system"], row["chunk_samples"], value))
+        return None if cell is None else cell[metric]
+
+    return get
+
+
 _DELAY_COLUMNS = (
     ("Onset median (ms)", "onset_median_ms", ".0f"),
     ("Onset p90 (ms)", "onset_p90_ms", ".0f"),
@@ -722,22 +775,30 @@ def _threshold_cell(row: dict[str, Any]) -> str:
 
 
 def _frame_metric_table(rows: Iterable[dict[str, Any]], *, narrowband: bool, rate: int) -> list[str]:
-    """The main table: the frame metrics of `rows`, the 2:1 resampler's delay only on a narrowband dataset."""
+    """The main table: the frame metrics of `rows`, the 2:1 resampler's delay only on a narrowband dataset. The best
+    value of each metric is bold, and the detection error rate."""
+    rows = list(rows)
+    names = (*THRESHOLD_FREE, *RATES)
+    columns: dict[int, tuple[Callable[[dict[str, Any]], float | None], bool]] = {
+        3 + i: (lambda r, name=name: r[name], _HIGHER_IS_BETTER.get(name, False)) for i, name in enumerate(names)
+    }
+    columns[4 + len(names)] = (lambda r: deter(r["p_miss"], r["p_fa"], r["prior"]), False)  # after Prior
+    body = (
+        [
+            *_system_cells(r, rate),
+            _threshold_cell(r),
+            *(_interval(r, name) for name in names),
+            _cell(r["prior"], ".3f"),
+            _cell(deter(r["p_miss"], r["p_fa"], r["prior"]), ".3f"),
+            _cell(r["algorithmic_latency_ms"], ".1f"),
+            *([_cell(r["resampler_delay_ms"], "g")] if narrowband else []),
+        ]
+        for r in rows
+    )
     return _table(
         ("Threshold", "AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "Prior", "DetER", "Latency (ms)")
         + (("Resampler delay (ms)",) if narrowband else ()),
-        (
-            [
-                *_system_cells(r, rate),
-                _threshold_cell(r),
-                *(_interval(r, name) for name in (*THRESHOLD_FREE, *RATES)),
-                _cell(r["prior"], ".3f"),
-                _cell(deter(r["p_miss"], r["p_fa"], r["prior"]), ".3f"),
-                _cell(r["algorithmic_latency_ms"], ".1f"),
-                *([_cell(r["resampler_delay_ms"], "g")] if narrowband else []),
-            ]
-            for r in rows
-        ),
+        _bolded(rows, body, columns),
     )
 
 
@@ -796,23 +857,24 @@ def render_markdown(
         units = {(r["system"], r["chunk_samples"]): r for r in of_kind}  # keeps the row order
         for metric, label in (("auc", "AUC"), ("p_miss", "P_miss")):
             lines += ["", f"## {label} by {title}"]
-            lines += _table(
-                values,
-                (
-                    [
-                        *_system_cells(r, rate),
-                        *(_interval(cells[*unit, v], metric) if (*unit, v) in cells else "n/a" for v in values),
-                    ]
-                    for unit, r in units.items()
-                ),
+            columns = {
+                2 + j: (_stratum_value(cells, metric, v), _HIGHER_IS_BETTER.get(metric, False))
+                for j, v in enumerate(values)
+            }
+            body = (
+                [
+                    *_system_cells(r, rate),
+                    *(_interval(cells[*unit, v], metric) if (*unit, v) in cells else "n/a" for v in values),
+                ]
+                for unit, r in units.items()
             )
+            lines += _table(values, _bolded(list(units.values()), body, columns))
     competing = [r for r in rows if r["stratum_kind"] == "competing"]
     if competing:
         lines += ["", "## Competing talker"]
-        lines += _table(
-            ("BG-FAR", "P_miss on the dominant speaker (overlap)"),
-            ([*_system_cells(r, rate), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing),
-        )
+        body = ([*_system_cells(r, rate), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing)
+        columns = {2: (lambda r: r["bg_far"], False), 3: (lambda r: r["competing_miss"], False)}
+        lines += _table(("BG-FAR", "P_miss on the dominant speaker (overlap)"), _bolded(competing, body, columns))
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
     if base == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
@@ -886,24 +948,22 @@ _SPEED_COLUMNS = (
 def render_speed_markdown(frame: pl.DataFrame, order: Sequence[str] = ()) -> str:
     rows = _sorted_rows(frame, order)
     lines = ["# Speed"]
-    lines += _table(
-        _SPEED_COLUMNS,
-        (
-            [
-                *_system_cells(r, 16_000),  # only 16 kHz rows are timed (speed.plan_units)
-                f"{r['rtf_mean']:.4f} ± {r['rtf_std']:.4f}",
-                *(_cell(r[f"push_{q}_us"], ".1f") for q in ("p50", "p99", "max")),
-                _cell(r["peak_rss_mb"], ".0f"),
-                _cell(None if r["weights_bytes"] is None else r["weights_bytes"] / 1024, ".0f"),
-                _cell(r["algorithmic_latency_ms"], ".1f"),
-                _cell(r["empty_detector_rtf_mean"], ".4f"),
-                _cell(r["n_runs"]),
-                f"{_cell(r['governor'])}, boost {_cell(r['boost'])}",
-                r["co_running"] or "none",
-            ]
-            for r in rows
-        ),
+    body = (
+        [
+            *_system_cells(r, 16_000),  # only 16 kHz rows are timed (speed.plan_units)
+            f"{r['rtf_mean']:.4f} ± {r['rtf_std']:.4f}",
+            *(_cell(r[f"push_{q}_us"], ".1f") for q in ("p50", "p99", "max")),
+            _cell(r["peak_rss_mb"], ".0f"),
+            _cell(None if r["weights_bytes"] is None else r["weights_bytes"] / 1024, ".0f"),
+            _cell(r["algorithmic_latency_ms"], ".1f"),
+            _cell(r["empty_detector_rtf_mean"], ".4f"),
+            _cell(r["n_runs"]),
+            f"{_cell(r['governor'])}, boost {_cell(r['boost'])}",
+            r["co_running"] or "none",
+        ]
+        for r in rows
     )
+    lines += _table(_SPEED_COLUMNS, _bolded(rows, body, {2: (lambda r: r["rtf_mean"], False)}, digits=4))  # RTF only
     if any(r["n_runs"] != 10 for r in rows):
         lines += ["", "## Notes", "", f"- {NOTE_FEWER_RUNS}"]
     return "\n".join(lines) + "\n"

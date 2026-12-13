@@ -1002,8 +1002,8 @@ def test_speed_runs_the_campaign_and_prints_the_table(monkeypatch, tmp_path, cap
     assert scene.synced == [[scene.adapters / "silero", scene.adapters / "webrtc"]]
     out = capsys.readouterr().out
     assert "| System | Chunk (ms) | RTF (mean ± std) |" in out
-    assert "| silero | 32 | 0.0123 ± 0.0004 |" in out
-    assert "| webrtc-m3 | 20 | 0.0123 ± 0.0004 |" in out
+    assert "| silero | 32 | **0.0123** ± 0.0004 |" in out  # every row ties, so every row is bold
+    assert "| webrtc-m3 | 20 | **0.0123** ± 0.0004 |" in out
     assert "pyannote" not in out
     assert (results_dir() / "speed.md").read_text().strip() in out
 
