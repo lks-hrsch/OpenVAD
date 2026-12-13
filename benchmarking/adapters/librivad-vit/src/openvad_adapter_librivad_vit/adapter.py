@@ -7,8 +7,8 @@
 
 The features are peak-normalised and mean-variance normalised per file, so the system is non-causal: `push` only
 collects and `flush` computes the features, cuts them into 100-frame windows (the last one zero-padded, its logits
-cut back) and returns one probability per 10 ms frame. Three rows share this code: the medium LibriSpeech checkpoint
-with the softmax score, the medium LibriSpeechConcat checkpoint with it, and the LibriSpeech one with the logit score.
+cut back) and returns one probability per 10 ms frame, the softmax probability of class 1. Two rows share this code:
+the medium LibriSpeech checkpoint and the medium LibriSpeechConcat checkpoint.
 """
 
 from pathlib import Path
@@ -20,7 +20,7 @@ from ._download import fetch_file, require_file
 from ._kwt import build_model
 from ._mfcc import WINDOW, mfcc_features
 from ._placement import pairs
-from ._score import score_function
+from ._score import softmax_probability
 
 
 SAMPLE_RATE = 16_000
@@ -41,7 +41,6 @@ DEFAULT = "medium-LibriSpeech"
 SYSTEMS: dict[str, dict] = {
     "librivad-vit": {"checkpoint": DEFAULT},
     "librivad-vit-concat": {"checkpoint": "medium-LibriSpeechConcat"},
-    "librivad-vit-logit": {"checkpoint": DEFAULT, "score": "logit"},
 }
 
 
@@ -58,9 +57,8 @@ def local_name(checkpoint: str) -> str:
 class ViTDetector:
     """Output frame i is stamped with the end of its MFCC window (see _placement.py)."""
 
-    def __init__(self, system: str, checkpoint: str, model: torch.nn.Module, score: str = "softmax"):
+    def __init__(self, system: str, checkpoint: str, model: torch.nn.Module):
         self._system, self._checkpoint, self._model = system, checkpoint, model
-        self._score = score_function(score)
         self.reset(SAMPLE_RATE)
 
     def reset(self, sample_rate: int) -> None:
@@ -80,7 +78,7 @@ class ViTDetector:
         n = len(audio)
         if n < WINDOW:  # not one frame
             return []
-        return pairs(n, self._score(self._class_logits(audio)).numpy())
+        return pairs(n, softmax_probability(self._class_logits(audio)).numpy())
 
     def _class_logits(self, audio: np.ndarray) -> torch.Tensor:
         """The (frames, 2) float32 logits of the file, class 1 being speech."""
@@ -109,18 +107,17 @@ class ViTDetector:
         }
 
 
-def make_detector(weights_dir: Path, *, checkpoint: str, score: str = "softmax") -> ViTDetector:
-    sha256 = CHECKPOINTS[checkpoint][1]
-    wanted = {"checkpoint": checkpoint, "score": score}
-    system = next((name for name, variant in SYSTEMS.items() if {"score": "softmax", **variant} == wanted), None)
+def make_detector(weights_dir: Path, *, checkpoint: str) -> ViTDetector:
+    system = next((name for name, variant in SYSTEMS.items() if variant["checkpoint"] == checkpoint), None)
     if system is None:
-        raise ValueError(f"no row runs checkpoint {checkpoint!r} with score {score!r}; the rows are {list(SYSTEMS)}")
+        raise ValueError(f"no row runs checkpoint {checkpoint!r}; the rows are {list(SYSTEMS)}")
+    sha256 = CHECKPOINTS[checkpoint][1]
     path = weights_dir / local_name(checkpoint)
     require_file(path, sha256, system)
     one_thread()
     model = build_model()
     model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True), strict=True)
-    return ViTDetector(system, checkpoint, model.eval(), score)
+    return ViTDetector(system, checkpoint, model.eval())
 
 
 def fetch(weights_dir: Path) -> None:

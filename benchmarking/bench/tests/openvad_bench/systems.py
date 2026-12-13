@@ -41,7 +41,6 @@ def test_load_rows_reads_every_row_of_every_adapter(tmp_path):
         weights_sha256="ab" * 32,
         upstream="https://example.invalid/silero",
         pin="1.0",
-        default=True,
     )
     assert [row.variant for row in rows[1:]] == [{"mode": 0}, {"mode": 1}]
     assert [(row.binary, row.needs_weights, row.weights_sha256, row.peak_rss_mb) for row in rows[1:]] == [
@@ -126,34 +125,14 @@ def test_row_must_be_a_list_of_tables(tmp_path, tail):
         load_rows(tmp_path)
 
 
-def test_a_row_may_only_carry_name_variant_default_and_weights_sha256(tmp_path):
+def test_a_row_may_only_carry_name_variant_and_weights_sha256(tmp_path):
     adapter = write_adapter(tmp_path, "silero")
     path = adapter / "system.toml"
     text = path.read_text()
-    path.write_text(text + "default = false\n")
-    assert [row.default for row in load_rows(tmp_path)] == [False]
-    for key in ("causal = false", 'upstream = "x"'):
+    for key in ("default = false", "causal = false", 'upstream = "x"'):
         path.write_text(text + key + "\n")
         with pytest.raises(ValueError, match=rf"silero/system\.toml.*{key.split()[0]}"):
             load_rows(tmp_path)
-
-
-def test_a_row_with_default_false_is_selected_only_by_name(tmp_path):
-    write_adapter(tmp_path, "vit", rows=[("vit", "{}"), ("vit-logit", '{ kind = "logit" }', False)])
-    rows = load_rows(tmp_path)
-    assert [row.default for row in rows] == [True, False]
-    assert [row.name for row in select_rows(rows, None)] == ["vit"]
-    assert [row.name for row in select_rows(rows, [])] == ["vit"]
-    assert select_rows(rows, ["vit-logit"]) == [rows[1]]
-    assert find_row(rows, "vit-logit") is rows[1]
-
-
-def test_default_must_be_a_bool(tmp_path):
-    adapter = write_adapter(tmp_path, "vit", rows=[("vit-logit", "{}", False)])
-    path = adapter / "system.toml"
-    path.write_text(path.read_text().replace("default = false", 'default = "no"'))
-    with pytest.raises(ValueError, match=r"vit/system\.toml: row 'vit-logit': default must be true or false"):
-        load_rows(tmp_path)
 
 
 def test_a_row_may_set_its_own_weights_sha256(tmp_path):
@@ -162,7 +141,7 @@ def test_a_row_may_set_its_own_weights_sha256(tmp_path):
 
 
 def test_a_row_without_one_takes_the_system_value(tmp_path):
-    write_adapter(tmp_path, "vit", rows=[("vit", "{}"), ("vit-logit", "{}", False)], weights_sha256="ef" * 32)
+    write_adapter(tmp_path, "vit", rows=[("vit", "{}"), ("vit-other", "{}")], weights_sha256="ef" * 32)
     assert [row.weights_sha256 for row in load_rows(tmp_path)] == ["ef" * 32] * 2
 
 

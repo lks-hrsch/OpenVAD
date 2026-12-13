@@ -55,13 +55,12 @@ version = "0.1.0"
 def write_adapter(
     root: Path,
     name: str,
-    rows: list[tuple[str, str] | tuple[str, str, bool] | tuple[str, str, dict[str, Any]]] | None = None,
+    rows: list[tuple[str, str] | tuple[str, str, dict[str, Any]]] | None = None,
     **fields: Any,
 ) -> Path:
     """`root/<name>` with `system.toml`, a minimal `pyproject.toml`, a `uv.lock` (numpy 2.5.5 and the driver) and one
     source file. `rows` are (row name, inline variant table) or (row name, inline variant table, extra) tuples,
-    default one row called like the adapter with an empty variant; a bool `extra` is written as the row's `default`
-    key, a dict as its row-level keys."""
+    default one row called like the adapter with an empty variant; the `extra` dict is written as the row's keys."""
     values: dict[str, Any] = {
         "version": "1.0",
         "weights_sha256": "ab" * 32,
@@ -76,8 +75,7 @@ def write_adapter(
     text = _SYSTEM_TOML.format(name=name, **shown)
     for row_name, variant, *extra in rows or [(name, "{}")]:
         text += f'\n[[row]]\nname = "{row_name}"\nvariant = {variant}\n'
-        keys = extra[0] if extra else {}
-        for key, value in (keys if isinstance(keys, dict) else {"default": keys}).items():
+        for key, value in (extra[0] if extra else {}).items():
             text += f"{key} = {json.dumps(value)}\n"  # JSON scalars are TOML scalars
     directory = root / name
     source = directory / "src" / f"openvad_adapter_{name}"

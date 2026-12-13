@@ -20,7 +20,7 @@ from adapters_support import write_adapter, write_manifest_stub
 from campaign_support import FakeCampaign, raw_timing, two_ccds
 from cli_support import ADAPTERS, default_datasets, make_scene
 from openvad_bench import __main__ as cli
-from openvad_bench import paper_check, prepare, schedule, score, speed, systems
+from openvad_bench import prepare, schedule, score, speed, systems
 from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
@@ -789,66 +789,6 @@ def test_the_results_state_the_resamples_used(monkeypatch, tmp_path):
     assert "(20 resamples" in (results_dir() / "librivad-medium.md").read_text()
 
 
-CHECK_ADAPTERS = {  # `causal` is the adapter's: each has a default row and one with `default = false`
-    "pyannote": {"causal": False, "rows": [("pyannote", "{}"), ("pyannote-check", "{ check = true }", False)]},
-    "silero": {"rows": [("silero", "{}"), ("silero-check", "{ check = true }", False)]},
-}
-CHECK_CELL = "pyannote-check (non-causal) (check variant)"
-
-
-def test_score_passes_the_non_default_rows_as_check_variants(monkeypatch, tmp_path):
-    make_scene(monkeypatch, tmp_path, adapters=CHECK_ADAPTERS)
-    checks = ["--system", "pyannote-check", "--system", "silero-check"]
-    assert cli.main(["run", *checks, "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
-    # the default rows are scored by a second command: the table is rewritten with the check rows of the first
-    assert cli.main(["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]) == 0
-    text = (results_dir() / "librivad-medium.md").read_text()
-    first_cells = {line.split(" | ")[0].removeprefix("| ") for line in text.splitlines() if line.startswith("| ")}
-    assert {c for c in first_cells if c.startswith(("pyannote", "silero"))} == {
-        "pyannote (non-causal)",  # a non-causal default row: not marked
-        CHECK_CELL,  # non-causal and `default = false`: marked
-        "silero",
-        "silero-check",  # `default = false` but causal: not marked
-    }
-    assert text.count(score.NOTE_CHECK_VARIANT) == 1
-    assert text.count(score.NOTE_CHECK_VARIANT_THRESHOLD) == 1
-
-
-def _stop_before_scoring(monkeypatch):
-    def stopped(*_args, **_kwargs):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(score, "score_run", stopped)  # the last table written is then the one of a drop
-
-
-def test_a_drop_of_stale_rows_keeps_the_check_variant_mark(monkeypatch, tmp_path):
-    make_scene(monkeypatch, tmp_path, adapters=CHECK_ADAPTERS)
-    args = ["run", "--system", "pyannote-check", "--system", "silero", "--dataset", "librivad-medium"]
-    assert cli.main([*args, "--chunk-ms", "32"]) == 0
-    path = results_dir() / "librivad-medium.parquet"
-    stale = pl.when(pl.col("system") == "silero").then(pl.lit("old")).otherwise(pl.col("labels_sha256"))
-    pl.read_parquet(path).with_columns(labels_sha256=stale).write_parquet(path)  # only the silero rows are stale
-    _stop_before_scoring(monkeypatch)
-    assert cli.main([*args, "--chunk-ms", "32"]) == 130
-    assert set(pl.read_parquet(path)["system"]) == {"pyannote-check"}  # the drop wrote the table
-    text = (results_dir() / "librivad-medium.md").read_text()
-    assert f"| {CHECK_CELL} | n/a | " in text
-    assert score.NOTE_CHECK_VARIANT in text
-
-
-def test_a_forced_drop_of_a_run_keeps_the_check_variant_mark(monkeypatch, tmp_path):
-    make_scene(monkeypatch, tmp_path, adapters=CHECK_ADAPTERS)
-    args = ["run", "--system", "pyannote-check", "--system", "silero", "--dataset", "librivad-medium"]
-    assert cli.main([*args, "--chunk-ms", "32"]) == 0
-    _stop_before_scoring(monkeypatch)
-    assert cli.main(["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32", "--force"]) == 130
-    path = results_dir() / "librivad-medium.parquet"
-    assert set(pl.read_parquet(path)["system"]) == {"pyannote-check"}  # the forced drop wrote the table
-    text = (results_dir() / "librivad-medium.md").read_text()
-    assert f"| {CHECK_CELL} | n/a | " in text
-    assert score.NOTE_CHECK_VARIANT in text
-
-
 # signals and processes (real children)
 
 _FRONT = """
@@ -1062,8 +1002,8 @@ def test_speed_runs_the_campaign_and_prints_the_table(monkeypatch, tmp_path, cap
     assert scene.synced == [[scene.adapters / "silero", scene.adapters / "webrtc"]]
     out = capsys.readouterr().out
     assert "| System | Chunk (ms) | RTF (mean ± std) |" in out
-    assert "| silero | 32 | 0.0123 ± 0.0004 |" in out
-    assert "| webrtc-m3 | 20 | 0.0123 ± 0.0004 |" in out
+    assert "| silero | 32 | **0.0123** ± 0.0004 |" in out  # every row ties, so every row is bold
+    assert "| webrtc-m3 | 20 | **0.0123** ± 0.0004 |" in out
     assert "pyannote" not in out
     assert (results_dir() / "speed.md").read_text().strip() in out
 
@@ -1244,35 +1184,6 @@ def test_speed_needs_no_accuracy_dataset_and_shows_no_peak_memory_without_one(mo
     assert line.split(" | ")[6] == "n/a"
 
 
-# check-librivad
-
-
-def test_check_librivad_exits_with_the_verdict(capsys):
-    paper = paper_check.load_paper()
-
-    def write(shift):
-        cells = [
-            {
-                "dataset": "librivad-small", "system": "librivad-vit", "chunk_samples": None, "causal": False,
-                "stratum_kind": score.CELL_KIND, "stratum": score.cell_value(noise, snr),
-                "auc": auc + shift, "auc_lo": auc + shift - 0.002, "auc_hi": auc + shift + 0.002,
-            }
-            for noise, values in paper["cells"].items()
-            for snr, auc in zip(paper["snr_db"], values, strict=True)
-        ]  # fmt: skip
-        results_dir().mkdir(parents=True, exist_ok=True)
-        score.results_frame(cells).write_parquet(results_dir() / "librivad-small.parquet")
-
-    assert cli.main(["check-librivad"]) == 2  # no results file
-    capsys.readouterr()
-    write(0.0)
-    assert cli.main(["check-librivad"]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "reproduced"
-    write(0.01)
-    assert cli.main(["check-librivad"]) == 1
-    assert capsys.readouterr().out.splitlines()[-1] == "not reproduced"
-
-
 # backfill-meta
 
 STATIC_KEYS = {"upstream", "pin", "runtime_versions", "upsampling"}
@@ -1337,16 +1248,6 @@ def test_backfill_meta_skips_an_unprepared_dataset_silently_unless_it_is_named(m
     assert captured.out.splitlines()[-1] == f"updated {len(jobs)} runs, 0 already complete, 0 skipped"
     assert cli.main(["backfill-meta", "--dataset", "librivad-medium", "--dataset", "librivad-small"]) == 0
     assert capsys.readouterr().err == "skipping librivad-medium: no manifest; run: just bench-prepare librivad-medium\n"
-
-
-def test_a_non_default_row_is_backfilled_without_a_system_flag(monkeypatch, tmp_path):
-    scene = make_scene(monkeypatch, tmp_path)
-    jobs = finished_jobs(scene, ["librivad-medium"])
-    # after L0.4 `select_rows` drops `default = false` rows; this can then use a real one instead of the patch
-    monkeypatch.setattr(systems, "select_rows", lambda rows, names: [])
-    assert cli.main(["backfill-meta", "--dataset", "librivad-medium"]) == 0
-    assert backfilled(jobs) == {job.out_dir for job in jobs}
-    assert {job.row.name for job in jobs} == {"pyannote", "silero", "webrtc-m0", "webrtc-m3"}
 
 
 def test_backfill_meta_refuses_while_the_bench_lock_is_held(monkeypatch, tmp_path):

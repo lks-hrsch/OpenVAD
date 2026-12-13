@@ -19,13 +19,10 @@ from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, 
 from openvad_bench.prepare import DIGEST_KEY
 from openvad_bench.score import (
     BOUNDARY_COLUMNS,
-    CELL_KIND,
     COLLAR_S,
     NOTE_AVA,
     NOTE_BG_FAR,
     NOTE_BOUNDARIES,
-    NOTE_CHECK_VARIANT,
-    NOTE_CHECK_VARIANT_THRESHOLD,
     NOTE_COLLAR,
     NOTE_FEWER_RUNS,
     NOTE_G0,
@@ -38,7 +35,6 @@ from openvad_bench.score import (
     NOTE_THRESHOLDS,
     RESULT_SCHEMA,
     Stratum,
-    cell_value,
     deter,
     drop_run_results,
     drop_stale_results,
@@ -52,6 +48,7 @@ from openvad_bench.score import (
     scored_strata_thresholds,
     speed_frame,
     strata,
+    winners,
     write_results,
     write_speed_results,
 )
@@ -343,48 +340,10 @@ def test_score_run_strata_for_librivad(tmp_path):
     assert (rows[("snr_db", "-5")]["n_files"], rows[("concat", "plain")]["n_files"]) == (18, 54)
 
 
-def test_librivad_small_has_the_marginal_strata_and_the_plain_cells():
+def test_librivad_small_has_the_marginal_strata():
     write_prepared("librivad-small", librivad_files(NOISES, SNRS))
-    prepared = load_prepared("librivad-small")
-    found = strata(prepared)
-    kinds = [s.kind for s in found]
-    assert list(dict.fromkeys(kinds)) == ["all", "noise", "snr_db", "concat", "cell"]
-    cells = [s for s in found if s.kind == "cell"]
-    assert len(cells) == 54
-    assert (cells[0].kind, cells[0].value) == ("cell", "Babble|-5")
-    assert (cells[-1].kind, cells[-1].value) == ("cell", "Noise8|20")
-    assert [c.value for c in cells] == [cell_value(n, s) for n in NOISES for s in SNRS]
-    concat = prepared.manifest["concat"].to_numpy()
-    for cell in cells:
-        assert cell.files.sum() == 1, cell.value
-        assert not concat[cell.files].any(), cell.value
-
-
-def test_librivad_medium_has_no_cells():
-    write_prepared("librivad-medium", librivad_files(NOISES, SNRS))
-    assert "cell" not in {s.kind for s in strata(load_prepared("librivad-medium"))}
-
-
-def test_a_cell_without_plain_files_is_not_created():
-    files = [f for f in librivad_files(NOISES, SNRS) if not (f.noise == "Babble" and f.snr_db == 5 and not f.concat)]
-    write_prepared("librivad-small", files)
-    values = [s.value for s in strata(load_prepared("librivad-small")) if s.kind == CELL_KIND]
-    assert len(values) == 53
-    assert cell_value("Babble", 5) not in values
-    assert cell_value("Babble", 0) in values
-
-
-def test_the_cells_of_a_scored_small_run_are_in_the_results_and_not_in_the_markdown(tmp_path):
-    frame = run_and_score(
-        tmp_path, "librivad-small", librivad_files(NOISES, SNRS), perfect, make_row("silero"), resamples=20
-    )
-    cells = [r for r in frame.iter_rows(named=True) if r["stratum_kind"] == CELL_KIND]
-    assert len(cells) == 54
-    assert all(math.isfinite(r["auc"]) for r in cells)
-    markdown = render_markdown("librivad-small", frame)
-    assert "## AUC by noise" in markdown
-    assert NOTE_LIBRIVAD_INTERVALS in markdown
-    assert "Babble|-5" not in markdown
+    kinds = [s.kind for s in strata(load_prepared("librivad-small"))]
+    assert list(dict.fromkeys(kinds)) == ["all", "noise", "snr_db", "concat"]
 
 
 def test_every_stratum_row_carries_its_speech_prior(tmp_path):
@@ -1402,8 +1361,12 @@ def test_dropping_the_results_of_a_run_without_a_results_file_does_nothing():
     assert not results_dir().exists()
 
 
-THRESHOLD_FREE = "0.988 [0.981, 0.992] | 0.970 [0.963, 0.977] | 0.051 [0.043, 0.059] | 0.101 [0.092, 0.110]"
-RATES = "0.021 [0.018, 0.025] | 0.031 [0.027, 0.035] | 0.934 [0.929, 0.939] | 0.513"
+# a row alone in its group wins every column, so these are the cells of a row in bold (Prior is never bold)
+THRESHOLD_FREE = (
+    "**0.988** [0.981, 0.992] | **0.970** [0.963, 0.977] | **0.051** [0.043, 0.059] | **0.101** [0.092, 0.110]"
+)
+RATES = "**0.021** [0.018, 0.025] | **0.031** [0.027, 0.035] | **0.934** [0.929, 0.939] | 0.513"
+DETER = "**0.051**"
 
 
 def test_deter_equals_the_error_count_over_the_speech_count():
@@ -1428,9 +1391,9 @@ def test_markdown_marks_non_causal_and_prints_na():
     start = lines.index(header)
     assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     # DetER = 0.0214 + 0.0311 * 0.4872 / 0.5128 = 0.0509 from the rich_row values
-    assert lines[start + 2] == f"| webrtc-m0 | 32 | 0.50 | n/a | n/a | n/a | n/a | {RATES} | 0.051 | 32.0 |"
-    assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 |"
-    assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | n/a |"
+    assert lines[start + 2] == f"| webrtc-m0 | 32 | 0.50 | n/a | n/a | n/a | n/a | {RATES} | {DETER} | 32.0 |"
+    assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
+    assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | n/a |"
     assert "## Onset and offset delays" in lines
 
 
@@ -1473,19 +1436,19 @@ def test_markdown_prints_the_main_tables_from_the_uncollared_rows_and_a_collar_s
     text = render_markdown("librivad-medium", frame, order=["silero"])
     lines = text.splitlines()
     main = lines.index(MAIN_HEADER)
-    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 |"
+    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
     assert lines[main + 3] == ""  # no second row: the table is that of the primary pass
     delays = lines.index("## Onset and offset delays")
     assert lines[delays + 4].startswith("| silero | 32 | 0.50 | 30 |")
     assert lines[delays + 5] == ""
     start = lines.index(COLLAR_TITLE)
     assert start > delays
-    collar_threshold_free = THRESHOLD_FREE.replace("0.988 [0.981, 0.992]", "0.995 [0.990, 0.998]")
+    collar_threshold_free = THRESHOLD_FREE.replace("**0.988** [0.981, 0.992]", "**0.995** [0.990, 0.998]")
     assert lines[start + 1 : start + 6] == [
         "",
         MAIN_HEADER,
         f"|{'---|' * 13}",
-        f"| silero | 32 | 0.42 (dev) | {collar_threshold_free} | {RATES} | 0.051 | 32.0 |",
+        f"| silero | 32 | 0.42 (dev) | {collar_threshold_free} | {RATES} | {DETER} | 32.0 |",
         "",
     ]
     assert lines[start + 6] == NOTE_COLLAR
@@ -1516,17 +1479,17 @@ def test_the_g0_rows_form_a_secondary_table():
     text = render_markdown("librivad-medium", frame, order=["silero", "pyannote"])
     lines = text.splitlines()
     main = lines.index(MAIN_HEADER)
-    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 |"
+    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
     assert lines[main + 3] == ""  # the main table holds the G = 200 rows only
     start = lines.index(SECONDARY)
     assert start > lines.index("## Onset and offset delays")
-    g0_threshold_free = THRESHOLD_FREE.replace("0.988 [0.981, 0.992]", "0.995 [0.990, 0.998]")
+    g0_threshold_free = THRESHOLD_FREE.replace("**0.988** [0.981, 0.992]", "**0.995** [0.990, 0.998]")
     assert lines[start + 1 : start + 7] == [
         "",
         MAIN_HEADER,
         f"|{'---|' * 13}",
-        f"| silero | 32 | 0.42 (dev) | {g0_threshold_free} | {RATES} | 0.051 | 32.0 |",
-        f"| pyannote (non-causal) | n/a | 0.50 | {g0_threshold_free} | {RATES} | 0.051 | n/a |",
+        f"| silero | 32 | 0.42 (dev) | {g0_threshold_free} | {RATES} | {DETER} | 32.0 |",
+        f"| pyannote (non-causal) | n/a | 0.50 | {g0_threshold_free} | {RATES} | {DETER} | n/a |",
         "",
     ]
     assert lines[start + 7] == NOTE_G0
@@ -1536,8 +1499,8 @@ def test_the_g0_rows_form_a_secondary_table():
     )
     assert text.count(NOTE_G0) == 1
     assert lines.count("## AUC by noise") == 1  # the strata tables are those of the G = 200 rows
-    assert "0.700 [" in text
-    assert text.count("0.995 [0.990, 0.998]") == 2  # only in the secondary table
+    assert "**0.700** [" in text
+    assert text.count("**0.995** [0.990, 0.998]") == 2  # only in the secondary table
     delays = lines.index("## Onset and offset delays")
     assert lines[delays + 4].startswith("| silero | 32 | 0.50 | 30 |")
     assert lines[delays + 5] == ""
@@ -1554,7 +1517,7 @@ def test_the_g0_table_of_a_narrowband_dataset_has_the_resampler_delay(monkeypatc
     lines = render_markdown(dataset, results_frame(both)).splitlines()
     start = lines.index(SECONDARY)
     assert lines[start + 2] == f"{MAIN_HEADER} Resampler delay (ms) |"
-    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 | 2.0625 |"
+    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
 
 
 def test_the_collar_table_of_a_narrowband_dataset_has_the_resampler_delay(monkeypatch):
@@ -1565,7 +1528,7 @@ def test_the_collar_table_of_a_narrowband_dataset_has_the_resampler_delay(monkey
     lines = render_markdown(dataset, results_frame(both)).splitlines()
     start = lines.index(COLLAR_TITLE)
     assert lines[start + 2] == f"{MAIN_HEADER} Resampler delay (ms) |"
-    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 | 2.0625 |"
+    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
 
 
 def test_a_16k_table_has_no_resampler_column():
@@ -1591,9 +1554,10 @@ def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
         lines = render_markdown(dataset, frame, order=["silero", "pyannote"]).splitlines()
         start = lines.index(f"{header} Resampler delay (ms) |")
         assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-        assert lines[start + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | 32.0 | 2.0625 |"
+        assert lines[start + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
         assert (
-            lines[start + 3] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | 0.051 | n/a | 0 |"
+            lines[start + 3]
+            == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | n/a | 0 |"
         )
     native = "librivad-medium-8k-native"
     monkeypatch.setitem(DATASETS, native, Dataset(native, "librivad-medium", 8_000, "8k-native", True, False))
@@ -1696,9 +1660,9 @@ def test_markdown_prints_a_point_without_an_interval():
     row = rich_row("silero", 512, auc=0.9, auc_lo=math.nan, auc_hi=math.nan)
     lines = render_markdown("librivad-medium", results_frame([row])).splitlines()
     printed = next(line for line in lines if line.startswith("| silero |"))
-    assert "| 0.900 |" in printed
+    assert "| **0.900** |" in printed
     assert "nan" not in printed
-    assert "0.970 [0.963, 0.977]" in printed  # the other metrics keep their intervals
+    assert "**0.970** [0.963, 0.977]" in printed  # the other metrics keep their intervals
 
 
 def test_markdown_has_one_table_per_stratum_kind():
@@ -1714,8 +1678,8 @@ def test_markdown_has_one_table_per_stratum_kind():
     for title in ("## AUC by noise", "## P_miss by noise", "## AUC by SNR (dB)", "## P_miss by SNR (dB)"):
         assert title in lines
     assert "| System | Chunk (ms) | Babble | Noise1 |" in lines
-    assert "| silero | 32 | 0.988 [0.981, 0.992] | 0.988 [0.981, 0.992] |" in lines
-    assert "| silero | 32 | 0.021 [0.018, 0.025] | 0.021 [0.018, 0.025] |" in lines
+    assert "| silero | 32 | **0.988** [0.981, 0.992] | **0.988** [0.981, 0.992] |" in lines
+    assert "| silero | 32 | **0.021** [0.018, 0.025] | **0.021** [0.018, 0.025] |" in lines
 
 
 def test_the_stratum_tables_print_for_a_dataset_that_is_not_librivad():
@@ -1805,7 +1769,7 @@ def test_markdown_reports_the_competing_talker_stratum():
     lines = render_markdown("openvad-medium", frame).splitlines()
     assert "## Competing talker" in lines
     assert "| System | Chunk (ms) | BG-FAR | P_miss on the dominant speaker (overlap) |" in lines
-    assert "| silero | 32 | 0.500 [0.400, 0.600] | 0.250 [0.200, 0.300] |" in lines
+    assert "| silero | 32 | **0.500** [0.400, 0.600] | **0.250** [0.200, 0.300] |" in lines
 
 
 def test_notes_follow_the_dataset():
@@ -1827,86 +1791,118 @@ def test_notes_follow_the_dataset():
     assert NOTE_NON_CAUSAL not in causal_only
 
 
-CHECK = "pyannote-logit"  # a non-causal check variant of the tests below
-CHECK_CELL = "pyannote-logit (non-causal) (check variant)"
+def test_winners_are_the_best_of_each_group_and_every_tie():
+    values = [0.5, 0.9, 0.9, 0.7, 0.99, 0.2]
+    groups = ["causal", "causal", "causal", "causal", "non-causal", "non-causal"]
+    assert winners(values, groups, higher=True) == {1, 2, 4}
+    assert winners(values, groups, higher=False) == {0, 5}
 
 
-def check_variant_frame(dataset: str = "librivad-medium") -> pl.DataFrame:
-    """Every kind of table has a row of `CHECK`: main, delays, strata, competing, collar and G = 0."""
-    competing: dict[str, Any] = {
-        "bg_far": 0.5, "bg_far_lo": 0.4, "bg_far_hi": 0.6,
-        "competing_miss": 0.25, "competing_miss_lo": 0.2, "competing_miss_hi": 0.3,
+def test_winners_leave_out_floors_and_missing_values():
+    assert winners([0.0, 0.3, None, math.nan, 0.2], [None, "causal", "causal", "causal", "causal"], higher=False) == {4}
+    assert winners([None, math.nan], ["causal", "causal"], higher=True) == set()
+    assert winners([], [], higher=True) == set()
+    with pytest.raises(ValueError, match="argument"):
+        winners([1.0], [], higher=True)
+
+
+def bold_columns(lines: list[str], header: str) -> dict[str, list[str]]:
+    """For each row of the table under `header`, `system chunk` -> the titles of its columns whose cell is bold."""
+    titles = [cell.strip() for cell in header.strip("|").split("|")]
+    out = {}
+    for line in lines[lines.index(header) + 2 :]:
+        if not line.startswith("| "):
+            break
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        out[f"{cells[0]} {cells[1]}"] = [
+            title for title, cell in zip(titles, cells, strict=True) if cell.startswith("**")
+        ]
+    return out
+
+
+def test_markdown_bolds_the_best_causal_and_the_best_non_causal_value_of_each_column():
+    def row(system, chunk, auc, eer, p_miss, **extra):
+        return rich_row(system, chunk, auc=auc, eer=eer, p_miss=p_miss, onset_median_ms=30.0, **extra)
+
+    frame = results_frame(
+        [
+            row("silero", 512, 0.9010, 0.10, 0.05),
+            row("silero", 320, 0.9020, 0.11, 0.06),  # both chunk sizes compete
+            row("firered", 512, 0.9024, 0.10, 0.05),  # ties silero at 320 on the three decimals shown
+            row("all-speech", 512, 0.99, 0.0, 0.0),  # a floor row never wins and never takes the win
+            row("pyannote", None, 0.95, 0.08, 0.02, causal=False),
+            row("librivad-vit", None, 0.97, 0.09, 0.02, causal=False),
+        ]
+    )
+    lines = render_markdown(
+        "librivad-medium", frame, order=["silero", "firered", "all-speech", "pyannote"]
+    ).splitlines()
+    bold = bold_columns(lines, MAIN_HEADER)
+    shown = {"AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "DetER"}
+    assert all(set(titles) <= shown for titles in bold.values())  # never the Threshold, Prior or Latency cells
+    assert {k for k, v in bold.items() if "AUC" in v} == {"silero 20", "firered 32", "librivad-vit (non-causal) n/a"}
+    assert {k for k, v in bold.items() if "EER" in v} == {"silero 32", "firered 32", "pyannote (non-causal) n/a"}
+    assert {k for k, v in bold.items() if "P_miss" in v} == {
+        "silero 32", "firered 32", "pyannote (non-causal) n/a", "librivad-vit (non-causal) n/a",
     }  # fmt: skip
-    rows = [rich_row("silero", 512, dataset=dataset), rich_row("pyannote", None, causal=False, dataset=dataset)]
-    extras: list[dict[str, Any]] = [
-        {},
-        {"kind": "noise", "stratum": "Babble"},
-        {"kind": "competing", "stratum": "competing", **competing},
-        {"collar_s": COLLAR_S},
-        {"reference": "g0"},
-    ]
-    for extra in extras:
-        rows.append(rich_row(CHECK, None, causal=False, dataset=dataset, **extra))
-    return results_frame(rows)
+    assert bold["all-speech 32"] == []
+    assert not any("**" in line for line in lines[lines.index("## Onset and offset delays") :])  # Boundaries: none
 
 
-def test_a_check_variant_is_marked_in_the_markdown():
-    frame = check_variant_frame()
-    text = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK}))
-    own = [line for line in text.splitlines() if line.startswith(f"| {CHECK}")]
-    assert len(own) == 7  # main, delays, collar, G = 0, AUC and P_miss by noise, competing
-    assert all(line.startswith(f"| {CHECK_CELL} | n/a | ") for line in own)
-    assert "| pyannote (non-causal) | n/a | " in text
-    rest = [line for line in text.splitlines() if line.startswith("| ") and not line.startswith(f"| {CHECK}")]
-    assert rest
-    assert not any("(check variant)" in line for line in rest)  # the note's own words are not a table row
-    assert "(check variant)" not in render_markdown("librivad-medium", frame)  # unmarked unless it is told
+def test_markdown_bolds_the_best_value_of_each_stratum_and_of_the_competing_talker_table():
+    def row(system, stratum, auc, p_miss):
+        return rich_row(system, 512, dataset="openvad-medium", kind="noise", stratum=stratum, auc=auc, p_miss=p_miss)
 
+    def talker_row(system, bg_far, competing_miss):
+        return rich_row(
+            system, 512, dataset="openvad-medium", kind="competing", stratum="competing",
+            bg_far=bg_far, competing_miss=competing_miss,
+        )  # fmt: skip
 
-def test_the_check_variant_note_is_printed_only_when_such_a_row_exists():
-    frame = check_variant_frame()
-    marked = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK, "pyannote"}))
-    assert marked.count(NOTE_CHECK_VARIANT) == 1  # once, whatever the number of marked rows and tables
-    assert f"- {NOTE_CHECK_VARIANT}" in marked.splitlines()
-    plain = render_markdown("librivad-medium", frame)
-    assert NOTE_CHECK_VARIANT not in plain
-    other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
-    assert other == plain  # a name with no row changes nothing
-    assert NOTE_CHECK_VARIANT not in render_markdown(
-        "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
+    frame = results_frame(
+        [
+            row("silero", "Babble", 0.90, 0.20),
+            row("firered", "Babble", 0.92, 0.30),
+            row("silero", "Noise1", 0.95, 0.10),
+            row("firered", "Noise1", 0.93, 0.05),
+            row("all-speech", "Noise1", 0.99, 0.0),
+            talker_row("silero", 0.6, 0.05),
+            talker_row("firered", 0.5, 0.06),
+            talker_row("all-speech", 0.0, 0.0),
+        ]
     )
+    lines = render_markdown("openvad-medium", frame).splitlines()
+    auc = bold_columns(lines, "| System | Chunk (ms) | Babble | Noise1 |")
+    assert auc == {"silero 32": ["Noise1"], "firered 32": ["Babble"], "all-speech 32": []}
+    p_miss = bold_columns(lines[lines.index("## P_miss by noise") :], "| System | Chunk (ms) | Babble | Noise1 |")
+    assert p_miss == {"silero 32": ["Babble"], "firered 32": ["Noise1"], "all-speech 32": []}
+    talker = bold_columns(lines, "| System | Chunk (ms) | BG-FAR | P_miss on the dominant speaker (overlap) |")
+    assert talker == {
+        "silero 32": ["P_miss on the dominant speaker (overlap)"],
+        "firered 32": ["BG-FAR"],
+        "all-speech 32": [],
+    }
 
 
-def test_the_check_variant_threshold_note_follows_the_check_variant_note():
-    frame = check_variant_frame()
-    marked = render_markdown("librivad-medium", frame, check_variants=frozenset({CHECK, "pyannote"}))
-    assert marked.count(NOTE_CHECK_VARIANT_THRESHOLD) == 1  # once, in the same tables as the other note
-    lines = marked.splitlines()
-    assert lines.index(f"- {NOTE_CHECK_VARIANT_THRESHOLD}") == lines.index(f"- {NOTE_CHECK_VARIANT}") + 1
-    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown("librivad-medium", frame)
-    other = render_markdown("librivad-medium", frame, check_variants=frozenset({"not-in-the-frame"}))
-    assert NOTE_CHECK_VARIANT_THRESHOLD not in other
-    assert NOTE_CHECK_VARIANT_THRESHOLD not in render_markdown(
-        "librivad-medium", results_frame([rich_row("silero", 512)]), check_variants=frozenset({CHECK})
-    )
+def test_the_speed_table_bolds_the_lowest_rtf_of_the_rows_that_are_not_floors():
+    rows = [make_row("silero"), make_row("firered"), make_row("all-speech")]
+    write_timing("silero", 512, "silero-512")
+    write_timing("firered", 512, "firered-512", rtf_mean=0.0100)
+    write_timing("all-speech", 512, "all-speech-512", rtf_mean=0.0001)
+    markdown = write_speed_results(rows, run_id_for, [512], predict_run_ids, order=["silero", "firered", "all-speech"])
+    cells = {
+        line.split(" | ")[0].removeprefix("| "): line.split(" | ")[2]
+        for line in markdown.splitlines()
+        if line.startswith("| ") and " 32 | " in line
+    }
+    assert cells == {"silero": "0.0123 ± 0.0004", "firered": "**0.0100** ± 0.0004", "all-speech": "0.0001 ± 0.0004"}
 
 
-def test_a_rewrite_of_the_results_keeps_the_check_variant_mark():
-    check = frozenset({CHECK})
-    rows = [rich_row("silero", 512, labels_sha256="old"), rich_row(CHECK, None, causal=False, labels_sha256="a")]
-    kept = f"| {CHECK_CELL} | n/a | "
-
-    def table() -> str:
-        return (results_dir() / "librivad-medium.md").read_text()
-
-    assert kept in write_results("librivad-medium", [results_frame(rows)], check_variants=check)
-    assert drop_stale_results("librivad-medium", "a", resamples=50, check_variants=check) == 1  # the silero row goes
-    assert kept in table()
-    assert NOTE_CHECK_VARIANT in table()
-    write_results("librivad-medium", [results_frame([rich_row("silero", 512)])], check_variants=check)
-    drop_run_results("librivad-medium", "silero", 512, resamples=50, check_variants=check)
-    assert kept in table()
-    assert NOTE_CHECK_VARIANT in table()
+def test_a_stored_row_that_is_no_longer_a_system_is_rendered_after_the_known_ones():
+    frame = results_frame([rich_row("gone", None, causal=False), rich_row("silero", 512)])
+    lines = render_markdown("librivad-medium", frame, ["silero"]).splitlines()
+    cells = [line.split(" | ")[0] for line in lines if line.startswith(("| silero", "| gone"))]
+    assert cells == ["| silero", "| gone (non-causal)"] * 2  # the main and the delay table
 
 
 def test_markdown_states_the_resamples_it_was_given():
@@ -1991,7 +1987,7 @@ def test_speed_markdown_and_files():
     )
     start = lines.index(header)
     assert lines[start + 2] == (
-        "| silero | 32 | 0.0123 ± 0.0004 | 21.0 | 40.0 | 900.0 | n/a | 2246 | 32.0 | 0.0001 | 10 "
+        "| silero | 32 | **0.0123** ± 0.0004 | 21.0 | 40.0 | 900.0 | n/a | 2246 | 32.0 | 0.0001 | 10 "
         "| performance, boost on | firered@512 |"
     )
     assert lines[start + 3].startswith("| silero | 20 | ")
