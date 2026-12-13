@@ -1171,7 +1171,7 @@ def test_the_speed_table_counts_only_the_current_prediction_runs_for_peak_memory
         (runs_dir() / "silero" / run / "meta.json").write_text(json.dumps({"chunk_samples": 512, "peak_rss_mb": peak}))
     assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
     line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
-    assert line.split(" | ")[6] == "410"
+    assert line.split(" | ")[6] == "**410**"  # the only row, so the best
 
 
 def test_speed_needs_no_accuracy_dataset_and_shows_no_peak_memory_without_one(monkeypatch, tmp_path, capsys):

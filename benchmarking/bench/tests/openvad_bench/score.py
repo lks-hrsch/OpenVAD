@@ -1884,18 +1884,19 @@ def test_markdown_bolds_the_best_value_of_each_stratum_and_of_the_competing_talk
     }
 
 
-def test_the_speed_table_bolds_the_lowest_rtf_of_the_rows_that_are_not_floors():
+def test_the_speed_table_bolds_the_best_rtf_push_time_and_size_of_the_rows_that_are_not_floors():
     rows = [make_row("silero"), make_row("firered"), make_row("all-speech")]
     write_timing("silero", 512, "silero-512")
-    write_timing("firered", 512, "firered-512", rtf_mean=0.0100)
-    write_timing("all-speech", 512, "all-speech-512", rtf_mean=0.0001)
+    write_timing("firered", 512, "firered-512", rtf_mean=0.0100, push_ns_p50=30000, weights_bytes=1_000_000)
+    write_timing("all-speech", 512, "all-speech-512", rtf_mean=0.0001, push_ns_p50=1000, weights_bytes=0)
     markdown = write_speed_results(rows, run_id_for, [512], predict_run_ids, order=["silero", "firered", "all-speech"])
-    cells = {
-        line.split(" | ")[0].removeprefix("| "): line.split(" | ")[2]
-        for line in markdown.splitlines()
-        if line.startswith("| ") and " 32 | " in line
+    table = [line.split(" | ") for line in markdown.splitlines() if line.startswith("| ") and " 32 | " in line]
+    cells = {line[0].removeprefix("| "): line[2:10] for line in table}  # RTF, three push times, RSS, weights, latency
+    assert cells == {
+        "silero": ["0.0123 ± 0.0004", "**21.0**", "**40.0**", "**900.0**", "n/a", "2246", "32.0", "0.0001"],
+        "firered": ["**0.0100** ± 0.0004", "30.0", "**40.0**", "**900.0**", "n/a", "**977**", "32.0", "0.0001"],
+        "all-speech": ["0.0001 ± 0.0004", "1.0", "40.0", "900.0", "n/a", "0", "32.0", "0.0001"],
     }
-    assert cells == {"silero": "0.0123 ± 0.0004", "firered": "**0.0100** ± 0.0004", "all-speech": "0.0001 ± 0.0004"}
 
 
 def test_a_stored_row_that_is_no_longer_a_system_is_rendered_after_the_known_ones():
@@ -1987,7 +1988,7 @@ def test_speed_markdown_and_files():
     )
     start = lines.index(header)
     assert lines[start + 2] == (
-        "| silero | 32 | **0.0123** ± 0.0004 | 21.0 | 40.0 | 900.0 | n/a | 2246 | 32.0 | 0.0001 | 10 "
+        "| silero | 32 | **0.0123** ± 0.0004 | **21.0** | **40.0** | **900.0** | n/a | **2246** | 32.0 | 0.0001 | 10 "
         "| performance, boost on | firered@512 |"
     )
     assert lines[start + 3].startswith("| silero | 20 | ")

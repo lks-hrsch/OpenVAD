@@ -714,18 +714,20 @@ def _group(row: dict[str, Any]) -> str | None:
     return "causal" if row.get("causal", True) else "non-causal"
 
 
+_Column = tuple[
+    Callable[[dict[str, Any]], float | None], bool, int
+]  # the value of a row, higher is better, decimals shown
+
+
 def _bolded(
-    rows: Sequence[dict[str, Any]],
-    body: Iterable[Sequence[str]],
-    columns: Mapping[int, tuple[Callable[[dict[str, Any]], float | None], bool]],
-    digits: int = 3,
+    rows: Sequence[dict[str, Any]], body: Iterable[Sequence[str]], columns: Mapping[int, _Column]
 ) -> list[list[str]]:
     """`body`, one list of cells per entry of `rows`, with the value of every winning cell in bold: of each column
-    of `columns` (cell index -> value of a row, higher is better), the best causal row and the best non-causal row
-    at `digits` decimals. Only the leading token is bold, so an interval or a spread stays plain."""
+    of `columns` (cell index -> `_Column`), the best causal row and the best non-causal row at the decimals the
+    column shows. Only the leading token is bold, so an interval or a spread stays plain."""
     out = [list(cells) for cells in body]
     groups = [_group(r) for r in rows]
-    for index, (value, higher) in columns.items():
+    for index, (value, higher, digits) in columns.items():
         values = [None if (v := value(r)) is None else round(v, digits) for r in rows]
         for i in winners(values, groups, higher):
             head, *tail = out[i][index].split(" ", 1)
@@ -779,10 +781,10 @@ def _frame_metric_table(rows: Iterable[dict[str, Any]], *, narrowband: bool, rat
     value of each metric is bold, and the detection error rate."""
     rows = list(rows)
     names = (*THRESHOLD_FREE, *RATES)
-    columns: dict[int, tuple[Callable[[dict[str, Any]], float | None], bool]] = {
-        3 + i: (lambda r, name=name: r[name], _HIGHER_IS_BETTER.get(name, False)) for i, name in enumerate(names)
+    columns: dict[int, _Column] = {
+        3 + i: (lambda r, name=name: r[name], _HIGHER_IS_BETTER.get(name, False), 3) for i, name in enumerate(names)
     }
-    columns[4 + len(names)] = (lambda r: deter(r["p_miss"], r["p_fa"], r["prior"]), False)  # after Prior
+    columns[4 + len(names)] = (lambda r: deter(r["p_miss"], r["p_fa"], r["prior"]), False, 3)  # after Prior
     body = (
         [
             *_system_cells(r, rate),
@@ -858,7 +860,7 @@ def render_markdown(
         for metric, label in (("auc", "AUC"), ("p_miss", "P_miss")):
             lines += ["", f"## {label} by {title}"]
             columns = {
-                2 + j: (_stratum_value(cells, metric, v), _HIGHER_IS_BETTER.get(metric, False))
+                2 + j: (_stratum_value(cells, metric, v), _HIGHER_IS_BETTER.get(metric, False), 3)
                 for j, v in enumerate(values)
             }
             body = (
@@ -873,7 +875,7 @@ def render_markdown(
     if competing:
         lines += ["", "## Competing talker"]
         body = ([*_system_cells(r, rate), _interval(r, "bg_far"), _interval(r, "competing_miss")] for r in competing)
-        columns = {2: (lambda r: r["bg_far"], False), 3: (lambda r: r["competing_miss"], False)}
+        columns = {2: (lambda r: r["bg_far"], False, 3), 3: (lambda r: r["competing_miss"], False, 3)}
         lines += _table(("BG-FAR", "P_miss on the dominant speaker (overlap)"), _bolded(competing, body, columns))
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
     if base == "openvad-medium":
@@ -963,7 +965,13 @@ def render_speed_markdown(frame: pl.DataFrame, order: Sequence[str] = ()) -> str
         ]
         for r in rows
     )
-    lines += _table(_SPEED_COLUMNS, _bolded(rows, body, {2: (lambda r: r["rtf_mean"], False)}, digits=4))  # RTF only
+    columns: dict[int, _Column] = {  # lower is better in each; the empty-detector RTF times the harness, not the row
+        2: (lambda r: r["rtf_mean"], False, 4),
+        **{3 + i: (lambda r, q=q: r[f"push_{q}_us"], False, 1) for i, q in enumerate(("p50", "p99", "max"))},
+        6: (lambda r: r["peak_rss_mb"], False, 0),
+        7: (lambda r: None if r["weights_bytes"] is None else r["weights_bytes"] / 1024, False, 0),
+    }
+    lines += _table(_SPEED_COLUMNS, _bolded(rows, body, columns))
     if any(r["n_runs"] != 10 for r in rows):
         lines += ["", "## Notes", "", f"- {NOTE_FEWER_RUNS}"]
     return "\n".join(lines) + "\n"
