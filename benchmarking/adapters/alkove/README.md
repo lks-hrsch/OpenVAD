@@ -80,9 +80,9 @@ uv run --project benchmarking/adapters/alkove ruff format --check benchmarking/a
 
 Peak resident memory on 2026-12-13 (`measure_rss.sh alkove alkove 512 320 160`, streaming `predict` on 11 files of
 `librivad-small`): 100.1 MB at chunk 512, 94.5 MB at chunk 320, 95.2 MB at chunk 160.
-`peak_rss_mb` is 300 MB: the largest `peak_rss_mb` in the `meta.json` of the baseline runs, 292.6 MB on
-`librivad-medium` and 240.3 MB on `openvad-medium`, both on the workstation (2026-12-13,
-`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
+`peak_rss_mb` is 300 MB: the largest `peak_rss_mb` in the `meta.json` of the workstation's alkove runs of 2026-12-13,
+292.6 MB on `librivad-medium`, rounded up to 10 MB. The current runs that
+`docs/project/notes/baseline-results.md` reports peak at 286.3 MB on `librivad-medium` and 240.4 MB on `openvad-medium`.
 
 ## Notes
 
