@@ -29,14 +29,14 @@ Reference systems:
 
 OpenVAD itself (PyTorch and the Rust engine) runs through the same adapter interface.
 
+TEN VAD has extra non-OSI conditions (Agora non-compete). Its adapter stays isolated and documents its licence.
+
+Datasets and third-party weights are never redistributed; see [0024](0024-training-data-licence-policy.md).
+
 Not reference VADs:
 
 - teensy-vad-v6 (Teensy, weights CC BY 4.0, native 8 kHz) is declined as an extra tiny reference (owner, 2026-12-11). Its card names its training data (LibriSpeech, MUSAN, AMI ambience) and code (MIT) and lists a Silero teacher; it is distilled from Silero, whose recipe is closed, and its card reports only its author's own benchmarks.
 - RealtimeVAD (KoljaB, MIT, alpha; CHANGELOG head 0.1.1, read 2026-12-11) is Silero plus a rule that compares the audio level with the room's noise every 10 ms and emits an early `pause` event; a `resume` event can take it back, and `end` is Silero's own end. At most it is an optional post-processing rule, and the benchmark scores no post-processing ([0020](0020-evaluation-benchmarks.md#scoring)).
-
-TEN VAD has extra non-OSI conditions (Agora non-compete). Its adapter stays isolated and documents its licence.
-
-Datasets and third-party weights are never redistributed; see [0024](0024-training-data-licence-policy.md).
 
 ## Consequences
 

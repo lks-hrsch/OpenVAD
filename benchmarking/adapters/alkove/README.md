@@ -1,7 +1,7 @@
 # alkove
 
-Alkove Cue 1, the voice activity head of Alkove's `alkove-cue-1` model, run through the `alkove` Python package on the raw
-input, one row `alkove`.
+Alkove Cue 1, the voice activity head of Alkove's `alkove-cue-1` model, run through the `alkove` Python package on the
+raw input, one row `alkove`.
 
 ## Upstream
 
@@ -15,27 +15,28 @@ input, one row `alkove`.
 
 Licences, read on 2026-12-13 from the sdist and from the repository `alkove-ai/alkove-cue-1` at the pinned revision: the
 `LICENSE` of both is the same Apache-2.0 text (identical SHA-256). The sdist's `NOTICE` adds only notices of third-party
-parts: GTCRN (MIT; the base of Alkove's Focus model, not of Cue), the Unicode Character Database (Unicode License v3; the
-text tables of the wake-word code) and PyO3 with the Rust standard library (Apache-2.0). There is no non-compete or other
-extra term, unlike TEN VAD. The package depends on `numpy` alone, runs offline when it is given a weights directory
-(`Models.load(..., dir=...)`, which this adapter does) and states "no server, no key, no telemetry".
+parts: GTCRN (MIT; the base of Alkove's Focus model, not of Cue), the Unicode Character Database (Unicode License v3;
+the text tables of the wake-word code) and PyO3 with the Rust standard library (Apache-2.0). There is no non-compete or
+other extra term, unlike TEN VAD. The package depends on `numpy` alone, runs offline when it is given a weights
+directory (`Models.load(..., dir=...)`, which this adapter does) and states "no server, no key, no telemetry".
 
-Alkove Cue is an open-weight, closed-recipe VAD: the card names no paper, training data, labels or training code. The card
-compares its voice activity only with Silero VAD v6, measured by its author, and does not say which 6.x release.
+Alkove Cue is an open-weight, closed-recipe VAD: the card names no paper, training data, labels or training code. The
+card compares its voice activity only with Silero VAD v6, measured by its author, and does not say which 6.x release.
 
 ## What a pair means
 
 Cue runs the model in steps of 480 samples (30 ms at 16 kHz) and keeps its own state from step to step. The adapter uses
-the package's public streaming class, `alkove.Processor(models, cue=True, trace=True)`, whose `trace["cue"]` rows hold the
-raw probability of the `vad` head, unrounded and with no state machine applied. Frame `n` (from 0) covers samples
-`[480 n, 480 n + 480)` and its probability comes out of step `n + 1`, so `end_sample` is `480 (n + 2)` and `lookahead_ms`
-is 30.0.
+the package's public streaming class, `alkove.Processor(models, cue=True, trace=True)`, whose `trace["cue"]` rows hold
+the raw probability of the `vad` head, unrounded and with no state machine applied. Frame `n` (from 0) covers samples
+`[480 n, 480 n + 480)` and its probability comes out of step `n + 1`, so `end_sample` is `480 (n + 2)` and
+`lookahead_ms` is 30.0.
 
 Sources of the 30 ms: the model card's table ("probability that someone is speaking, 1 step (30 ms) late"),
 `alkove-cue-1.json` (`lag_steps` of the `vad` plan is 1, "steps of 30 ms after the audio") and `Cue::step` in
 `crates/core/src/cue.rs` of `alkove` 0.6.1, which returns the frame of the step before. It is look-ahead and not only
 a delayed output: on 2026-12-13, at chunk 512, replacing the audio from sample `480 (n + 1)` on changed probability `n`
-(for n = 5, 10 and 20), and replacing it from `480 (n + 2)` on did not. The standard test `test_nothing_after_end_sample_changes_a_pair` pins that no probability uses audio past its `end_sample`.
+(for n = 5, 10 and 20), and replacing it from `480 (n + 2)` on did not. The standard test
+`test_nothing_after_end_sample_changes_a_pair` pins that no probability uses audio past its `end_sample`.
 
 `flush` emits nothing. The partial last step has no probability, and the frame still in the lag has none either, so the
 causal hold gives the last frames of a file (at most 60 ms) the last emitted probability. `Processor.end` would score
@@ -46,15 +47,15 @@ zeros it pads on.
 0.7: the card's "Suggested decision" says "speech starts when `speech` reaches 0.7", and `SpeechParams.confidence` of
 `alkove` 0.6.1 is 0.7 (`crates/core/src/cue.rs`: "tuned behind Focus on the VAD bench's streams"). Upstream ends speech
 once the probability has stayed under 0.4 for 600 ms; the harness scores the raw probability at 0.7 and applies none of
-that, as for Silero. The card tunes the decision behind Focus (7.75 % missed speech there, 6.95 % on the raw microphone), so
-0.7 is not tuned for this raw-input run.
+that, as for Silero. The card tunes the decision behind Focus (7.75 % missed speech there, 6.95 % on the raw
+microphone), so 0.7 is not tuned for this raw-input run.
 
 ## Parity with upstream
 
 Checked on 2026-12-13 with `alkove` 0.6.1 on 60 steps of noise and a harmonic burst: the probabilities of the adapter's
 streaming path at the chunk sizes 512, 320, 160, 97 and 480 are bit for bit the first 59 of the 66 that
-`alkove.process(models, pcm, cue=True, trace=True)` gives for the whole recording; its last 7 rows come from the zeros that
-`process` appends at the end. Audio that has no power over 4 kHz (decimated to 8 kHz and interpolated back with the
+`alkove.process(models, pcm, cue=True, trace=True)` gives for the whole recording; its last 7 rows come from the zeros
+that `process` appends at the end. Audio that has no power over 4 kHz (decimated to 8 kHz and interpolated back with the
 package's own resampler) also gave the same probabilities at 512 and at 97 samples.
 
 ## Setup and checks
@@ -78,25 +79,32 @@ uv run --project benchmarking/adapters/alkove ruff format --check benchmarking/a
 ## Measured
 
 Peak resident memory on 2026-12-13 (`measure_rss.sh alkove alkove 512 320 160`, streaming `predict` on 11 files of
-`librivad-small`): 100.1 MB at chunk 512, 94.5 MB at chunk 320, 95.2 MB at chunk 160. `peak_rss_mb` is the largest peak plus
-20 percent, rounded up to 10 MB, which is the script's figure for a row that no baseline run has measured yet: 130 MB.
+`librivad-small`): 100.1 MB at chunk 512, 94.5 MB at chunk 320, 95.2 MB at chunk 160. `peak_rss_mb` is the largest peak
+plus 20 percent, rounded up to 10 MB, which is the script's figure for a row that no baseline run has measured yet: 130
+MB.
 
 ## Notes
 
 - The row runs on the raw input, not behind Alkove's isolation model Focus. The card says Cue is made to run behind
-  `alkove-focus-1` and also reports raw-microphone numbers. In the 8 kHz and telephone conditions it gets the interpolated
-  16 kHz audio like every other row at 16 kHz. Cue is 16 kHz only; `reset` refuses any other rate.
-- Cue has an input stage of its own: `Cue::step` runs `Band::apply` (`crates/core/src/band.rs`) on every step. Where the
-  power over 4,625 Hz, averaged over about a second of sound (frames above -65 dBFS), stays under -78 dB of the total, it adds
-  faint noise (high-passed over 4 kHz, about -45 dBFS, a fixed pseudo-random sequence) to the model's input, because the
-  model "never heard a band empty over 4 kHz" and loses the voice there. It looks only at samples already received, so it
-  adds no look-ahead, and its output is bit for bit the same at every chunk size. It is part of the system as shipped and
-  applies to narrowband audio such as the 8 kHz and telephone conditions; whether the rendered audio of those conditions
-  trips it was not measured.
-- Threads: the engine's pool defaults to one thread (`THREADS` in `crates/engine/src/pool.rs`) and the Python package has no
-  call to change it, so every row runs on the calling thread, as the standard test requires.
-- Speed: the timed `push` includes the package's own work per call, which turns the result into Python objects (the echoed
-  audio of the part, its speech and diagnostic lists and the trace dictionaries) next to the model.
-- `Processor` has no reset: `reset` builds a new one over the shared, loaded model, and the file's state starts from zero.
-  `alkove.Models.load(["cue"], dir=...)` reads the file from the weights directory and checks it against the hash
+  `alkove-focus-1` and also reports raw-microphone numbers. In the 8 kHz and telephone conditions it gets the
+  interpolated 16 kHz audio like every other row at 16 kHz. Cue is 16 kHz only; `reset` refuses any other rate.
+- Cue has an input stage of its own: `Cue::step` runs `Band::apply` (`crates/core/src/band.rs`) on every step. It keeps
+  a running mean, over the frames of 256 samples whose mean square is above -65 dBFS, of the power over 4,625 Hz in dB
+  of the total. It decides after 8 such frames (128 ms), and the mean covers at most about 62 frames (1 s). While the
+  mean is under -78 dB it adds faint noise (high-passed over 4 kHz, about -45 dBFS, a fixed pseudo-random sequence) to
+  the model's input, because the model "never heard a band empty over 4 kHz" and loses the voice there. The comment in
+  `band.rs` puts a phone line brought to 16 kHz at -87 dB at most and wideband audio at -71 dB at least. The stage looks
+  only at samples already received, so it adds no look-ahead, and its output is bit for bit the same at every chunk
+  size. It does not fire on the benchmark's own renders: on 2026-12-13 the shipped `Band` (the sdist's `band.rs` with a
+  test added in a scratch copy) ran over 10 files of `librivad-small` spread over the sorted manifest, as stored and as
+  rendered for the 8 kHz and for the telephone condition, and its flag was never set on a render. The mean ended between
+  -76.4 and -74.4 dB, 2 to 4 dB above the threshold, where the comment puts a phone line at -87 dB at most (the stored
+  audio ended between -36.6 and -12.6 dB). Audio with less power over 4.6 kHz than these renders would trip it; other
+  rendered audio, such as the native 8 kHz `simsamu`, was not measured.
+- Threads: the engine's pool defaults to one thread (`THREADS` in `crates/engine/src/pool.rs`) and the Python package
+  has no call to change it, so every row runs on the calling thread, as the standard test requires.
+- Speed: the timed `push` includes the package's own work per call, which turns the result into Python objects (the
+  echoed audio of the part, its speech and diagnostic lists and the trace dictionaries) next to the model.
+- `Processor` has no reset: `reset` builds a new one over the shared, loaded model, and the file's state starts from
+  zero. `alkove.Models.load(["cue"], dir=...)` reads the file from the weights directory and checks it against the hash
   that the package pins; it never goes to the network or to `~/.cache/alkove`.
