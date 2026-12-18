@@ -13,6 +13,7 @@ setup:
 fmt:
     uv run ruff format
     cargo fmt --all
+    @if command -v nixfmt >/dev/null; then nixfmt flake.nix; fi
 
 # lint and type-check, check the lockfile, file sizes, fixtures and engine dependencies, run all tests (the codec tests fail, not skip, without the pinned ffmpeg)
 check: lint-py lint-rs guard-engine
@@ -31,7 +32,7 @@ check: lint-py lint-rs guard-engine
     git diff --exit-code inferencing/fixtures
     OPENVAD_REQUIRE_FFMPEG=1 just test
 
-# run all tests, Python ones in parallel (the codec tests skip without the pinned ffmpeg)
+# run all tests, Python ones in parallel (without the pinned ffmpeg, some codec and construct tests skip and the rest fail)
 test: test-rs
     uv run pytest -n auto
 
@@ -60,7 +61,7 @@ guard-engine:
 
 # build the thesis PDF into docs/thesis/build
 thesis:
-    @test -f docs/tudcd-scr/source/tudcd.ins || { echo 'docs/tudcd-scr is empty: run `git submodule update --init docs/tudcd-scr`' >&2; exit 1; }
+    @test -d "${TEXMFHOME:-}/tex/latex/tudcd-scr" || test -f docs/tudcd-scr/source/tudcd.ins || { echo 'docs/tudcd-scr is empty: run `git submodule update --init docs/tudcd-scr` or enter the Nix docs shell' >&2; exit 1; }
     cd docs/thesis && latexmk
 
 # rebuild a document on every save, e.g. `just watch thesis`
