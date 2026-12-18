@@ -18,8 +18,9 @@
 \DeclareAcronym{avx512}{short = AVX-512, long = Advanced Vector Extensions 512, definition = {512-bit x86 SIMD instruction set.}}
 \DeclareAcronym{bce}{short = BCE, long = binary cross-entropy, definition = {Cross-entropy loss for two-class targets; the VAD loss.}}
 \DeclareAcronym{bf16}{short = BF16, long = bfloat16, definition = {16-bit floating-point format.}}
-\DeclareAcronym{bgfar}{short = BG-FAR, long = background false-alarm rate, definition = {False-alarm rate measured on background audio. Source: Foreground VAD (Yang et al. 2026).}}
+\DeclareAcronym{bgfar}{short = BG-FAR, long = background false-alarm rate, definition = {Share of the frames labelled non-speech inside a competing-talker segment (the background talker speaks, the dominant speaker is silent) that a system calls speech. Source: Foreground VAD (Yang et al. 2026); the variant with a 6\,dB margin is deferred.}}
 \DeclareAcronym{cc}{short = CC, long = Creative Commons, definition = {Family of public copyright licences such as CC BY and CC0.}}
+\DeclareAcronym{ccd}{short = CCD, long = core complex die, definition = {One chiplet of a Ryzen CPU with its own cores and L3 cache; the Ryzen 9 7900X has two of six cores each, and the speed campaign times one process per CCD so that they never share an L3 cache.}}
 \DeclareAcronym{cer}{short = CER, long = character error rate, definition = {Edit distance between a hypothesis and a reference transcript in characters, divided by the reference length.}}
 \DeclareAcronym{chat}{short = CHAT, long = Codes for the Human Analysis of Transcripts, definition = {TalkBank's transcription format, used by the CallHome transcripts.}}
 \DeclareAcronym{ci}{short = CI, long = continuous integration, definition = {Automated builds and tests run on every change.}}
@@ -29,8 +30,11 @@
 \DeclareAcronym{crnn}{short = CRNN, long = convolutional recurrent neural network, definition = {Convolutional encoder followed by an RNN (Silero-style).}}
 \DeclareAcronym{ctc}{short = CTC, long = connectionist temporal classification, definition = {Training loss and output scheme with a blank token for sequence models without frame alignment; the MMS forced aligner is a CTC model. Source: Graves et al. 2006.}}
 \DeclareAcronym{daz}{short = DAZ, long = denormals are zero, definition = {CPU mode that treats denormal inputs as zero.}}
+\DeclareAcronym{dbfs}{short = dBFS, long = decibels relative to full scale, definition = {Level of a digital signal against the largest value the format can hold; 0\,dBFS is full scale.}}
 \DeclareAcronym{dcf}{short = DCF, long = detection cost function, definition = {Weighted sum of miss and false-alarm rates; Fearless Steps uses 0.75 times the miss rate plus 0.25 times the false-alarm rate.}}
-\DeclareAcronym{demand}{short = DEMAND, long = Diverse Environments Multichannel Acoustic Noise Database, definition = {Multichannel ambient noise recordings (Zenodo 1227121); training noise here. Source: Thiemann et al. 2013.}}
+\DeclareAcronym{dct}{short = DCT, long = discrete cosine transform, definition = {Linear transform mapping log-mel filterbank energies to cepstral coefficients (MFCCs).}}
+\DeclareAcronym{demand}{short = DEMAND, long = Diverse Environments Multichannel Acoustic Noise Database, definition = {Multichannel ambient noise recordings (Zenodo 1227121); used across train, validation, test and benchmark noise pools. Source: Thiemann et al. 2013.}}
+\DeclareAcronym{deter}{short = DetER, long = detection error rate, definition = {Misses plus false alarms divided by the reference speech, as in pyannote.metrics; follows from P\_miss, P\_FA and the speech prior as P\_miss + P\_FA (1 - prior) / prior. ClusterVAD reports it.}}
 \DeclareAcronym{dns}{short = DNS, long = Deep Noise Suppression, definition = {Microsoft challenge series (\texttt{microsoft/DNS-Challenge}) with a public speech and noise corpus and the DNSMOS (Deep Noise Suppression Mean Opinion Score) quality predictor.}}
 \DeclareAcronym{dtmf}{short = DTMF, long = dual-tone multi-frequency, definition = {Touch-tone signalling: one pair of tones per key press.}}
 \DeclareAcronym{dtx}{short = DTX, long = discontinuous transmission, definition = {Codec mode that stops sending speech frames during pauses; the decoder fills them with comfort noise (CNG).}}
@@ -44,6 +48,7 @@
 \DeclareAcronym{flac}{short = FLAC, long = Free Lossless Audio Codec, definition = {Lossless audio format; the generated training set is stored in it.}}
 \DeclareAcronym{fleurs}{short = FLEURS, long = Few-shot Learning Evaluation of Universal Representations of Speech, definition = {Read speech in 102 languages, about 12 h each, the same sentences in every language, CC BY 4.0. Source: Conneau et al. 2022.}}
 \DeclareAcronym{fma}{short = FMA, long = fused multiply-add, definition = {Multiply and add with a single rounding step.}}
+\DeclareAcronym{fmllr}{short = fMLLR, long = feature-space maximum likelihood linear regression, definition = {Speaker-adaptive linear feature transform used by MFA and Kaldi during alignment; requires grouping a speaker's clips in one batch.}}
 \DeclareAcronym{fp16}{short = FP16, long = 16-bit floating point, definition = {IEEE half-precision format.}}
 \DeclareAcronym{fp32}{short = FP32, long = 32-bit floating point, definition = {The reference numeric precision.}}
 \DeclareAcronym{fpcr}{short = FPCR, long = floating-point control register, definition = {AArch64 register holding floating-point modes such as flush-to-zero.}}
@@ -62,6 +67,7 @@
 \DeclareAcronym{isa}{short = ISA, long = instruction set architecture, definition = {The instructions a CPU family supports, such as AVX2, AVX-512 or NEON; the kernel tiers follow it.}}
 \DeclareAcronym{itut}{short = ITU-T, long = International Telecommunication Union Telecommunication Standardization Sector, definition = {Publishes the G-series codec and P-series quality recommendations, e.g.\ G.711, P.56 and P.808.}}
 \DeclareAcronym{kv}{short = KV, long = key--value, definition = {As in KV cache: the cache of attention keys and values; Transformer inference memory.}}
+\DeclareAcronym{ldc}{short = LDC, long = Linguistic Data Consortium, definition = {Consortium distributing speech corpora such as Fisher under paid membership licences.}}
 \DeclareAcronym{leaf}{short = LEAF, long = LEarnable Audio Frontend, definition = {A frontend whose filterbank, pooling and compression (sPCEN) are learned. Source: Zeghidour et al., ICLR 2021 (not Interspeech).}}
 \DeclareAcronym{lstm}{short = LSTM, long = long short-term memory, definition = {Recurrent cell with a separate memory cell and input, forget and output gates.}}
 \DeclareAcronym{mae}{short = MAE, long = mean absolute error, definition = {Mean of absolute differences; the VNR regression loss (not ``maximum average error'').}}
@@ -72,7 +78,7 @@
 \DeclareAcronym{mls}{short = MLS, long = Multilingual LibriSpeech, definition = {Read LibriVox audiobooks in 8 languages, CC BY 4.0. Source: Pratap et al. 2020.}}
 \DeclareAcronym{mms}{short = MMS, long = Massively Multilingual Speech, definition = {Meta's speech models for over 1,100 languages; torchaudio ships its forced aligner as \texttt{MMS\_FA}. Source: Pratap et al. 2023.}}
 \DeclareAcronym{mos}{short = MOS, long = mean opinion score, definition = {Average of listener ratings of speech quality, usually on a 1 to 5 scale; NISQA (Non-Intrusive Speech Quality Assessment) and UTMOS (UTokyo-SaruLab Mean Opinion Score) predict it.}}
-\DeclareAcronym{musan}{short = MUSAN, long = {Music, Speech and Noise corpus}, definition = {OpenSLR 17: music, speech and noise recordings; our noise and music source. Source: Snyder et al. 2015.}}
+\DeclareAcronym{musan}{short = MUSAN, long = {Music, Speech and Noise corpus}, definition = {OpenSLR 17: music, speech and noise recordings; contributes noise only here (music and speech are not used). Source: Snyder et al. 2015.}}
 \DeclareAcronym{mxcsr}{short = MXCSR, long = Multimedia Extensions Control and Status Register, definition = {x86 register holding SIMD floating-point modes such as flush-to-zero.}}
 \DeclareAcronym{nas}{short = NAS, long = network-attached storage, definition = {File storage on the network; holds the datasets and weights.}}
 \DeclareAcronym{nc}{short = NC, long = non-commercial, definition = {Creative Commons licence term that forbids commercial use.}}
@@ -91,6 +97,7 @@
 \DeclareAcronym{pstn}{short = PSTN, long = public switched telephone network, definition = {The circuit-switched telephone network that landline and mobile calls cross between operators.}}
 \DeclareAcronym{qat}{short = QAT, long = quantisation-aware training, definition = {Training with quantisation simulated.}}
 \DeclareAcronym{rir}{short = RIR, long = room impulse response, definition = {Impulse response from a source to a microphone in a room; convolved with dry speech to add reverberation.}}
+\DeclareAcronym{rms}{short = RMS, long = root mean square, definition = {Square root of the mean of the squared samples; the level of a frame; one trivial reference VAD of the benchmark is built on it.}}
 \DeclareAcronym{rnn}{short = RNN, long = recurrent neural network, definition = {Neural network with recurrent connections.}}
 \DeclareAcronym{roc}{short = ROC, long = receiver operating characteristic, definition = {True-positive rate against false-positive rate over all thresholds; the Picovoice benchmark reports ROC curves.}}
 \DeclareAcronym{rq}{short = RQ, long = research question, definition = {One of the three research questions of the thesis.}}
@@ -117,9 +124,11 @@
 \DeclareAcronym{threegpp}{short = 3GPP, long = 3rd Generation Partnership Project, definition = {Standards body for mobile telephony; publishes the AMR, AMR-WB and EVS codecs with their reference code.}}
 \DeclareAcronym{tir}{short = TIR, long = target-to-interference ratio, definition = {Level ratio of the foreground speaker, over its speech-active samples, to a competing talker, over the samples its segments cover. Source: Foreground VAD (Yang et al. 2026), where the ratio is over speech-active frames.}}
 \DeclareAcronym{vad}{short = VAD, long = voice activity detection, definition = {Detecting whether speech is present.}}
+\DeclareAcronym{vit}{short = ViT, long = Vision Transformer, definition = {Transformer over patches of an image; LibriVAD applies it to an MFCC image, and the benchmark runs two of its published checkpoints as non-causal upper bounds, \texttt{librivad-vit} and \texttt{librivad-vit-concat}.}}
 \DeclareAcronym{vnni}{short = VNNI, long = Vector Neural Network Instructions, definition = {AVX-512 INT8 dot-product instructions.}}
 \DeclareAcronym{vnr}{short = VNR, long = voice-to-noise ratio, definition = {Segmental, auditory-weighted ratio of voice to noise; the label is VNR above a threshold. Source: Braun \& Tashev 2021.}}
 \DeclareAcronym{volte}{short = VoLTE, long = Voice over LTE, definition = {Telephony over the 4G mobile data network; carries AMR-WB or EVS.}}
 \DeclareAcronym{wadasnr}{short = WADA-SNR, long = Waveform Amplitude Distribution Analysis signal-to-noise ratio, definition = {Blind per-clip SNR estimate. Source: Kim and Stern 2008.}}
 \DeclareAcronym{wer}{short = WER, long = word error rate, definition = {Edit distance between a hypothesis and a reference transcript in words, divided by the number of reference words.}}
 \DeclareAcronym{wham}{short = WHAM!, long = WSJ0 Hipster Ambient Mixtures, definition = {Binaural ambient noise recorded in restaurants, cafes, bars and parks, with intelligible speech removed; CC BY-NC 4.0. Source: Wichern et al. 2019.}}
+\DeclareAcronym{xpf}{short = XPF, long = Cross-Linguistic Phonological Framework, definition = {Rule-based grapheme-to-phoneme framework used by some VoxCommunis lexicons; not used in OpenVAD because its code is unlicensed.}}

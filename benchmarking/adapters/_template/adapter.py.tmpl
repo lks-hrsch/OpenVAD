@@ -1,0 +1,38 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Adapter @DIR@: the three names the driver imports, SYSTEMS, make_detector and fetch."""
+
+from pathlib import Path
+
+import numpy as np
+
+
+SAMPLE_RATE = 16_000
+SYSTEMS: dict[str, dict] = {"@DIR@": {}}  # row name -> keyword arguments of make_detector
+
+
+class Detector:
+    """One stream at a time: reset(), push() chunks, flush() at the end; pairs are (end_sample, probability)."""
+
+    def reset(self, sample_rate: int) -> None:
+        raise NotImplementedError
+
+    def push(self, chunk: np.ndarray) -> list[tuple[int, float]]:
+        raise NotImplementedError
+
+    def flush(self) -> list[tuple[int, float]]:
+        raise NotImplementedError
+
+    def meta(self) -> dict:
+        raise NotImplementedError
+
+
+def make_detector(weights_dir: Path, **variant) -> Detector:
+    raise NotImplementedError
+
+
+def fetch(weights_dir: Path) -> None:
+    raise NotImplementedError

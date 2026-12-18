@@ -162,7 +162,8 @@ class VerifyReport:
     groups: list[dict]
     # Sources with no speaker ID in any row: their speaker disjointness cannot be checked (ADR 0018).
     speakers_unchecked: list[str]
-    # What verify found and does not count as a problem: the Common Voice IDs shared by validation and test.
+    # What verify found and does not count as a problem: cross-language IDs shared by validation and test
+    # (Common Voice and MLS).
     notes: list[str]
 
 
@@ -450,6 +451,18 @@ def _check_speakers(rows: pl.DataFrame, problems: _Problems) -> tuple[list[str],
         for source, n in two_languages.group_by("source", maintain_order=True).len().iter_rows()
     ]
     return sorted(set(rows["source"]) - set(known["source"])), notes
+
+
+def _all_rir_ids(rows: pl.DataFrame) -> list[str]:
+    segment_rirs = (
+        rows.select(segment="segments")
+        .explode("segment")
+        .drop_nulls("segment")
+        .select(key=pl.col("segment").struct.field("rir_id"))
+        .drop_nulls("key")["key"]
+        .to_list()
+    )
+    return rows["rir_id"].drop_nulls().to_list() + segment_rirs
 
 
 def _rooms(rir_ids: list[str]) -> dict[str, str]:
@@ -897,7 +910,7 @@ def _check_source(
     n_as_is = _check_as_is(as_is, problems) if as_is.height else 0
     _check_index(source, rows, index, problems)
     unchecked, notes = _check_speakers(rows, problems)
-    _check_pools_by_split(rows, _rooms(rows["rir_id"].drop_nulls().to_list()), problems)
+    _check_pools_by_split(rows, _rooms(_all_rir_ids(rows)), problems)
     _check_speech_ratio(rows, problems)
     if (top := rows.select(pl.col("labels").explode().max()).item()) is not None and top > 2:
         problems.add("label outside 0, 1, 2", f"{source}: a label is not 0, 1 or 2")
@@ -1005,9 +1018,9 @@ def run_verify(cfg: BuildConfig, sources: Sequence[str] | None = None) -> Verify
     path exists and a sample of them decodes at 16 kHz, over threads; one index row per sample, agreeing with the split
     files; the tier flags (`_check_tiers`) and the hours of each whole tier against `plan/tiers.json`
     (`_check_tier_hours`); and no speaker in two splits, for a source that has speaker IDs (see
-    `_check_speakers`: a speaker is a source, a language and an ID, and Common Voice is checked across languages); no
-    RIR room, DEMAND scene, WHAM! folder or reserved talker file in two splits (`_check_pools_by_split`); the talker
-    reads of every constructed row against the plan (`_check_talker_reads`); and a speech
+    `_check_speakers`: a speaker is a source, a language and an ID, and Common Voice and MLS are checked across
+    languages); no RIR room, DEMAND scene, WHAM! folder or reserved talker file in two splits (`_check_pools_by_split`);
+    the talker reads of every constructed row against the plan (`_check_talker_reads`); and a speech
     ratio that is a share (`_check_speech_ratio`). The report gives speech ratios and condition shares per source and
     split, and the notes (what is found and is not a problem).
 

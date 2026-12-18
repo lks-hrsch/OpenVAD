@@ -39,7 +39,7 @@ def fetch_musan() -> None:
     info = {
         "dataset": "musan",
         "licence": "per file: public domain, CC BY, CC BY-SA, CC BY-ND or no statement (see musan/*/*/LICENSE)",
-        "use": "noise and music for augmentation, one shared pool (ADR 0018)",
+        "use": "noise only for augmentation, one shared pool; music is not used (ADR 0018)",
         "sources": [{"url": MUSAN_URL, "md5": MUSAN_MD5}],
         "licences": {i: licences[i] for i in ids},
         "frames": noise_frames(out, "musan"),

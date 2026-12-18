@@ -38,7 +38,7 @@ In implementation order:
 4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`).
 5. `avx512vnni`: optional INT8 extension ([0016](0016-int8-ptq-optional-pruning-cut.md)).
 
-- Tiers are selected at runtime by feature detection, never by `target-cpu` at compile time. Release artifacts (wheels) target the generic baselines.
+- Tiers are selected at runtime by feature detection, never by `target-cpu` at compile time. Release artefacts (wheels) target the generic baselines.
 - `target-cpu` is never committed. Local `target-cpu` experiments are fine, but must be stated with any reported number.
 - `OPENVAD_KERNEL` forces a tier (for example `scalar`, `neon`, `avx2`, `avx512` or `auto`). An unsupported tier is an error, not a fallback. The selected tier is exposed via the API and logged, so every benchmark reports it.
 - "Widest wins" is never hard-coded. `avx2` against `avx512` on the company cluster is measured under realistic full-node load, and the tier preference stays configurable.
@@ -47,7 +47,7 @@ In implementation order:
 
 ## Consequences
 
-- No second tier, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The 2:1 resampler exists in the scalar tier only ([0009](0009-native-16khz-and-one-resampler.md)).
+- No second tier, multi-accumulator pairwise summation tree, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The current scalar-only `linear` and 2:1 resampler ([0009](0009-native-16khz-and-one-resampler.md)) use a single `mul_add` accumulator chain until SIMD tiers are implemented.
 - The first golden checksum is the bitwise known vector in `inferencing/openvad-core/tests/resample.rs`: 80 fixed input samples, and the exact `f32` bit patterns of the 40 decimated outputs and of the 80 interpolated outputs of its first 40 samples, compared on every machine. It covers the resampler only, with a fixed input vector rather than a test file. Test 1 (every tier against `scalar`) waits for a second tier.
 
 ## Open questions

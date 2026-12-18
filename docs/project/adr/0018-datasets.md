@@ -105,7 +105,7 @@ The decisions:
 
 - Single utterances are padded to about 33% speech (Kretzschmar 2023: best at 33%, overfitting at 50%) (owner, 2026-11-06).
 - The conditions are LibriVAD's nine noise categories plus clean and competing talker; music is not used; noise comes from our pools, not LibriVAD's files; SNR is uniform over {−5, 0, 5, 10, 15, 20} dB, LibriVAD's grid; transients are synthetic clicks and DTMF only, with no typing or handling noise (owner, 2026-11-06).
-- Babble draws from the same language, from train speakers never used as foreground (owner, 2026-11-04); Japanese and Mandarin do so with p = 0.5 and otherwise draw from any language (owner, 2026-11-03).
+- Babble draws from the same language, from reserved speakers of the sample's own split never used as foreground (owner, 2026-11-04); Japanese and Mandarin do so with p = 0.5 and otherwise draw from any language (owner, 2026-11-03).
 - DEMAND is split by scene, never by channel (owner, 2026-11-18), and its stated limits are seen noise in the test audio (owner, 2026-11-18, 2026-11-20; [0020](0020-evaluation-benchmarks.md#noise-in-the-test-audio)).
 - MUSAN noise files are sorted into the nine categories by keyword (owner, 2026-11-06); MUSAN contributes noise only, in one pool shared by all splits (owner, 2026-11-03, 2026-11-04).
 - Common Voice noise is mixed relative to a baseline estimated with WADA-SNR ([`docs/project/notes/speech-quality.md`](../notes/speech-quality.md)), the only SNR estimate (owner, 2026-12-01).
@@ -113,6 +113,7 @@ The decisions:
 ## Consequences
 
 - Results are reported per dataset (owner, 2026-11-03): no macro averages over languages (owner, 2026-11-03), no per-language results and no per-family headline (owner, 2026-11-04).
+  Test-broad is the exception, pooled into one number ([0020](0020-evaluation-benchmarks.md#reporting)) (owner, 2026-12-04).
 - Common Voice dominates the pool with 75.2% of the kept hours; nothing caps it per source or language in the pool, while Small and Medium share each language's target over its sources ([0028](0028-small-tier.md), [0029](0029-medium-tier.md)).
 
 ## Open questions
@@ -127,6 +128,6 @@ The decisions:
 ## References
 
 - Kretzschmar 2023
-- LibriVAD 2025 (SSR)
+- LibriVAD (SSR; Stylianou et al., Computer Speech & Language 102, article 102043, doi 10.1016/j.csl.2026.102043; the preprint arXiv 2512.17281 is from 2025, the journal issue is dated 2027-02)
 - MLS (Pratap et al. 2020, arXiv 2012.03411)
 - WHAM! (Wichern et al. 2019, arXiv 1907.01160)

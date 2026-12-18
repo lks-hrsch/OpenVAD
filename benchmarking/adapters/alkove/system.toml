@@ -1,0 +1,19 @@
+upstream = "https://huggingface.co/alkove-ai/alkove-cue-1"
+pin = "alkove==0.6.1 (PyPI, 2026-12-08), weights alkove-cue-1.alk at Hugging Face revision 0b404bbf29f3480ad7539de8bcbf36ea4b89a5b5, the revision and hash that alkove 0.6.1 pins itself"
+version = "0.6.1"
+code_licence = "Apache-2.0"
+weights_licence = "Apache-2.0"
+weights_sha256 = "b5b7b3e239203eac95bb4510ae7a9c057e79959926dfb64665f46eccc1e4d3de"
+needs_weights = true
+causal = true
+binary = false
+lookahead_ms = 30.0
+lookahead_source = "model card, table of inputs and outputs: the `vad` output is the probability that someone is speaking, 1 step (30 ms) late; alkove-cue-1.json: steps of 480 samples, `lag_steps` of the vad plan 1, 'steps of 30 ms after the audio'; crates/core/src/cue.rs of alkove 0.6.1 (`Cue::step` returns the frame of the step before); measured: replacing the audio from the end of frame n changes probability n, and from 480 (n + 2) it does not"
+default_threshold = 0.7
+default_threshold_source = "model card, 'Suggested decision': speech starts when `speech` reaches 0.7; alkove 0.6.1 `SpeechParams.confidence` = 0.7 (crates/core/src/cue.rs, 'tuned behind Focus on the VAD bench's streams'). The exit rule (under 0.4 for 600 ms) is not applied"
+peak_rss_mb = 300
+module = "openvad_adapter_alkove"
+
+[[row]]
+name = "alkove"
+variant = {}

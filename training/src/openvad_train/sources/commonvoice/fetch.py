@@ -31,8 +31,8 @@ from openvad_train.raw import (
 CV_RELEASE = "cv-corpus-27.0-2026-09-11"
 CV_API = "https://mozilladatacollective.com/api"
 # MDC dataset ID and archive SHA-256 per locale; the checksums come from the release stats in
-# github.com/common-voice/cv-dataset at commit 65ca2460d5e686ea03902a932bbca09b322dc4b0. Locales with a pretrained
-# MFA model (ADR 0018), without Croatian (0 h).
+# github.com/common-voice/cv-dataset at commit 65ca2460d5e686ea03902a932bbca09b322dc4b0. Locales with an MFA
+# acoustic model (`dataset/mfa_models.tsv`, ADR 0018), without Croatian (0 h).
 CV_LOCALES = {
     "en": ("cmu5jplf300nwmh07iqvk9leo", "2fbc16e9811e0a727c7fde5c71158a9295a2aa5e26f9ec21b305f0a8368a10c7"),
     "de": ("cmu5ktqhe00pgmh07p1xamabd", "74b8a87761afc4e1a9feca8ff0447b11106b2e13959ee8d78d01665945be011d"),

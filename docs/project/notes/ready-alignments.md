@@ -209,7 +209,7 @@ The MMS language-coverage table (`dl.fbaipublicfiles.com/mms/misc/language_cover
 | Omnilingual ASR CTC (`omniASR_CTC_*`, Meta, 2025) | 1,600+ languages, character vocabulary | 20 ms | Apache-2.0 / Apache-2.0 | Released as ASR, no forced-alignment recipe in the README, only listed (not benchmarked) in the aligner survey below. Untested here. |
 | Charsiu (`lingjzhu/charsiu`) | none of the 31 (aligner models exist for English and Mandarin only: `en_w2v2_fc_10ms`, `zh_xlsr_fc_10ms`) | 10 ms | MIT code / no licence stated on the model cards | The README table marks German, Spanish, Cantonese and others "TBD". `charsiu/g2p_multilingual_*` are G2P models, not aligners. |
 | MWA `MLSpeech/Multilingual-Word-Aligner` (Interspeech 2026) | all MMS languages, but trained on American English (TIMIT, Buckeye) | 10 ms | **CC BY-NC 4.0** code and weights | Built on MMS-FA features. Not evaluated on non-English here. |
-| MFA with the VoxCommunis or official models | the per-language route; see `mfa-model-coverage.md` | 10 ms | MIT code; models CC0 (`CV` models) or CC BY 4.0 (`*_mfa`, except `mandarin_mfa`, see `mfa-model-coverage.md`) | Pretrained `*_mfa` models: Bulgarian, Czech, Croatian, Serbo-Croatian, Ukrainian and others (MFA 3.0 paper, mfa-models docs). |
+| MFA with the VoxCommunis or official models | the per-language route; see `mfa-model-coverage.md` | 10 ms | MIT code; models CC0 (`CV` models) or CC BY 4.0 (`*_mfa`; `mandarin_mfa` and `czech_mfa` were trained on CC BY-NC-ND corpora, see `mfa-model-coverage.md`) | Pretrained `*_mfa` models: Bulgarian, Czech, Croatian, Serbo-Croatian, Ukrainian and others (MFA 3.0 paper, mfa-models docs). |
 | NeMo Forced Aligner (NFA) and Parakeet-TDT v3 | NFA works with NeMo's CTC-based ASR models, one per language; Parakeet v3 (CC BY 4.0, 25 languages incl. bg cs el et fi hr hu it ro uk) is a TDT model that emits its own ASR timestamps | 80 ms | Apache-2.0 code (NeMo repo) | Parakeet timestamps follow the model's own hypothesis, not a given transcript; whether NFA can force-align with the TDT model was not confirmed. NeMo English scored 78 ms on TIMIT. |
 
 ### Reported boundary accuracy
@@ -218,16 +218,16 @@ All figures are English (TIMIT unless stated); no source reports any of our lang
 
 | Aligner | Mean word-boundary error | Share of boundaries within | Source |
 |---|---:|---|---|
-| MFA 3.0 `english_us_arpa` | 19.93 ms (TIMIT), 21.75 ms (Buckeye) | 44.99% within 25 ms (TIMIT) | MFA 3.0 paper, arXiv 2606.18466 |
+| MFA 3.0 `english_us_arpa` | 19.93 ms (TIMIT), 21.75 ms (Buckeye) | 44.99% within 10 ms, 66.50% within 25 ms (TIMIT) | MFA 3.0 paper, arXiv 2606.18466 |
 | MFA `english_us_arpa` | 19.1 ms | 68.2% within 20 ms | Zolkepli, arXiv 2610.17782 (single-author preprint) |
-| MAUS | 17.89 ms (TIMIT), 32.78 ms (Buckeye) | 51.96% within 25 ms (TIMIT) | MFA 3.0 paper |
-| Charsiu (English) | 27.18 ms | 33.73% within 25 ms | MFA 3.0 paper |
-| MMS (`MMS_FA`) | 43.06 ms (TIMIT), 49.54 ms (Buckeye) | 13.05% within 25 ms (TIMIT) | MFA 3.0 paper |
+| MAUS | 17.89 ms (TIMIT), 32.78 ms (Buckeye) | 51.96% within 10 ms (TIMIT) | MFA 3.0 paper |
+| Charsiu (English) | 27.18 ms | 33.73% within 10 ms (TIMIT) | MFA 3.0 paper |
+| MMS (`MMS_FA`) | 43.06 ms (TIMIT), 49.54 ms (Buckeye) | 13.05% within 10 ms, 26.52% within 25 ms (TIMIT) | MFA 3.0 paper |
 | MMS (`MMS_FA`) | 37.5 ms | 35.0% within 20 ms | Zolkepli |
 | MMS with `ctc-forced-aligner` defaults | 46.8 ms | 31.0% within 20 ms | Zolkepli |
 | Qwen3-ForcedAligner | 30.1 ms | 41.0% within 20 ms | Zolkepli |
-| NeMo (English) | 78.24 ms | 7.61% within 25 ms | MFA 3.0 paper |
-| WhisperX | 110.04 ms | 1.95% within 25 ms | MFA 3.0 paper |
+| NeMo (English) | 78.24 ms | 7.61% within 10 ms (TIMIT) | MFA 3.0 paper |
+| WhisperX | 110.04 ms | 1.95% within 10 ms (TIMIT) | MFA 3.0 paper |
 
 - **Telephone bandwidth (TIMIT limited to 8 kHz):** MFA 25.3 ms, MMS 37.9 ms (clean 37.5 ms), `ctc-forced-aligner` 47.1 ms, Qwen3-ForcedAligner 52.7 ms (Zolkepli, Table 5). The CTC aligners hardly move; this matters little for us since labels are made on the 16 kHz originals.
 - **Systematic bias of CTC aligners (Zolkepli):** with the torchaudio procedure words start a median 40 ms late and end 18 ms early; `ctc-forced-aligner` defaults start 34 ms late, end 22 ms early, and pad the last word so it ends a median 135 ms after the human end. MFA and Qwen3-ForcedAligner sit within a few milliseconds of zero. The paper's explanation: the blank token takes most frames inside a word. A speech/non-speech label built from CTC word intervals therefore under-labels speech by roughly 60 ms per word.
@@ -237,7 +237,7 @@ All figures are English (TIMIT unless stated); no source reports any of our lang
 
 ### Licence summary for the project's open legal question
 
-- Clean for release (Apache-2.0, MIT, BSD, CC0, CC BY): MFA code (MIT), VoxCommunis models and TextGrids (CC0), MFA `*_mfa` models (CC BY 4.0, except `mandarin_mfa`), Qwen3-ForcedAligner (Apache-2.0), Omnilingual ASR (Apache-2.0), `torchaudio` and `ctc-forced-aligner` code (BSD-2-Clause), uroman (MIT-style plus acknowledgement).
+- Clean for release (Apache-2.0, MIT, BSD, CC0, CC BY): MFA code (MIT), VoxCommunis models and TextGrids (CC0), MFA `*_mfa` models (CC BY 4.0; `mandarin_mfa` and `czech_mfa` carry the CC BY-NC-ND training-corpus caveat in `mfa-model-coverage.md`), Qwen3-ForcedAligner (Apache-2.0), Omnilingual ASR (Apache-2.0), `torchaudio` and `ctc-forced-aligner` code (BSD-2-Clause), uroman (MIT-style plus acknowledgement).
 - Non-commercial weights: MMS (`MMS_FA`, `mms-300m-1130-forced-aligner`, `mms-1b-all`, `mms-300m`; CC BY-NC 4.0), MWA (CC BY-NC 4.0). The `mahesh27` models and FLEURS TextGrids derive from `mms-300m` while tagged Apache-2.0.
 - GPL: `espeak-ng` (GPL-3.0), the usual phonemiser for the xlsr-53 espeak phoneme model. `commonvoice-utils` (AGPL-3.0, used to build the `cvu` lexicons) is noted in `mfa-model-coverage.md`.
 - No licence stated: Charsiu model cards.

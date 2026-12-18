@@ -1,5 +1,5 @@
 [tool.uv.workspace]
-members = ["training", "inferencing/openvad", "inferencing/openvad-rs"]
+members = ["training", "inferencing/openvad", "inferencing/openvad-rs", "benchmarking/driver", "benchmarking/bench"]
 
 [tool.uv]
 environments = [
@@ -24,8 +24,18 @@ align = ["epitran"]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-src = ["training/src", "training/tests/support", "inferencing/openvad/src", "inferencing/openvad-rs/python"]
-extend-exclude = ["docs", "tools"]
+src = [
+    "training/src",
+    "training/tests/support",
+    "inferencing/openvad/src",
+    "inferencing/openvad-rs/python",
+    "benchmarking/driver/src",
+    "benchmarking/driver/tests/support",
+    "benchmarking/bench/src",
+    "benchmarking/bench/tests/support",
+]
+# Adapters are isolated uv projects (ADR 0003) whose imports are absent here; each one lints and tests itself.
+extend-exclude = ["docs", "tools", "benchmarking/adapters"]
 
 [tool.ruff.lint]
 select = [
@@ -49,16 +59,26 @@ lines-after-imports = 2
 
 [tool.basedpyright]
 typeCheckingMode = "standard"
-exclude = ["tools", "**/node_modules", "**/__pycache__", "**/.*"]
-extraPaths = ["training/tests/support"]
+exclude = ["tools", "benchmarking/adapters", "**/node_modules", "**/__pycache__", "**/.*"]
+extraPaths = [
+    "training/tests/support",
+    "benchmarking/driver/tests/support",
+    "benchmarking/bench/tests/support",
+]
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
 # Test files mirror the implementation tree and keep its file names.
 python_files = ["*.py"]
-pythonpath = ["training/tests/support"]
+pythonpath = [
+    "training/tests/support",
+    "benchmarking/driver/tests/support",
+    "benchmarking/bench/tests/support",
+]
 testpaths = [
     "training/tests",
     "inferencing/openvad/tests",
     "inferencing/openvad-rs/tests",
+    "benchmarking/driver/tests",
+    "benchmarking/bench/tests",
 ]

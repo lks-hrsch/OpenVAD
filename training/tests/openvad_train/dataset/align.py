@@ -2892,3 +2892,8 @@ def test_a_repository_git_cannot_read_gives_a_tools_error_that_quotes_git(tmp_pa
         ToolsNotBuiltError, match=rf"cannot read the pinned MFA commit from git in {re.escape(str(tmp_path))}: .+"
     ):
         align._gitlink(tmp_path)
+
+
+def test_not_placed_points_openvad_acoustic_models_to_train_model():
+    msg = align._not_placed("acoustic", "ca_openvad", "v1", "full")
+    assert "just dataset train-model --config full --language ca" in msg

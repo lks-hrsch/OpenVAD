@@ -57,11 +57,11 @@ just mfa version        # 3.4.4
 
 `just build-mfa` is re-runnable.
 It fetches the two submodules, builds OpenFst 1.8.4 (with FAR, PDT and MPDT), OpenGrm NGram and Baum-Welch against it, and Kaldi (`configure --shared`, then `make`; Kaldi's default `-O1`; plus `libkaldi-online`, see below) and links the build into `tools/kaldi/dist`, the `KALDI_ROOT` that `kalpy-kaldi` wants (`include/kaldi`, `lib`, plus `bin` with the OpenFst, OpenGrm and Kaldi executables).
-It then builds pynini (see below) and runs `uv sync --inexact --project tools/mfa` with `KALDI_ROOT` set, which compiles `kalpy-kaldi` with CMake, and installs the pynini wheel into that environment.
+It then builds pynini (see below) and runs `uv sync --locked --inexact --project tools/mfa` with `KALDI_ROOT` set, which compiles `kalpy-kaldi` with CMake, and installs the pynini wheel into that environment.
 A stamp file in `dist` is written after each step, so a finished step is skipped and an interrupted one is redone; `make` resumes where it stopped.
 After a new Kaldi commit the recipe rebuilds Kaldi and reinstalls `kalpy-kaldi`.
 The sync always passes `--reinstall-package montreal-forced-aligner`: uv rebuilds an editable path source only when its `pyproject.toml`, `setup.py` or `setup.cfg` changed, which a move of the MFA pin (3.4.3 to 3.4.4 changed none of them) may not do, and MFA's generated `_version.py` holds the version and commit that `align` compares with the pin, so a skipped rebuild leaves `ToolsNotBuiltError` that running `just build-mfa` again cannot clear.
-The reinstall also writes the new version to `tools/mfa/uv.lock`, so commit that line with the pin.
+Because `build-mfa` syncs with `--locked`, run `uv lock --project tools/mfa` when moving the MFA pin and commit the updated `tools/mfa/uv.lock` with the pin.
 To start over, delete `tools/kaldi/build` and `tools/kaldi/dist` and run `git -C tools/kaldi clean -fdx`.
 
 Four things differ from the conda route that MFA documents, each forced by something found while building:
