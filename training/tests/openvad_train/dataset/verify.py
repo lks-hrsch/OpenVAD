@@ -492,6 +492,15 @@ def test_a_rir_room_in_two_splits_is_a_problem_whichever_file_of_it_is_read():
         {"split": "test", "condition": "competing", "segments": [segment]},
     ]
     assert pool_problems(*rows, rooms=ROOMS) == ["but-A: in test and train"]
+    # _all_rir_ids also collects segment-only RIRs when every row's top-level rir_id is null.
+    seg_only = pl.DataFrame(
+        [
+            {"rir_id": None, "segments": [{"rir_id": "datasets/raw/rirs/but/A/r0.wav"}]},
+            {"rir_id": None, "segments": [{"rir_id": "datasets/raw/rirs/but/A/r1.wav"}]},
+        ],
+        schema={"rir_id": pl.String, "segments": pl.List(pl.Struct({"rir_id": pl.String}))},
+    )
+    assert verify._all_rir_ids(seg_only) == ["datasets/raw/rirs/but/A/r0.wav", "datasets/raw/rirs/but/A/r1.wav"]
     # Without the room index only the file is known, and two files of a room are two keys.
     assert pool_problems(*rows) == []
 

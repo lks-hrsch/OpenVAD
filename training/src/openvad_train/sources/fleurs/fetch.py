@@ -3,7 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""FLEURS (Hugging Face `google/fleurs`) at a pinned revision, the languages with a pretrained MFA model."""
+"""FLEURS (Hugging Face `google/fleurs`) at a pinned revision, the languages with an MFA acoustic model."""
 
 import tarfile
 
@@ -22,7 +22,7 @@ from openvad_train.raw import (
 
 FLEURS_REPO = "google/fleurs"
 FLEURS_REV = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
-# FLEURS languages with an MFA acoustic model (`*_mfa`, `*_cv` or VoxCommunis); not yet checked model by model.
+# FLEURS languages with an MFA acoustic model (each row checked in `dataset/mfa_models.tsv`, ADR 0025).
 FLEURS_LANGS = (
     "be_by", "bg_bg", "bn_in", "bs_ba", "ca_es", "cmn_hans_cn", "cs_cz", "cy_gb", "de_de", "el_gr", "en_us",
     "es_419", "et_ee", "fi_fi", "fr_fr", "ha_ng", "hr_hr", "hu_hu", "hy_am", "it_it", "ja_jp", "ka_ge", "kk_kz",

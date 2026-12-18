@@ -362,8 +362,8 @@ def draw_sample(
         "speaker": clip.speaker,
         "licence": clip.licence,
         "aligner": timing.provenance,
-        # Frame labels (LibriVAD) are used as they are, so no gap is closed in them.
-        "gap_ms": 0 if timing.kind == "frame" else cfg.gap_ms,
+        # Frame labels (LibriVAD) and turn-based sources (CallHome) are used as given, with no gap rule (ADR 0022).
+        "gap_ms": 0 if timing.kind in ("frame", "turn") else cfg.gap_ms,
         "byte_offset": None,
         "byte_length": None,
         "row_in_file": clip.row_in_file,
@@ -689,7 +689,8 @@ def _surviving_clips(
 
     `align` caps each speaker per language, which is an upper bound. The cap that counts is `apply_cap_rank` keyed
     (source, speaker) over the clips that kept a timing, in rank order. Both stages count audio seconds
-    (`duration_s`), because `align` decides before any alignment exists; only SWC counts speech seconds. A clip
+    (`duration_s`), because `align` decides before any alignment exists; non-MFA sources (SWC, AMI, CallHome, VOiCES,
+    LibriVAD) count speech seconds in `index`. A clip
     without a transcript has fixed labels from the adapter and needs no table. Reserved clips are counted here:
     they are never foreground. The clips of a language in `failed` and those under `MIN_CLIP_N` samples are left out
     before the cap, so they use none of a speaker's allowance.

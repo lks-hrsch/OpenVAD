@@ -70,7 +70,32 @@ def test_italian_and_dutch_get_their_out_of_vocabulary_words_from_epitran_not_a_
 
 def test_the_rows_used_in_a_real_run_are_downloaded():
     downloaded = {lang for lang, m in load_models().items() if m.status == "downloaded"}
-    assert downloaded == {"de", "en", "ja", "ko", "ru", "th", "zh"}
+    assert downloaded == {
+        "bg",
+        "bs",
+        "cs",
+        "de",
+        "en",
+        "es",
+        "fr",
+        "ha",
+        "hr",
+        "ja",
+        "kk",
+        "ko",
+        "pl",
+        "pt",
+        "ru",
+        "sr",
+        "sv",
+        "sw",
+        "th",
+        "tr",
+        "uk",
+        "vi",
+        "zh",
+        "zh-TW",
+    }
 
 
 def test_spec_for_names_a_language_without_a_row():
@@ -174,7 +199,7 @@ def test_an_official_row_is_its_mfa_trio_with_its_own_g2p_and_names_the_licence_
     spec = spec_for(load_models(), language)
     trio = (spec.acoustic, spec.acoustic_version, spec.dictionary, spec.dictionary_version, spec.g2p, spec.g2p_version)
     assert trio == OFFICIAL[language]
-    assert spec.status == "listed"
+    assert spec.status == "downloaded"
     assert language not in EPITRAN_CODES
     assert "ADR 0024" in spec.note
 

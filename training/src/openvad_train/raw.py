@@ -221,7 +221,7 @@ def take_share_lock(name: str) -> Path:
     """`try_share_lock`, but a held lock stops the run."""
     path, holder = try_share_lock(name)
     if holder is not None:
-        raise SystemExit(f"{name}: held by {holder}; delete {path} if no fetch is running there")
+        raise SystemExit(f"{name}: held by {holder}; delete {path} if no process is running there")
     return path
 
 

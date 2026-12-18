@@ -28,11 +28,11 @@ AVA_START_S = 900
 AVA_DURATION_S = 900
 AVA_JOBS = 4
 # SHA-256 of each cut FLAC by video id. The mirror publishes none, so the first fetch records them in the manifest and
-# prints them to be committed here; they then check every later fetch (as the pins of `voices`). The bytes come from
-# ffmpeg's FLAC encoder, so a pin holds for the ffmpeg version the manifest records: another version may write other
-# bytes and then fails the check, and the fix is to re-pin deliberately, not to loosen the check: delete the cut files
-# and the table entries, re-run, and commit the printed block. The pins are the SHA-256 of the cuts of the first fetch
-# (2026-10-31, ffmpeg 9.0.1), so valid for that ffmpeg.
+# prints them to be committed here; they then check every later fetch (as the pins of `musan` and `rirs`). The bytes
+# come from ffmpeg's FLAC encoder, so a pin holds for the ffmpeg version the manifest records: another version may write
+# other bytes and then fails the check, and the fix is to re-pin deliberately, not to loosen the check: delete the cut
+# files and the table entries, re-run, and commit the printed block. The pins are the SHA-256 of the cuts of the first
+# fetch (2026-10-31, ffmpeg 9.0.1), so valid for that ffmpeg.
 AVA_AUDIO_SHA256: dict[str, str] = {
     "-5KQ66BBWC4": "d6ebbeaf9cf5e04533d6778461fab16423ace6b3fd436a60fe5b4b31b2448c48",
     "-FaXLcSFjUI": "a00d064936f9311b67cb6e8db3e2ab107757cf34fa91669f233ba268974cea28",
