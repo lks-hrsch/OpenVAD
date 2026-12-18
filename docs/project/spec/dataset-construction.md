@@ -1,6 +1,6 @@
 # Dataset construction spec
 
-Status: implemented (originally drafted 2026-11-06; Small and Medium published).
+Status: draft for owner review, 2026-11-06.
 
 This spec says how `openvad_train` turns `$OPENVAD_DATA_DIR/datasets/raw` into the OpenVAD dataset: forced-alignment labels, constructed audio samples, and a Parquet index mapping each sample to its split and tier.
 
@@ -161,7 +161,7 @@ Working state sits next to it, under `datasets/processed/work/<name>/` with the 
 - Test: `medium` test from `test-clean`, as generated (owner, 2026-11-06). It stays ADR 0020's benchmark, reported per dataset, and is never trained on.
 - `dev-clean` and `test-clean` reach validation and test through LibriVAD only, and never reach train.
 - Upstream `create_LibriSpeech_wav.py` converts only two splits at the pinned revision, while `create_LibriVAD.py` and `create_LibriSpeechConcat.py` already handle `val`, and `Files/Noises/*_val.wav` and the `dev-clean` alignments exist.
-- `just fetch librivad-val` generates it into `datasets/raw/librivad-val/`, with its own manifest, so the unmodified train and test build stays as it is (fetched 2026-11-08: 14,634 NonConcat and 7,344 Concat clips).
+- `just fetch librivad-val` generates it into `datasets/raw/librivad-val/`, with its own manifest, so the unmodified train and test build stays as it is (14,634 NonConcat and 7,344 Concat clips).
 
 ### Columns of the split Parquet files
 
@@ -703,6 +703,7 @@ Items marked `(owner, ...)` or called the owner's choice are decided. The others
 - Packet loss with PLC, DTX and CNG, and the labels they need.
 - EVS and music.
 - Test-grid and Test-unseen-noise.
+- A re-plan of CallHome: `plan` writes `gap_ms` 0 for turn-based sources (ADR 0022) and the published rows store 200. The labels are the same at both values, because the mask around each turn boundary covers every gap the rule would close, but the changed column changes the published files and with them the run ids of the benchmark dataset `openvad-medium`.
 - The 500-clip hand check.
 - CallHome forced alignment from TalkBank transcripts.
 - Mixtures beyond one per clip.

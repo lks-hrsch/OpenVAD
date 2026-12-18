@@ -128,9 +128,8 @@ whole-file systems. The end-sample and cut-file standard tests are skipped for a
 Peak resident memory of the row `librivad-vit` (the `medium-LibriSpeech` checkpoint) on 2026-12-09 (`measure_rss.sh librivad-vit
 librivad-vit none`, whole-file `predict` on 11 files of `librivad-small` including the longest): 358.1 MB. The other row
 shares the architecture and the features; its peak is not measured separately.
-On 2026-12-12 `peak_rss_mb` was raised from 430 to 710 MB; in the current baseline runs on the workstation
-(`docs/project/notes/baseline-results.md`) the largest `peak_rss_mb` of `librivad-vit` was 706 MB (`librivad-medium`)
-and 614 MB (`openvad-medium`), rounded up to 10 MB.
+`peak_rss_mb` is 710 MB: the baseline runs of `librivad-vit` on the workstation (`docs/project/notes/baseline-results.md`)
+peak at 706 MB (`librivad-medium`) and 614 MB (`openvad-medium`), rounded up to 10 MB.
 The budget is per adapter, so `librivad-vit-concat` uses it too, assumed equal to the measured peak
 of `librivad-vit`.
 

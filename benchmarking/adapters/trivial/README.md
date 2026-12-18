@@ -58,9 +58,8 @@ other count fails, printed once as `FAIL all-speech declares constant_output but
 ## Measured
 
 Peak resident memory (`measure_rss.sh` on `librivad-small`, chunks 512 and 320): `all-speech` 90.5 MB, `rms-energy` 90.7 MB.
-On 2026-12-12 `peak_rss_mb` was raised from 110 to 400 MB; in the current baseline runs on phobos
-(`docs/project/notes/baseline-results.md`) the peaks were 374/304 MB (`all-speech`) and 393/338 MB (`rms-energy`) on
-`librivad-medium` / `openvad-medium`, rounded up to 10 MB.
+`peak_rss_mb` is 400 MB: the baseline runs on phobos (`docs/project/notes/baseline-results.md`) peak at 374/304 MB
+(`all-speech`) and 393/338 MB (`rms-energy`) on `librivad-medium` / `openvad-medium`, rounded up to 10 MB.
 
 ## Notes
 

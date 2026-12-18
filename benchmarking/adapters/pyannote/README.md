@@ -119,9 +119,8 @@ because the adapter passes waveforms, not file names.
 
 Peak resident memory on 2026-12-09 (`measure_rss.sh pyannote pyannote none`, whole-file `predict` on 11 files of
 `librivad-small` including the longest, 647,300 samples): 557.0 MB.
-On 2026-12-12 `peak_rss_mb` was raised from 670 to 810 MB; in the current baseline runs on phobos
-(`docs/project/notes/baseline-results.md`) the peaks were 805 MB (`librivad-medium`) and 759 MB (`openvad-medium`),
-rounded up to 10 MB.
+`peak_rss_mb` is 810 MB: the baseline runs on phobos (`docs/project/notes/baseline-results.md`) peak at 805 MB
+(`librivad-medium`) and 759 MB (`openvad-medium`), rounded up to 10 MB.
 
 `Inference` runs 10 s windows in batches of 8, so memory grows only slowly with the file (the waveform, the aggregation
 arrays and the output): on synthetic noise, one thread, the peak was 542 MB for 40 s, 584 MB for 5 min and 656 MB for

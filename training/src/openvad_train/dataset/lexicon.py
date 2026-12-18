@@ -5,7 +5,8 @@
 
 """Rule-based lexicons for languages with an acoustic model and no lexicon (ADR 0025, spec section `align`).
 
-The route is Epitran. XPF is not used anywhere because its code is unlicensed. A lexicon is only useful if its phones
+The route is Epitran. No XPF code is run, because its licence is not verified; the VoxCommunis
+lexicons that XPF produced are used as shipped. A lexicon is only useful if its phones
 are ones the acoustic model knows, so `build_lexicon` takes the model's phone inventory (`model_phones`) and leaves
 out every word with a phone outside it. No phone mapping is applied: whether a language's Epitran segmentation fits
 its model is what the quality bar and the failure rule judge, and a mapping would hide the mismatch.
