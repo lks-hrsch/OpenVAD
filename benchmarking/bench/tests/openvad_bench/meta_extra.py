@@ -162,7 +162,7 @@ def test_upsampling_comes_from_the_manifest_not_the_dataset_name(tmp_path, datas
     assert isinstance(meta.get("resampler_delay_ms", 0.0), float)
 
 
-@pytest.mark.parametrize("delay", [None, "slow", "nan", "inf"], ids=["missing", "text", "nan", "inf"])
+@pytest.mark.parametrize("delay", [None, "slow", "nan", "inf", "-1"], ids=["missing", "text", "nan", "inf", "negative"])
 def test_interpolation_without_a_usable_delay_is_refused(tmp_path, delay):
     metadata = {"upsampling": "interpolate_2x"} | ({} if delay is None else {"resampler_delay_ms": delay})
     row, job = _finished_run(tmp_path, "librivad-medium", metadata)

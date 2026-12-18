@@ -28,7 +28,7 @@ def _ends(before: int, after: int) -> range:
     return range((before // HOP + 1) * HOP, after + 1, HOP)
 
 
-def _meta(system: str) -> dict:
+def _meta(system: str, native_window_samples: int = HOP) -> dict:
     return {
         "system": system,
         "version": VERSION,
@@ -37,7 +37,7 @@ def _meta(system: str) -> dict:
         "causal": True,
         "lookahead_ms": 0.0,
         "default_threshold": 0.5,
-        "native_window_samples": HOP,
+        "native_window_samples": native_window_samples,
     }
 
 
@@ -91,4 +91,4 @@ class RmsEnergy:
         return []
 
     def meta(self) -> dict:
-        return _meta(self._system)
+        return {**_meta(self._system, WINDOW), "hop_samples": HOP}

@@ -1,6 +1,7 @@
 [project]
 name = "openvad-adapter-marblenet"
 version = "0.1.0"
+license = "MPL-2.0"
 description = "Benchmark adapter marblenet (see README.md)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -8,7 +9,7 @@ dependencies = [
     "nemo_toolkit[asr]==2.3.0",
     "torch==2.11.0",
     # NeMo 2.3.0 needs numpy 1.x, and pyarrow 26 does not import under numpy 1.x (the driver pulls pyarrow in)
-    "pyarrow<26",
+    "pyarrow==25.0.1",
 ]
 
 [build-system]

@@ -964,7 +964,7 @@ def render_speed_markdown(frame: pl.DataFrame, order: Sequence[str] = ()) -> str
         for r in rows
     )
     lines += _table(_SPEED_COLUMNS, _bolded(rows, body, {2: (lambda r: r["rtf_mean"], False)}, digits=4))  # RTF only
-    if any(r["n_runs"] != 10 for r in rows):
+    if any(r["n_runs"] < 10 for r in rows):
         lines += ["", "## Notes", "", f"- {NOTE_FEWER_RUNS}"]
     return "\n".join(lines) + "\n"
 

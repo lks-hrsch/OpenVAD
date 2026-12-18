@@ -278,6 +278,7 @@ def cmd_speed(args: argparse.Namespace) -> int:
 
 
 def cmd_backfill_meta(args: argparse.Namespace) -> int:
+    require_linux()
     rows = systems.load_rows(systems.ADAPTERS_ROOT)
     wanted = {systems.find_row(rows, name).name for name in args.system or [row.name for row in rows]}
     chosen = [row for row in rows if row.name in wanted]

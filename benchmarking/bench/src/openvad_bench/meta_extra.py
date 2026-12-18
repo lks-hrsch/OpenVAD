@@ -82,8 +82,10 @@ def add_static_fields(run_dir: Path, row: Row, manifest: Path) -> list[str]:
             delay = float(recorded[RESAMPLER_DELAY_KEY])
         except (KeyError, ValueError):
             delay = math.nan
-        if not math.isfinite(delay):
-            raise ValueError(f"{manifest}: {INTERPOLATE_2X} needs a finite number as {RESAMPLER_DELAY_KEY}")
+        if not math.isfinite(delay) or delay < 0:
+            raise ValueError(
+                f"{manifest}: {INTERPOLATE_2X} needs a finite non-negative number as {RESAMPLER_DELAY_KEY}"
+            )
         fields[RESAMPLER_DELAY_KEY] = delay
     added = [key for key in fields if key not in meta]
     if added:
