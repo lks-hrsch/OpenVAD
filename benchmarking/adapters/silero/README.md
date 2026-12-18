@@ -62,13 +62,12 @@ uv run --project benchmarking/adapters/silero ruff format --check benchmarking/a
 
 Peak resident memory on 2026-12-08 (`measure_rss.sh silero silero 512 320`, streaming `predict` on 11 files of
 `librivad-small`): 107.8 MB at chunk 512, 99.0 MB at chunk 320.
-On 2026-12-12 `peak_rss_mb` was raised from 130 to 300 MB: the largest `peak_rss_mb` in the `meta.json` of the first
-baseline runs was 296 MB on the workstation (`librivad-medium`) and 255 MB on phobos (`openvad-medium`)
-(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
+`peak_rss_mb` is 310 MB: in the current baseline runs on phobos (`docs/project/notes/baseline-results.md`) the peaks
+were 306 MB (`librivad-medium`) and 254 MB (`openvad-medium`), rounded up to 10 MB (raised from 300 MB).
 
 ## Notes
 
 ONNX Runtime runs with one intra-op and one inter-op thread (the Silero speed baseline of the project).
 
-`reset` refuses any rate but 16 kHz. Silero's native 8 kHz path (256-sample window, 32-sample context) is not
-implemented; the 8 kHz conditions are deferred in the [harness spec](../../../docs/project/spec/benchmark-harness.md).
+`reset` refuses any rate but 16 kHz. Silero's native 8 kHz row (`silero-8k`, 256-sample window, 32-sample context) is
+not built yet; the 8 kHz condition datasets are prepared upsampled to 16 kHz ([harness spec](../../../docs/project/spec/benchmark-harness.md)).

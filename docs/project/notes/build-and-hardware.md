@@ -13,12 +13,12 @@ How the project is built and which hardware the code must run on and be optimise
 - **Nix is not available on the TU Dresden HPC and, until verified, assume not on the company cluster either.** Every build, training and benchmark step must also work without Nix: `rustup` with the version pinned in `rust-toolchain.toml` and standalone `uv` with the pinned Python. The flake only provides tools; no build logic may exist only in the flake.
 - **Python:** uv workspace with the members `training`, `inferencing/openvad`, `inferencing/openvad-rs`, `benchmarking/driver` and `benchmarking/bench` (the adapters under `benchmarking/adapters/` are separate uv projects); `tool.uv.environments` limits resolution to darwin arm64 and linux x86_64. PyTorch for training and evaluation comes as wheels via uv (CUDA build on Linux, CPU/MPS on macOS), not from nixpkgs.
   - Pinned in `uv.lock`: torch `2.14.1` (PyPI, macOS arm64) and `2.14.1+cu130` (index `pytorch-cu130`, Linux x86_64).
-  - On NixOS, manylinux wheels need the usual shared libs and the NVIDIA driver libs. The repo solves this in the devShell with `LD_LIBRARY_PATH` (on Linux: `stdenv.cc.cc.lib`, `zlib` and `/run/opengl-driver/lib`), **not** with nix-ld.
+  - On NixOS, manylinux wheels need the usual shared libs and the NVIDIA driver libs. The repo solves this in the devShell with `LD_LIBRARY_PATH` (on Linux: `stdenv.cc.cc.lib`, `zlib`, `llvmPackages.libcxx` for the TEN VAD benchmark adapter, and `/run/opengl-driver/lib`), **not** with nix-ld.
 - **GPUs for training:** RTX 4090 (workstation, sm_89) and NVIDIA H100 94 GB (TU Dresden HPC Capella, sm_90, blocked until the owner decides otherwise, [ADR 0024](../adr/0024-training-data-licence-policy.md)). Torch and CUDA versions are pinned in `uv.lock`. All timing and RTF measurements run on CPU, never on GPU.
 - **Rust:** Cargo workspace with `openvad-core` (`inferencing/openvad-core`, hand-written forward pass; no ONNX Runtime, tract, burn or candle) and `openvad-rs` (`inferencing/openvad-rs`, PyO3 + maturin). PyO3 is the only binding. Weights only as `safetensors` with documented tensor names.
   - `rust-toolchain.toml`: channel `1.99.1`, profile minimal, components rustfmt, clippy, rust-analyzer and rust-src.
   - `.cargo/config.toml` sets only `PYO3_BUILD_EXTENSION_MODULE = "1"`.
-- **Release artifacts** are wheels only. They are built for the **generic target baseline** (`x86_64-unknown-linux-gnu` default, `aarch64-apple-darwin`) and select SIMD kernels at runtime (see [ISA matrix and kernel tiers](#isa-matrix-and-kernel-tiers)). One artifact must run correctly on every machine in [Machines](#machines).
+- **Release artefacts** are wheels only. They are built for the **generic target baseline** (`x86_64-unknown-linux-gnu` default, `aarch64-apple-darwin`) and select SIMD kernels at runtime (see [ISA matrix and kernel tiers](#isa-matrix-and-kernel-tiers)). One artefact must run correctly on every machine in [Machines](#machines).
 - The main model and the engine run natively at 16 kHz; 8 kHz input is upsampled inside the engine, see [ADR 0009](../adr/0009-native-16khz-and-one-resampler.md).
 
 ## Machines
@@ -107,7 +107,7 @@ Rules:
 Where the repo differed from the owner prompt, and what was recorded here:
 
 - Crate names: the prompt's `vad-core` and `vad-py` are `openvad-core` and `openvad-rs`.
-- No cbindgen and no C API crate (`vad-capi`): owner decision. PyO3 (`openvad-rs`) is the only binding, and release artifacts are wheels only.
+- No cbindgen and no C API crate (`vad-capi`): owner decision. PyO3 (`openvad-rs`) is the only binding, and release artefacts are wheels only.
 - LaTeX is only in the `docs` devShell, not in `default`.
 - The repo uses `LD_LIBRARY_PATH`, not nix-ld.
 - No CI: there is no `.github/` directory, and the owner decided against CI for now.

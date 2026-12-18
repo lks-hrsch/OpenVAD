@@ -31,7 +31,7 @@ Published Picovoice curves are cited only; Cobra is commercial and is not run.
 - Test-broad: the test split of every [0018](0018-datasets.md#splits) source, with conditions drawn like train, reported as one pooled number over all its rows, competing talkers left in, not per dataset (owner, 2026-12-04). Its size follows from the 0018 splits. It gives the headline numbers. The DEMAND noise that its augmented sources draw comes from the six test scenes (DLIVING, NRIVER, OMEETING, PSTATION, SCAFE, TMETRO; [spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources)), and its LibriVAD part is `medium` test as generated (owner, 2026-11-06), which brings its own noise (see [Noise in the test audio](#noise-in-the-test-audio)). The drawn DEMAND noise is seen noise for Big, because LibriVAD `medium` train, which Big trains on whole, holds channels 1 to 12 of every DEMAND scene; Small and Medium train on a part of it whose scene coverage is not measured, so for them the noise is not claimed unseen ([spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources)); the thesis states this beside the Test-broad results (owner, 2026-11-18, 2026-12-01). MUSAN's 9.7 minutes are shared by all splits and are seen noise, with the share of the draws given in the [spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources). Its City noise is WHAM! `tt` (proposed, as in LibriVAD).
 - Test-grid: a paired factorial grid on LibriSpeech `test-clean` and SWC German test, with 19 acoustic × 7 channel cells plus 32 packet-loss cells (165 cells), about 60 utterances per language in every cell, about 130 h. It shows where each system breaks.
 - Test-unseen-noise: the same draws as Test-broad with WHAM! `tt` in place of the ambient pool. `tt` is this pool's noise (owner, 2026-11-03). Since `tt` is also City noise in Test-broad, its definition is revisited when it is built (deferred).
-- Metrics: frame AUC and AP, F1 at the dev threshold, miss and false-alarm rates, BG-FAR and the P_miss on the dominant speaker while a competing talker also speaks ([0022](0022-frame-labels.md#background-false-alarm-rate)) and DCF (0.75 P_miss + 0.25 P_FA, as for Fearless Steps).
+- Metrics: frame AUC, AP, EER and LibriVAD minDCF, F1 at the dev threshold, miss and false-alarm rates, DetER, BG-FAR and the P_miss on the dominant speaker while a competing talker also speaks ([0022](0022-frame-labels.md#background-false-alarm-rate)); Fearless Steps DCF (`0.75 P_miss + 0.25 P_FA`) applies to Fearless Steps only (deferred with it).
   BG-FAR and this P_miss are available only on samples where we mixed a competing talker (owner, 2026-12-04).
 - LibriSpeech `test-clean` is benchmark audio and is never read directly; it reaches the test split through LibriVAD only ([0018](0018-datasets.md#splits)). Its labels are the Zenodo alignments (owner, 2026-11-04).
 
@@ -46,7 +46,7 @@ Three conditions over validation and test (owner, 2026-11-06):
 
 The harness renders the 8 kHz and telephone conditions for the LibriVAD `medium` and `openvad-medium` test sets, each as its own dataset (owner, 2026-12-11); the rules are in the [harness spec](../spec/benchmark-harness.md). The telephone condition uses A-law for every file until the gateway query of [0021](0021-telephone-channel-simulation.md) has run (owner, 2026-12-11).
 
-Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition and are reported through `band`.
+Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition (in pooled numbers for now; per-`band` breakdowns are deferred in the [harness spec](../spec/benchmark-harness.md#deferred)).
 
 ### Scoring
 
@@ -96,8 +96,7 @@ Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition 
 
 ## Deferred
 
-- The AVA-Speech 16 kHz step: the fetcher only cuts with ffmpeg and keeps the source rate, so the resampling step does not exist yet and must record its own ffmpeg version.
-- Scoring of the other benchmarks (AVA-Speech, Fearless Steps, Picovoice, Simsamu), thresholds tuned on our dev split and the OpenVAD adapters; the [benchmark harness spec](../spec/benchmark-harness.md) lists them under [Extensions](../spec/benchmark-harness.md#extensions-not-built) and [Deferred](../spec/benchmark-harness.md#deferred).
+- Scoring of Fearless Steps (AVA-Speech, Picovoice and Simsamu preparation and scoring, including AVA-Speech 16 kHz ffmpeg resampling, are built in `benchmarking/bench`), thresholds tuned on our dev split, per-`band` breakdowns, native 8 kHz rows and the OpenVAD adapters; the [benchmark harness spec](../spec/benchmark-harness.md) lists them under [Extensions](../spec/benchmark-harness.md#extensions-not-built) and [Deferred](../spec/benchmark-harness.md#deferred).
 - Onset-latency evaluation under noisy labels (S4VAD 2026).
 
 ## References

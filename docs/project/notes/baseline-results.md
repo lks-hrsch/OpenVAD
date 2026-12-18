@@ -54,13 +54,13 @@ Versions: the packages of each adapter's own environment. `rustc` is not used. T
 | `silero` | 6.3 | onnxruntime 1.32.0 | 3.12.15 | 9aff8a9d5273 |
 | `ten` | 1.0.6.10 | ten-vad 1.0.6.10 (libten_vad, C++) | 3.12.15 | edaaedaadbe0 |
 | `firered` | 0.0.2 | fireredvad 0.0.2, torch 2.11.0+cpu | 3.12.15 | 0e411b2e21cb |
-| `alkove` | 0.6.1 | alkove 0.6.1, numpy 2.5.5 | 3.12.15 | d075f7d6b617 |
+| `alkove` | 0.6.1 | alkove 0.6.1 | 3.12.15 | d075f7d6b617 |
 | `all-speech`, `rms-energy` | 1 | numpy 2.5.5 | 3.12.15 | c29d99fe0e6f |
 | `pyannote` | 4.2.0 | pyannote.audio 4.2.0, torch 2.11.0+cpu | 3.12.15 | 3799046530ed |
 | `marblenet` | 2.3.0 | nemo 2.3.0, torch 2.11.0+cpu | 3.12.15 | 96120b36e6c0 |
 | `librivad-vit` | 29234bb66e04 | torch 2.11.0+cpu | 3.12.15 | 9207afab2b54 |
 
-The `uv.lock` hash is taken from the adapter's `uv.lock` in this repository. From `113050d` (the phobos runs) to HEAD, the only changes under `benchmarking/adapters/*/{src,system.toml,uv.lock}` and `benchmarking/driver/src` are the new `alkove` adapter and the `system.toml` of `librivad-vit` (`git diff --name-only`); from `11fdc6c` (the `alkove` runs) to HEAD no such file changed.
+The `uv.lock` hash is taken from the adapter's `uv.lock` at the time of the runs. Later edits under `benchmarking/adapters/` added the `librivad-vit-concat` row to `librivad-vit/system.toml`, raised `peak_rss_mb` to 310 MB in `silero/system.toml` and `webrtc/system.toml`, pinned `pyarrow==25.0.1` in `marblenet`, and updated `RmsEnergy`'s `native_window_samples` metadata in `trivial`.
 The uv version used at run time is not recorded.
 
 ## Data
@@ -543,7 +543,7 @@ Per dataset, pooled over all files at the default threshold. Delays are in milli
 
 ## Runs and omissions
 
-- **Rows.** All thirteen rows ran on both datasets: 23 runs each (ten causal rows at 32 and 20 ms, three non-causal rows once), 46 in all. The two results files name each run by its `run_id`, and every one of the 46 has a `meta.json` under `runs/<system>/<run_id>/`. `runs/<system>/` also holds run directories with other run ids that no results file refers to.
+- **Rows.** All thirteen rows of the baseline campaign ran on both datasets: 23 runs each (ten causal rows at 32 and 20 ms, three non-causal rows once), 46 in all. `librivad-vit-concat` (a fourteenth row in `librivad-vit/system.toml`, ADR 0003) was not part of these 46 runs and has no baseline row yet. The two results files name each run by its `run_id`, and every one of the 46 has a `meta.json` under `runs/<system>/<run_id>/`. `runs/<system>/` also holds run directories with other run ids that no results file refers to.
 - **Where and when.**
 
 | When | Machine | What ran | Source |
@@ -556,9 +556,9 @@ Per dataset, pooled over all files at the default threshold. Delays are in milli
 - **No speed figure.** `just bench --speed` was not run: no real-time factor, push time or timing-run peak memory exists, and the owner left the speed campaign out of the scope of the 2026-12-09 session (session handoff); it was not run later. The governor stayed `powersave` in every run.
 - **Conditions.** The 8 kHz and telephone condition datasets were not prepared (`benchmarks/prepared/` holds `librivad-small`, `librivad-medium` and `openvad-medium` only), so no condition table exists.
 - **Verification.** `just bench-verify` ran on 2026-12-09 on the workstation at `29f0c0f` for the ten rows of the first seven adapters, rc 0 each, on 10 files of `librivad-small` at chunks of 512, 320 and 97 samples: 170 checks and 0 failures for `silero`, `ten` and `firered`; for `webrtc-m0` to `webrtc-m3` 90, 91, 106 and 107 checks with 0 failures and, not counted among them, 80, 79, 64 and 63 inconclusive poison checks (the noise changed no pair, so the check proves nothing; `verify.py` counts them apart). Each of the four rows therefore attempted 170 checks: 20 chunk-invariance checks and 150 poison checks (10 files, 3 chunk sizes, 5 pairs). The three non-causal rows have nothing to verify. No verify log exists for `all-speech` and `rms-energy`, or on phobos (`verify-summary.log`); the driver's verify rule for a declared `constant_output` came after the run. For `alkove`, `just bench-verify alkove` ran on 2026-12-13 on the workstation before its runs: 170 checks, 0 failures (from the session's work-state record; no log of it is kept, see [Unverified](#unverified)).
-- **Peak memory against the budgets.** The largest `peak_rss_mb` in the `meta.json` files of each row is below the `peak_rss_mb` budget of its `system.toml` in 10 of the 13 rows. It exceeds the budget in `silero` (306 against 300), `webrtc-m1` (309 against 300) and `webrtc-m2` (302 against 300), all three on `librivad-medium`; whether the scheduler's memory guard held with these budgets was not checked ([Unverified](#unverified)). Each budget is a measured peak of its adapter rounded up to 10 MB; the `system.toml` of every row is the same at the runs and at HEAD.
+- **Peak memory against the budgets.** The largest `peak_rss_mb` in the `meta.json` files of each row was below the `peak_rss_mb` budget in `system.toml` at the time of the runs in 10 of the 13 rows. It exceeded the 300 MB budget in `silero` (306 against 300), `webrtc-m1` (309 against 300) and `webrtc-m2` (302 against 300), all three on `librivad-medium`; whether the scheduler's memory guard held with those budgets was not checked ([Unverified](#unverified)). `silero/system.toml` and `webrtc/system.toml` have since been raised to 310 MB to cover those peaks.
 
-Largest `peak_rss_mb` of the runs of each row (both chunk sizes), against the budget in its `system.toml`:
+Largest `peak_rss_mb` of the runs of each row (both chunk sizes), against the budget in `system.toml` at the time of the runs:
 
 | Row | `peak_rss_mb` in `system.toml` (MB) | Largest, `librivad-medium` (MB) | Largest, `openvad-medium` (MB) | Machine |
 |---|---|---|---|---|

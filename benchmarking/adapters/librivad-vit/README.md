@@ -79,8 +79,8 @@ tests.
 
 Checked on 2026-12-09 with `torch` 2.11.0+cpu, `numpy` 2.5.5 and `scipy` 1.18.1 against upstream's own functions at the
 pinned commit (`mfcc`, `cmvn`, `enframe`, the model classes with `pre_norm='False'` and `auc_Vit.split_data_into_sequences`,
-extracted with `ast`; upstream's scripts are never imported or run), by a scratch script that is not committed (no
-committed test pins the port or the placement, so re-run the script after any change of `uv.lock`):
+extracted with `ast`; upstream's scripts are never imported or run), by a scratch script that is not committed (the
+committed `_placement.py` tests pin the placement; re-run the script after any change of `uv.lock` to verify the port):
 
 - Features: bitwise equal on synthetic signals of 1.234, 3.7 and 12 s (121, 368 and 1,198 frames), on 14 lengths around
   the frame and window boundaries (560, 561, 719, 720, 16,239, 16,240, 16,241, 16,399, 16,400, 16,480, 32,239, 32,240,
@@ -128,9 +128,9 @@ whole-file systems. The end-sample and cut-file standard tests are skipped for a
 Peak resident memory of the row `librivad-vit` (the `medium-LibriSpeech` checkpoint) on 2026-12-09 (`measure_rss.sh librivad-vit
 librivad-vit none`, whole-file `predict` on 11 files of `librivad-small` including the longest): 358.1 MB. The other row
 shares the architecture and the features; its peak is not measured separately.
-On 2026-12-12 `peak_rss_mb` was raised from 430 to 710 MB: the largest `peak_rss_mb` in the `meta.json` of the first
-baseline runs of the row `librivad-vit` was 703 MB on the workstation (`librivad-medium`) and 536 MB on phobos
-(`openvad-medium`) (`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
+On 2026-12-12 `peak_rss_mb` was raised from 430 to 710 MB; in the current baseline runs on the workstation
+(`docs/project/notes/baseline-results.md`) the largest `peak_rss_mb` of `librivad-vit` was 706 MB (`librivad-medium`)
+and 614 MB (`openvad-medium`), rounded up to 10 MB.
 The budget is per adapter, so `librivad-vit-concat` uses it too, assumed equal to the measured peak
 of `librivad-vit`.
 

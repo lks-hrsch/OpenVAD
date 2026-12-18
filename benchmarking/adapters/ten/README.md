@@ -87,9 +87,9 @@ uv run --project benchmarking/adapters/ten ruff format --check benchmarking/adap
 
 Peak resident memory: 81.1 MB at most (2026-12-08; streaming `predict` on 11 `librivad-small` files, chunks 512 and 320,
 72.9 to 81.1 MB).
-On 2026-12-12 `peak_rss_mb` was raised from 100 to 310 MB: the largest `peak_rss_mb` in the `meta.json` of the first
-baseline runs was 302 MB on the workstation (`librivad-medium`) and 281 MB on phobos (`openvad-medium`)
-(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
+On 2026-12-12 `peak_rss_mb` was raised from 100 to 310 MB; in the current baseline runs on phobos
+(`docs/project/notes/baseline-results.md`) the peaks were 308 MB (`librivad-medium`) and 285 MB (`openvad-medium`),
+rounded up to 10 MB.
 
 Speed figures for `ten` include the adapter's own work (float to `int16`, buffering, the return-code check): 5 to 10
 percent over a bare `process` loop per hop at chunk 512 (3 to 8 microseconds on 66 to 82). Indicative only: 2026-12-08,
@@ -97,8 +97,8 @@ Ryzen 9 7900X, `powersave` governor, boost on, one pinned core, thread CPU time,
 
 ## Notes
 
-- 16 kHz only: `reset` refuses other rates, and upstream's README says other rates must be resampled to 16 kHz. The 8 kHz
-  conditions are deferred in the [harness spec](../../../docs/project/spec/benchmark-harness.md).
+- 16 kHz only: `reset` refuses other rates, and upstream's README says other rates must be resampled to 16 kHz. The
+  8 kHz condition datasets are prepared upsampled to 16 kHz ([harness spec](../../../docs/project/spec/benchmark-harness.md)).
 - The upstream wrapper drops the return code of `ten_vad_process`. The adapter sets a ctypes `errcheck` on it, so a
   non-zero return code raises `RuntimeError`.
 - Linux x86_64 needs `libc++.so.1` and `libc++abi.so.1`. `nix develop` provides them through the flake devShell.

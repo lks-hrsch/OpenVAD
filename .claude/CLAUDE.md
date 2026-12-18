@@ -60,7 +60,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 
 - PyTorch comes only as uv wheels pinned in `uv.lock`, never from nixpkgs.
-- Release artifacts (wheels) target the generic baselines and select SIMD kernels at runtime.
+- Release artefacts (wheels) target the generic baselines and select SIMD kernels at runtime.
 - Never commit `target-cpu` (native or named). Local `target-cpu` experiments must be stated with any reported number.
 - Kernel tiers: `scalar` (reference, defines the canonical result), `neon`, `avx2`, `avx512`, optional `avx512vnni` INT8.
 - No BF16, FP16 or AMX kernels without asking the owner (BF16 only as a PyTorch study).
@@ -77,7 +77,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - Timing and RTF are measured on CPU only, never GPU. On the TU Dresden HPC, CPU timing runs on Barnard (Sapphire Rapids CPU nodes), not Capella (GPU nodes); headline RTF comes from the reference CPU (the workstation, see the notes).
 - Every benchmark report records machine, CPU, flags, tier, versions, commit, governor/boost, threads and pinning (fields in the notes).
 - The engine runs one stream on one thread; benchmarks pin one thread per stream on Linux.
-- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements only scalar code: the 2:1 resampler, `linear` and the safetensors loader `load_f32`; the streaming API, rate checks, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
+- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements only scalar code with a single `mul_add` accumulator chain: the 2:1 resampler, `linear` and the safetensors loader `load_f32`; the streaming API, rate checks, multi-accumulator pairwise summation tree, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
 - Speed baselines: Silero VAD 6.3 on ONNX Runtime with `intra_op_num_threads = 1`; PyTorch with `torch.set_num_threads(1)`.
 
 ## Working rules
@@ -86,7 +86,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - Conventional Commits.
 - Commit inside `nix develop` (`nix develop -c git commit ...`): the pre-commit hooks come from `git-hooks.nix` in `flake.nix` and run only there. Never bypass them with `PRE_COMMIT_ALLOW_NO_CONFIG`.
 - Never use the em dash character.
-- Tests mirror the implementation tree and keep its file names: `training/src/openvad_train/sources/callhome/fetch.py` is tested by `training/tests/openvad_train/sources/callhome/fetch.py`, and a crate's `src/lib.rs` by its `tests/lib.rs`. Helpers shared across test files live in `training/tests/support/`. Never add an `__init__.py` under a tests tree: pytest would import it as the real package and shadow it, so code in a package's `__init__.py` keeps a `test_*.py` file.
+- Tests mirror the implementation tree and keep its file names: `training/src/openvad_train/sources/callhome/fetch.py` is tested by `training/tests/openvad_train/sources/callhome/fetch.py`, and a crate's `src/lib.rs` by its `tests/lib.rs` (or `tests/lib.py` for the PyO3 bindings). Helpers shared across test files live in `training/tests/support/` (tests of a support helper itself keep a `test_*.py` prefix so they do not collide with the helper's name). Never add an `__init__.py` under a tests tree: pytest would import it as the real package and shadow it, so code in a package's `__init__.py` keeps a `test_*.py` file.
 
 ## Language
 

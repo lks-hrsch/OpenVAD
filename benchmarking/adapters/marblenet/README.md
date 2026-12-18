@@ -100,9 +100,9 @@ whole-file systems.
 
 Peak resident memory on 2026-12-08 (`measure_rss.sh marblenet marblenet none`, whole-file `predict` on 11 files of
 `librivad-small` including the longest): 592.1 MB.
-On 2026-12-12 `peak_rss_mb` was raised from 720 to 980 MB: the largest `peak_rss_mb` in the `meta.json` of the first
-baseline runs was 945 MB on the workstation (`librivad-medium`) and 971 MB on phobos (`openvad-medium`)
-(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
+On 2026-12-12 `peak_rss_mb` was raised from 720 to 980 MB from an earlier baseline split (945 MB on the workstation on
+`librivad-medium`, 971 MB on phobos on `openvad-medium`), rounded up to 10 MB; in the current baseline runs on phobos
+(`docs/project/notes/baseline-results.md`) the peaks were 937 MB (`librivad-medium`) and 927 MB (`openvad-medium`).
 
 ## Notes
 

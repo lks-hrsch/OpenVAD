@@ -54,9 +54,9 @@ uv run --project benchmarking/adapters/webrtc ruff format --check benchmarking/a
 
 Peak resident memory: 82.7 MB at most (2026-12-08; streaming `predict` on 11 `librivad-small` files, `webrtc-m0` and
 `webrtc-m3` at chunks 512 and 320, 73.2 to 82.7 MB).
-On 2026-12-12 `peak_rss_mb` was raised from 100 to 300 MB: the largest `peak_rss_mb` in the `meta.json` of the first
-baseline runs was 295 MB on the workstation (`librivad-medium`) and 244 MB on phobos (`openvad-medium`)
-(`docs/project/notes/baseline-results.md`), rounded up to 10 MB.
+`peak_rss_mb` is 310 MB: in the current baseline runs on phobos (`docs/project/notes/baseline-results.md`) the peaks
+across `webrtc-m0` to `m3` reached 309 MB (`librivad-medium`) and 238 MB (`openvad-medium`), rounded up to 10 MB
+(raised from 300 MB).
 
 ## Notes
 
