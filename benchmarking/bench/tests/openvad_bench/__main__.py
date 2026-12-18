@@ -292,6 +292,12 @@ def test_run_and_speed_need_linux(monkeypatch):
         cli.require_linux()
 
 
+def test_backfill_meta_needs_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(SystemExit, match="needs Linux"):
+        cli.main(["backfill-meta"])
+
+
 # speed entry
 
 

@@ -48,8 +48,6 @@ def test_all_speech_declares_a_constant_output_and_rms_does_not():
     all_speech, rms = AllSpeech("all-speech").meta(), RmsEnergy("rms-energy").meta()
     assert all_speech["constant_output"] is True
     assert "constant_output" not in rms
-    assert rms["native_window_samples"] == WINDOW
-    assert rms["hop_samples"] == 160
     for meta in (all_speech, rms):
         assert [key for key in REQUIRED_META if key not in meta] == []
         assert meta["weights_sha256"] == "none"

@@ -1997,6 +1997,13 @@ def test_speed_markdown_and_files():
     assert pl.read_parquet(results_dir() / "speed.parquet").height == 2
 
 
+@pytest.mark.parametrize("runs", [10, 11])
+def test_speed_markdown_has_no_fewer_runs_note_from_ten_runs_up(runs):
+    write_timing("silero", 512, "silero-512", runs=runs)
+    markdown = write_speed_results([make_row("silero")], run_id_for, [512], predict_run_ids, order=["silero"])
+    assert NOTE_FEWER_RUNS not in markdown
+
+
 def test_a_constant_system_is_scored_at_chance_with_a_point_interval(tmp_path):
     # every resample of units holds both classes and one operating point, so the AUC and the EER are points
     files = librivad_files(("Babble",), (0, 5))
