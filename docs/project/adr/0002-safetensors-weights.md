@@ -26,4 +26,4 @@ Golden vectors check parity with PyTorch. Golden checksums check bitwise determi
 
 ## Open questions
 
-- Where are the tensor names documented, and is a naming scheme decided? No document defines them yet.
+- Which naming scheme do the tensors follow? Proposal: the names of the PyTorch module after folding, listed with shapes and meaning in the [model weights spec](../spec/model-weights.md).

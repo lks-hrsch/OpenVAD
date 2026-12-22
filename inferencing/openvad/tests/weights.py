@@ -1,0 +1,157 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+import torch
+from safetensors import safe_open
+from safetensors.torch import load_file, save_file
+from torch import Tensor
+
+from openvad.model import STRIDE, OpenVAD
+from openvad.weights import load_weights, save_weights
+
+
+# The contract with the Rust engine, as in docs/project/spec/model-weights.md.
+SHAPES = {
+    "conv1.conv.weight": (64, 257, 3),
+    "conv1.conv.bias": (64,),
+    "conv2.conv.weight": (64, 64, 3),
+    "conv2.conv.bias": (64,),
+    "gru.weight_ih_l0": (192, 64),
+    "gru.weight_hh_l0": (192, 64),
+    "gru.bias_ih_l0": (192,),
+    "gru.bias_hh_l0": (192,),
+    "head.weight": (1, 64),
+    "head.bias": (1,),
+}
+METADATA = {"format_version": "1", "window": "512", "stride": "256", "sample_rate": "16000"}
+
+
+def trained_model() -> OpenVAD:
+    """A model in `train()` after a few updates, so no batch normalisation tensor has its initial value."""
+    torch.manual_seed(0)
+    model = OpenVAD()
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
+    for _ in range(10):
+        optimizer.zero_grad()
+        (model(0.1 * torch.randn(4, 8000)) - 1).square().mean().backward()
+        optimizer.step()
+    return model
+
+
+def test_file_holds_the_documented_tensors_and_metadata(tmp_path: Path):
+    save_weights(trained_model(), tmp_path / "w.safetensors")
+    tensors = load_file(tmp_path / "w.safetensors")
+    assert {name: tuple(t.shape) for name, t in tensors.items()} == SHAPES
+    assert {t.dtype for t in tensors.values()} == {torch.float32}
+    with safe_open(tmp_path / "w.safetensors", framework="pt") as file:
+        assert file.metadata() == METADATA
+
+
+@torch.no_grad()
+def test_loaded_model_matches_the_unfolded_model(tmp_path: Path):
+    with torch.enable_grad():
+        model = trained_model()
+    save_weights(model, tmp_path / "w.safetensors")
+    loaded = load_weights(tmp_path / "w.safetensors")
+    assert not any(module.training for module in loaded.modules())
+    audio = 0.1 * torch.randn(3, 16_000)
+    expected = model.eval()(audio).sigmoid()
+    torch.testing.assert_close(loaded(audio).sigmoid(), expected, atol=1e-6, rtol=0)
+    state = loaded.initial_state(3)
+    for k in range(expected.shape[1]):
+        logits, state = loaded.step(audio[:, k * STRIDE : (k + 1) * STRIDE], state)
+        torch.testing.assert_close(logits.sigmoid(), expected[:, k], atol=1e-6, rtol=0)
+
+
+def test_each_folded_value_is_rounded_once(tmp_path: Path):
+    model = trained_model()
+    save_weights(model, tmp_path / "w.safetensors")
+    tensors = load_file(tmp_path / "w.safetensors")
+    source = {name: t.double() for name, t in model.state_dict().items()}
+    for block in ("conv1", "conv2"):
+        scale = source[f"{block}.norm.weight"] / (source[f"{block}.norm.running_var"] + 1e-5).sqrt()
+        weight = source[f"{block}.conv.weight"] * scale[:, None, None]
+        bias = source[f"{block}.norm.bias"] - source[f"{block}.norm.running_mean"] * scale
+        for name, expected in (("weight", weight), ("bias", bias)):
+            folded = tensors[f"{block}.conv.{name}"].double()
+            # 2**-24 is the relative error of one rounding to float32.
+            torch.testing.assert_close(folded, expected, rtol=2**-24 * 1.001, atol=0)
+
+
+def test_saving_does_not_modify_the_model(tmp_path: Path):
+    model = trained_model()
+    before = {name: t.clone() for name, t in model.state_dict().items()}
+    save_weights(model, tmp_path / "w.safetensors")
+    after = model.state_dict()
+    assert after.keys() == before.keys()
+    assert all(torch.equal(after[name], before[name]) for name in before)
+    assert all(module.training for module in model.modules())
+
+
+def test_saving_again_gives_identical_bytes(tmp_path: Path):
+    model = trained_model()
+    files = [tmp_path / f"{i}.safetensors" for i in range(10)]
+    for file in files:
+        save_weights(model, file)
+    assert len({file.read_bytes() for file in files}) == 1
+
+
+def without_a_tensor(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    del tensors["conv2.conv.bias"]
+
+
+def with_another_tensor(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    tensors["conv1.norm.weight"] = torch.ones(64)
+
+
+def with_another_shape(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    tensors["head.weight"] = torch.ones(1, 32)
+
+
+def with_another_dtype(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    tensors["head.bias"] = tensors["head.bias"].double()
+
+
+def with_another_version(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    metadata["format_version"] = "2"
+
+
+def with_another_stride(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    metadata["stride"] = "128"
+
+
+def without_metadata(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    metadata.clear()
+
+
+@pytest.mark.parametrize(
+    ("change", "error", "message"),
+    [
+        (without_a_tensor, RuntimeError, r"Missing key.*conv2\.conv\.bias"),
+        (with_another_tensor, RuntimeError, r"Unexpected key.*conv1\.norm\.weight"),
+        (with_another_shape, RuntimeError, r"size mismatch for head\.weight"),
+        (with_another_dtype, ValueError, r"head\.bias"),
+        (with_another_version, ValueError, "format_version"),
+        (with_another_stride, ValueError, "stride"),
+        (without_metadata, ValueError, "format_version"),
+    ],
+)
+def test_load_rejects_a_file_outside_the_format(
+    tmp_path: Path,
+    change: Callable[[dict[str, Tensor], dict[str, str]], None],
+    error: type[Exception],
+    message: str,
+):
+    path = tmp_path / "w.safetensors"
+    save_weights(OpenVAD(), path)
+    tensors, metadata = load_file(path), dict(METADATA)
+    change(tensors, metadata)
+    save_file(tensors, path, metadata)
+    with pytest.raises(error, match=message):
+        load_weights(path)
