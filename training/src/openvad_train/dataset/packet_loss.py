@@ -5,25 +5,28 @@
 
 """Train-time packet loss (ADR 0021): which packets of a call are lost, and the channel step that applies it.
 
-The labels do not change: a concealed frame keeps its label (ADR 0022).
+The rates and the bursts, with their sources, are those of ADR 0021. Training ignores the frames that concealment fills
+with silence (ADR 0022).
 """
 
 import numpy as np
 
-from openvad_train.dataset.conceal import conceal
+from openvad_train.dataset.conceal import conceal, silent_frames
 from openvad_train.dataset.g711 import alaw_roundtrip, mulaw_roundtrip, require_finite
+from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.narrowband import _BANDS, _P_ALAW, _through
 
 
 PACKET_MS = 20
 
-# Placeholders until gateway logs or published figures are in.
 _P_LOSSLESS = 0.5
 _RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
-_MEAN_BURST = 2.0
+_RATE_SHARES = (0.35, 0.25, 0.20, 0.12, 0.08)  # of the calls that lose packets
+_SHORT_BURST, _LONG_BURST = 1.4, 4.5  # mean lengths in packets
+_P_SHORT_BURST = 0.9
 
 
-def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst: float = _MEAN_BURST) -> np.ndarray:
+def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst: float) -> np.ndarray:
     """Two-state Gilbert model, True is lost: the stationary loss probability is `rate`, bursts average `mean_burst`.
 
     Takes `n_packets` draws from `rng`. A `rate` outside [0, 1), a `mean_burst` below 1 and a pair that would need a
@@ -45,18 +48,31 @@ def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst
     return lost
 
 
-def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
-    """The training draw: half the calls lose nothing, the others one of the rates, equally likely.
+def draw_mean_burst(rng: np.random.Generator) -> float:
+    """The mean burst length of one call that loses packets: short in 90 % of them, long in the others. One draw."""
+    return _SHORT_BURST if rng.random() < _P_SHORT_BURST else _LONG_BURST
 
-    Takes `n_packets + 2` draws from `rng` whatever the outcome, so a sample's later draws do not depend on it.
+
+def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
+    """The training draw: half the calls lose nothing, the others draw a rate and a mean burst by their shares.
+
+    Takes `n_packets + 3` draws from `rng` whatever the outcome, so a sample's later draws do not depend on it.
     """
     lossless, pick = rng.random(2)
-    rate = 0.0 if lossless < _P_LOSSLESS else _RATES[int(pick * len(_RATES))]
-    return burst_loss(n_packets, rate, rng)
+    mean_burst = draw_mean_burst(rng)
+    rate = 0.0 if lossless < _P_LOSSLESS else _RATES[np.searchsorted(np.cumsum(_RATE_SHARES[:-1]), pick, "right")]
+    return burst_loss(n_packets, rate, rng, mean_burst)
 
 
-def apply_channel(audio: np.ndarray, band: str, rng: np.random.Generator, p_narrow: float = 0.35) -> np.ndarray:
+def apply_channel(
+    audio: np.ndarray, band: str, rng: np.random.Generator, p_narrow: float = 0.35
+) -> tuple[np.ndarray, np.ndarray]:
     """The data loader's train-time step on float32 16 kHz audio: `apply_narrowband` with packet loss and concealment.
+
+    Returns the audio and one bool per 10 ms label (`frame_count`): True where more than half of the frame is silence
+    that concealment put there, which training ignores. Whole frames are the same on both paths: on the narrowband
+    path the interpolator still leaves 111 of the 160 samples of the first such frame at zero. A longer filter would tip
+    it, and a partial last frame can be reported with only half of it at zero.
 
     The loss is on the last leg: the 8 kHz signal after G.711 on the narrowband path, the 16 kHz signal of a `wide`
     sample that stays wideband. `narrow_native` (real calls) is never touched. Without a loss the result is bitwise
@@ -70,11 +86,12 @@ def apply_channel(audio: np.ndarray, band: str, rng: np.random.Generator, p_narr
     decision, law = rng.random(2)  # the two draws of `apply_narrowband`, in its order
     lost = draw_loss(-(-len(audio) // (16 * PACKET_MS)), rng)
     if band == "narrow_native":
-        return audio
+        return audio, np.zeros(frame_count(len(audio)), bool)
+    silent = silent_frames(lost)[: frame_count(len(audio))]
     if band == "wide" and decision >= p_narrow:
         if not lost.any():
-            return audio
+            return audio, silent
         require_finite(audio)
-        return conceal(audio, lost, 16000)
+        return conceal(audio, lost, 16000), silent
     g711 = alaw_roundtrip if law < _P_ALAW else mulaw_roundtrip
-    return _through(audio, lambda narrow: conceal(g711(narrow), lost, 8000))
+    return _through(audio, lambda narrow: conceal(g711(narrow), lost, 8000)), silent

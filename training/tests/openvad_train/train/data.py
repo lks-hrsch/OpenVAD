@@ -12,6 +12,7 @@ import polars as pl
 import pytest
 from torch.utils.data import DataLoader
 
+from openvad_train.dataset.conceal import silent_frames
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed, label_shift_samples
 from openvad_train.dataset.packet_loss import apply_channel, draw_loss
 from openvad_train.train.data import SEGMENT, STRIDE, EpochBatches, SmallSegments, frame_targets
@@ -131,27 +132,46 @@ def test_a_train_sample_draws_only_from_seed_epoch_and_index(tmp_path: Path) -> 
     assert processed_crops > 0  # otherwise the order of the draws would not show
 
 
-def test_packet_loss_changes_only_the_lost_packets(tmp_path: Path) -> None:
+def test_packet_loss_changes_only_the_lost_packets_and_masks_their_silence(tmp_path: Path) -> None:
     bands = ("wide", "narrow_leg", "narrow_native")
-    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
+    labels = [np.random.default_rng(i).integers(0, 2, 600).astype(np.uint8) for i in range(len(bands))]
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), labels[i]) for i, b in enumerate(bands)])
     plain = SmallSegments(cache, "train", seed=7)
     lossy = SmallSegments(cache, "train", seed=7, packet_loss=True)
     reach = 64 + label_shift_samples()  # the 4 ms cross-fade after a gap, and the lag of the narrowband step
-    seen = set()
-    for key in range(24 * len(bands)):
+    centres = (np.arange(FRAMES) * STRIDE + STRIDE // 2) // 160  # the 10 ms frame that gives a target
+    seen, masked, kept = set(), set(), set()
+    for key in range(60 * len(bands)):
         epoch, index = divmod(key, len(bands))
         rng = np.random.default_rng([7, epoch, index])
         rng.integers(200 + 1)  # the crop
         rng.random(2)  # the narrowband decision and the law
         lost = draw_loss(200, rng) & (bands[index] != "narrow_native")
         (audio, targets), (expected, expected_targets) = lossy[key], plain[key]
-        assert targets.tolist() == expected_targets.tolist()
+        silent = silent_frames(lost)[centres]
+        assert targets.tolist() == np.where(silent, 2, expected_targets).tolist()
+        masked |= {bands[index]} if silent.any() else set()
+        kept |= {bands[index]} if (lost[centres // 2] & ~silent).any() else set()
         # Equal audio everywhere else means the same crop, narrowband decision and law; no loss means the same bytes.
         reached = np.convolve(np.repeat(lost, 320), np.ones(reach + 1))[:SEGMENT] > 0
         assert audio.numpy()[~reached].tobytes() == expected.numpy()[~reached].tobytes()
         assert bool((audio != expected).any()) == bool(lost.any())
         seen.add((bands[index], bool(lost.any())))
     assert len(seen) == 5  # with and without a loss in both bands that can have one, and never in real calls
+    assert masked == kept == {"wide", "narrow_leg"}
+
+
+def test_packet_loss_in_a_short_row_keeps_its_padding_masked(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "train", [("a", "narrow_leg", noisy(30_000), ones(30_000))])
+    plain = SmallSegments(cache, "train", seed=0)
+    lossy = SmallSegments(cache, "train", seed=0, packet_loss=True)
+    masked = 0
+    for epoch in range(60):
+        targets, expected = lossy[epoch][1].numpy(), plain[epoch][1].numpy()
+        assert expected.tolist() == [1] * 117 + [2] * 133  # the centre of frame 117 is sample 30 080
+        assert set(targets[targets != expected]) <= {2}
+        masked += int((targets != expected).sum())
+    assert masked > 0
 
 
 @pytest.mark.parametrize("packet_loss", [False, True])
@@ -176,7 +196,9 @@ def test_the_line_settings_draw_nothing_from_the_stream_of_a_sample(tmp_path: Pa
             narrow = apply_narrowband(audio, bands[index], same) is not audio  # the channel's own decision
             audio = apply_line(audio, narrow, np.random.default_rng([7, epoch, index, 1]), **LINE)
             narrowed.add((bands[index], narrow))
-        assert line[key][0].numpy().tobytes() == channel(audio, bands[index], rng).tobytes()
+        expected = channel(audio, bands[index], rng)
+        expected = expected[0] if isinstance(expected, tuple) else expected  # `apply_channel` adds the silent frames
+        assert line[key][0].numpy().tobytes() == expected.tobytes()
         assert line[key][1].tolist() == plain[key][1].tolist()
     assert len(narrowed) == 3
 
