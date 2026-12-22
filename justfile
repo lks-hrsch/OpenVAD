@@ -15,7 +15,7 @@ fmt:
     cargo fmt --all
     @if command -v nixfmt >/dev/null; then nixfmt flake.nix; fi
 
-# lint and type-check, check the lockfile, file sizes, fixtures and engine dependencies, run all tests (the codec tests fail, not skip, without the pinned ffmpeg)
+# lint and type-check, check the lockfile, file sizes, notebook outputs, fixtures and engine dependencies, run all tests (the codec tests fail, not skip, without the pinned ffmpeg)
 check: lint-py lint-rs guard-engine
     #!/usr/bin/env bash
     set -euo pipefail
@@ -27,6 +27,10 @@ check: lint-py lint-rs guard-engine
         if [ -f "$f" ] && [ "$(wc -c < "$f")" -gt 512000 ]; then printf '%s\n' "$f"; fi
     done)
     [ -z "$big" ] || { echo "tracked files over 500 kB:" >&2; echo "$big" >&2; exit 1; }
+    # no tracked notebook keeps outputs (the flake's notebook-outputs hook)
+    git ls-files -z '*.ipynb' | while IFS= read -r -d '' f; do
+        if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+    done | xargs -0 uv run python training/src/openvad_train/notebook_outputs.py
     # the committed parity fixture is not stale
     just fixtures
     git diff --exit-code inferencing/fixtures
@@ -60,6 +64,23 @@ lint-rs:
 # fail if any Rust crate pulls in a third-party inference runtime
 guard-engine:
     out=$(cargo tree --workspace --locked --target all --all-features -e normal,build,dev) && ! echo "$out" | grep -E '(^|[^A-Za-z0-9_-])(ort|tract|burn|candle|onnxruntime|wonnx|tch|torch-sys|rten|openvino)(-[A-Za-z0-9_-]+)? v[0-9]'
+
+# execute the named notebooks of training/notebooks (without .ipynb; none means all) into $OPENVAD_DATA_DIR/notebooks as HTML
+notebooks *names:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    files=()
+    for name in {{names}}; do files+=("training/notebooks/$name.ipynb"); done
+    [ ${#files[@]} -gt 0 ] || files=(training/notebooks/*.ipynb)
+    # nbconvert only warns about a missing file when it has another one to convert
+    for f in "${files[@]}"; do [ -f "$f" ] || { echo "notebooks: no such notebook: $f" >&2; exit 1; }; done
+    # absolute, because the kernel runs in training/notebooks and a relative data directory would end up there
+    data="${OPENVAD_DATA_DIR:-data}"
+    mkdir -p "$data/notebooks"
+    export OPENVAD_DATA_DIR="$(cd "$data" && pwd)"
+    # one thread, or a CPU time also counts idle BLAS workers; a notebook that trains calls torch.set_num_threads
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+    uv run --group notebooks jupyter nbconvert --to html --execute --output-dir "$OPENVAD_DATA_DIR/notebooks" "${files[@]}"
 
 # build the thesis PDF into docs/thesis/build
 thesis:
