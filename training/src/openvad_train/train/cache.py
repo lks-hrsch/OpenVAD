@@ -128,7 +128,9 @@ def _read_files(rows: list[dict], data_root: Path, workers: int) -> Generator[tu
             pending.append(pool.submit(read, job))
         while pending:
             yield from pending.popleft().result()
-    finally:  # a build that stops leaves jobs behind, which can take minutes
+    finally:
+        # A build that stops drops the jobs that wait. The running ones finish, and Python waits for them at exit, so
+        # Ctrl+C can take as long as the check of one long file.
         pool.shutdown(wait=False, cancel_futures=True)
 
 

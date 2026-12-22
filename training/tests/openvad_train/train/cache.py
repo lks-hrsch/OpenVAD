@@ -439,26 +439,31 @@ def test_a_build_that_stops_starts_no_more_reads_and_waits_for_none(root, cache,
     sf.write(root / "a.wav", noise(1600, 1), 16000)
     place = {"audio_format": "file", "audio_filepath": "a.wav", "offset": 0.0}
     publish(root, "voxpopuli-train", [row(f"s{k:02}", 1600, k, **place) for k in range(24)])  # six jobs
-    to_int16, begun, go_on = cache_module._to_int16, [], threading.Event()
+    to_int16, begun = cache_module._to_int16, []
+    second_runs, go_on = threading.Event(), threading.Event()
 
     def load(r, data_root):
         if r["sample_id"] > "s03":  # not of the first job
             begun.append(r["sample_id"])
-            go_on.wait(0.1)
-        elif stopped_in == "reading":
-            raise KeyboardInterrupt
+            second_runs.set()
+            go_on.wait(1)
+        else:
+            assert second_runs.wait(10)
+            if stopped_in == "reading":
+                raise KeyboardInterrupt
         return load_audio(r, data_root)
 
     monkeypatch.setattr(cache_module, "load_audio", load)
     if stopped_in == "writing":
         monkeypatch.setattr(cache_module, "_to_int16", lambda *args: to_int16(*args).view(Unwritable))
     with pytest.raises(KeyboardInterrupt) as error:  # its traceback keeps the reader alive, as at the end of a program
-        build_cache("train", root, cache, workers=1)
+        build_cache("train", root, cache, workers=2)
+    readers = [thread for thread in threading.enumerate() if thread.name.startswith("ThreadPoolExecutor")]
+    assert readers  # the build is over and the second job still runs
     go_on.set()
-    for thread in threading.enumerate():
-        if thread.name.startswith("ThreadPoolExecutor"):
-            thread.join(5)
-    assert len(begun) <= 4, error  # the job that ran at that moment
+    for thread in readers:
+        thread.join(5)
+    assert len(begun) <= 8, error  # the second job, and the one its first reader may have taken before the stop
 
 
 def test_a_long_read_still_prints_progress(root, cache, five, monkeypatch, capsys):
