@@ -27,7 +27,7 @@ def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst
     if not mean_burst >= 1.0:
         raise ValueError(f"mean_burst must be at least 1, got {mean_burst}")
     enter = rate / (1.0 - rate) / mean_burst
-    if enter > 1.0:
+    if rate * (1.0 + mean_burst) > mean_burst:  # enter > 1, but an exact 1 does not round above it
         raise ValueError(f"rate {rate} with mean_burst {mean_burst} needs a good to bad probability of {enter} > 1")
     stay = 1.0 - 1.0 / mean_burst
     lost = np.empty(n_packets, bool)

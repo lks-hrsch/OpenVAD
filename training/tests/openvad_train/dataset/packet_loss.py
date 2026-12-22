@@ -21,7 +21,9 @@ def burst_lengths(lost: np.ndarray) -> np.ndarray:
     return edges[1::2] - edges[::2]
 
 
-@pytest.mark.parametrize(("rate", "mean_burst"), [(0.01, 2.0), (0.03, 2.0), (0.05, 2.0), (0.2, 2.0), (0.1, 4.0)])
+@pytest.mark.parametrize(
+    ("rate", "mean_burst"), [(0.01, 2.0), (0.03, 2.0), (0.05, 2.0), (0.1, 2.0), (0.2, 2.0), (0.1, 4.0)]
+)
 def test_burst_loss_has_the_rate_and_the_mean_burst_length(rate, mean_burst):
     args = () if mean_burst == 2.0 else (mean_burst,)  # 2.0 is the default
     lost = burst_loss(500_000, rate, rng(), *args)
@@ -41,6 +43,13 @@ def test_mean_burst_of_one_at_half_rate_alternates():
     assert np.array_equal(lost[1:], ~lost[:-1])
 
 
+@pytest.mark.parametrize(("rate", "mean_burst"), [(0.8, 4.0), (0.9, 9.0)])
+def test_a_good_to_bad_probability_of_exactly_one_is_valid(rate, mean_burst):
+    lost = burst_loss(10_000, rate, rng(), mean_burst)
+    assert (lost[1:] | lost[:-1]).all()  # a good packet is always followed by a lost one
+    assert lost.mean() == pytest.approx(rate, rel=0.05)
+
+
 def test_zero_rate_loses_nothing():
     assert not burst_loss(10_000, 0.0, rng()).any()
 
@@ -52,8 +61,8 @@ def test_draw_loss_is_lossless_half_the_time_and_otherwise_takes_each_rate_equal
     assert 1 - len(lossy) / len(shares) == pytest.approx(0.5, abs=0.06)
     # 20 000 packets put a call's share close enough to its rate to tell the five rates apart.
     nearest = np.abs(lossy[:, None] - np.array(RATES)).argmin(axis=1)
-    assert np.abs(lossy / np.array(RATES)[nearest] - 1).max() < 0.35
     assert np.bincount(nearest, minlength=len(RATES)) / len(lossy) == pytest.approx([0.2] * 5, abs=0.07)
+    assert [lossy[nearest == i].mean() for i in range(len(RATES))] == pytest.approx(RATES, rel=0.1)
 
 
 def test_draw_loss_takes_the_same_number_of_draws_whatever_the_outcome():
