@@ -280,17 +280,27 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
         train(tmp_path, "a", "--resume")
 
 
-def test_packet_loss_changes_the_training_audio_only(tmp_path: Path) -> None:
-    clean, lossy = train(tmp_path, "clean", "--steps", "1"), train(tmp_path, "lossy", "--steps", "1", "--packet-loss")
-    assert metrics(clean, "train")[0]["loss"] != metrics(lossy, "train")[0]["loss"]
-    assert "packet_loss" not in json.loads((clean / "config.json").read_text())["arguments"]
-    assert json.loads((lossy / "config.json").read_text())["arguments"]["packet_loss"] is True
+OPTIONS = {
+    "--packet-loss": ("packet_loss", True),
+    "--gain": ("gain", [-8, 0]),
+    "--line-noise": ("line_noise", [-70, -59]),
+    "--low-pass": ("low_pass", [3300, 3500]),
+}
 
 
-@pytest.mark.parametrize(("start", "resume"), [(["--packet-loss"], []), ([], ["--packet-loss"])])
-def test_resume_with_or_without_packet_loss_as_at_the_start(
-    tmp_path: Path, start: list[str], resume: list[str]
-) -> None:
+@pytest.mark.parametrize("flag", OPTIONS)
+def test_an_audio_option_changes_the_training_and_is_recorded_only_when_on(tmp_path: Path, flag: str) -> None:
+    clean, other = train(tmp_path, "clean"), train(tmp_path, "other", flag)
+    assert metrics(clean, "train") != metrics(other, "train")
+    started = [json.loads((folder / "config.json").read_text())["arguments"] for folder in (clean, other)]
+    assert started[0].keys() == {"steps", "batch_size", "lr", "seed"}
+    assert started[1] == {**started[0], OPTIONS[flag][0]: OPTIONS[flag][1]}
+
+
+@pytest.mark.parametrize(
+    ("start", "resume"), [pair for flag in ("--packet-loss", "--gain") for pair in (([flag], []), ([], [flag]))]
+)
+def test_resume_with_the_audio_options_of_the_start(tmp_path: Path, start: list[str], resume: list[str]) -> None:
     train(tmp_path, "a", *start, stop=StopAfter(1))
     with pytest.raises(SystemExit, match="other arguments"):
         train(tmp_path, "a", *resume, "--resume")
