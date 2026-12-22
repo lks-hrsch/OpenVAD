@@ -55,6 +55,7 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 - Labels are shifted by the codec delay table of [0021](0021-telephone-channel-simulation.md), after the padding offset.
 - Room impulse responses are peak-aligned to zero, so reverberation adds no shift. The reverb tail after the speech offset is non-speech (owner, 2026-11-06).
 - Decimator and interpolator together delay 4.125 ms at 67 taps, which rounds to 0 on the 10 ms grid. The train-time narrowband transform computes the shift from the coefficients, and a test asserts the result.
+- The optional train-time low-pass of [0021](0021-telephone-channel-simulation.md) adds up to 0.75 ms below 3.1 kHz (proposed). Together that is 4.875 ms, which still rounds to 0.
 - A frame filled by packet-loss concealment keeps its label (proposed): the loss is added at train time and changes no label ([0021](0021-telephone-channel-simulation.md)).
 - Comfort noise (CNG) comes with DTX, which is deferred ([0021](0021-telephone-channel-simulation.md#deferred)). When it returns, CNG is non-speech.
 

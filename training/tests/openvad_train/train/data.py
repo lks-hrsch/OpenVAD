@@ -171,9 +171,9 @@ def test_the_line_settings_draw_nothing_from_the_stream_of_a_sample(tmp_path: Pa
         start = 160 * int(rng.integers(200 + 1))
         audio = as_float(noisy(96_000, index)[start : start + SEGMENT])
         if bands[index] != "narrow_native":
-            decision = np.random.default_rng([7, epoch, index])
-            decision.integers(200 + 1)
-            narrow = bands[index] == "narrow_leg" or decision.random() < 0.35
+            same = np.random.default_rng([7, epoch, index])
+            same.integers(200 + 1)
+            narrow = apply_narrowband(audio, bands[index], same) is not audio  # the channel's own decision
             audio = apply_line(audio, narrow, np.random.default_rng([7, epoch, index, 1]), **LINE)
             narrowed.add((bands[index], narrow))
         assert line[key][0].numpy().tobytes() == channel(audio, bands[index], rng).tobytes()

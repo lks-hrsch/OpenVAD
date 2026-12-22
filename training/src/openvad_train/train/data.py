@@ -6,12 +6,11 @@
 """Training batches from the local cache: `<split>.pcm` (int16, 16 kHz) and `<split>.parquet`, one row per sample.
 
 A train key is `epoch * len(dataset) + index`, so a sample is a pure function of the seed and the key: the same in
-every worker process and after a resume. The labels ignore the 66-sample lag of the narrowband step, and a concealed
-packet keeps its label (ADR 0022).
+every worker process and after a resume. The labels ignore the 66-sample lag of the narrowband step and that of the
+low-pass (up to 0.75 ms below 3.1 kHz), and a concealed packet keeps its label (ADR 0022).
 """
 
 import asyncio
-import copy
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -112,8 +111,12 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
         band = self._bands[index]
         if self._line and band != "narrow_native":
-            # The channel's first draw is its narrowband decision: read from a copy, so that the channel still draws it.
-            narrow = band == "narrow_leg" or copy.deepcopy(rng).random() < _P_NARROW
+            # The channel's first draw is its narrowband decision: look at it and put it back.
+            state = rng.bit_generator.state
+            narrow = band == "narrow_leg" or rng.random() < _P_NARROW
+            rng.bit_generator.state = state
+            # The 1 keeps this stream apart from `rng`. One more stream needs another number, but not 0: NumPy pads
+            # short seeds with zeros, so that would be `rng` again.
             audio = apply_line(audio, narrow, np.random.default_rng([self._seed, epoch, index, 1]), **self._line)
         audio = self._channel(audio, band, rng, _P_NARROW)
         return torch.from_numpy(audio), torch.from_numpy(targets)

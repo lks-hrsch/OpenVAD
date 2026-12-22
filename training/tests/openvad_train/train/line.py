@@ -71,6 +71,19 @@ def test_the_low_pass_delays_speech_by_less_than_a_millisecond() -> None:
     assert delay_ms[100:3100].max() < 0.8
 
 
+def test_the_low_pass_also_filters_the_line_noise() -> None:
+    silence, filtered = np.zeros(N, np.float32), 0
+    for seed in range(20):
+        noise = apply_line(silence, True, np.random.default_rng(seed), line_noise=(-66, -54))
+        out = apply_line(silence, True, np.random.default_rng(seed), line_noise=(-66, -54), low_pass=(3300, 3500))
+        if np.array_equal(out, noise):
+            continue
+        power = np.abs(np.fft.rfft(out[:16_000])) ** 2  # one bin per Hz
+        assert 10 * np.log10(power[3800:].mean() / power[100:3300].mean()) < -28
+        filtered += 1
+    assert filtered > 5
+
+
 def test_noise_and_low_pass_are_for_the_narrowband_path_only() -> None:
     audio = noisy()
     for seed in range(20):
