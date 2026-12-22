@@ -1,0 +1,175 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import pickle
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pytest
+from torch.utils.data import DataLoader
+
+from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
+from openvad_train.train.data import SEGMENT, STRIDE, EpochBatches, SmallSegments, frame_targets
+
+
+FRAMES = 250
+
+
+def write_cache(folder: Path, split: str, rows: list[tuple[str, str, np.ndarray, np.ndarray]]) -> Path:
+    """One pair of files in the cache contract's format from `(sample_id, band, pcm, labels)` rows."""
+    starts = np.cumsum([0] + [len(pcm) for _, _, pcm, _ in rows])[:-1]
+    np.concatenate([pcm for _, _, pcm, _ in rows]).astype("<i2").tofile(folder / f"{split}.pcm")
+    pl.DataFrame(
+        {
+            "sample_id": [r[0] for r in rows],
+            "source": ["librispeech"] * len(rows),
+            "language": ["en"] * len(rows),
+            "condition": ["clean"] * len(rows),
+            "snr_db": [None] * len(rows),
+            "band": [r[1] for r in rows],
+            "start": starts,
+            "samples": [len(r[2]) for r in rows],
+            "labels": [r[3].tolist() for r in rows],
+        },
+        schema_overrides={"snr_db": pl.Float64, "start": pl.Int64, "samples": pl.Int64, "labels": pl.List(pl.UInt8)},
+    ).write_parquet(folder / f"{split}.parquet")
+    return folder
+
+
+def ramp(samples: int) -> np.ndarray:
+    """PCM whose value names the 10 ms frame, so a segment tells where it was cut."""
+    return (np.arange(samples) // 160).astype(np.int16)
+
+
+def noisy(samples: int, seed: int = 0) -> np.ndarray:
+    return np.random.default_rng(seed).integers(-8000, 8000, samples).astype(np.int16)
+
+
+def as_float(pcm: np.ndarray) -> np.ndarray:
+    return pcm.astype(np.float32) / 32768
+
+
+def ones(samples: int) -> np.ndarray:
+    return np.ones(round(samples / 160), np.uint8)
+
+
+def test_frame_targets_takes_the_label_at_the_centre_sample() -> None:
+    labels = np.array([0, 0, 1, 1, 0, 2, 1, 1], np.uint8)
+    # centres 128, 384, 640, 896, 1152, 1408 lie in labels 0, 2, 4 (640 starts it), 5 (masked), 7 and 8 (past the end)
+    targets = frame_targets(labels, 6)
+    assert targets.dtype == np.uint8
+    assert targets.tolist() == [0, 1, 0, 2, 1, 2]
+
+
+def test_train_crops_on_the_10_ms_grid_and_labels_move_with_it(tmp_path: Path) -> None:
+    samples = 96_000
+    labels = (np.arange(600) // 7 % 3).astype(np.uint8)
+    cache = write_cache(tmp_path, "train", [("a", "narrow_native", ramp(samples), labels)])
+    dataset = SmallSegments(cache, "train", seed=3)
+    starts = set()
+    for epoch in range(8):
+        audio, targets = dataset[epoch]
+        start = int(audio[0] * 32768) * 160
+        assert 0 <= start <= samples - SEGMENT
+        assert np.array_equal(audio.numpy(), as_float(ramp(samples)[start : start + SEGMENT]))
+        assert targets.tolist() == [labels[(start + k * STRIDE + STRIDE // 2) // 160] for k in range(FRAMES)]
+        starts.add(start)
+    assert len(starts) > 1
+
+
+@pytest.mark.parametrize("split", ["train", "validation"])
+def test_a_short_row_is_padded_and_the_padding_is_masked(tmp_path: Path, split: str) -> None:
+    # 890 samples round up to 6 labels (960 samples), yet the centre of frame 3 (896) is already padding.
+    cache = write_cache(tmp_path, split, [("a", "narrow_native", noisy(890), ones(890))])
+    audio, targets = SmallSegments(cache, split, seed=0)[0]
+    assert (audio.shape, audio.numpy().dtype) == ((SEGMENT,), np.float32)
+    assert np.array_equal(audio.numpy()[:890], as_float(noisy(890)))
+    assert not audio.numpy()[890:].any()
+    assert (targets.shape, targets.numpy().dtype) == ((FRAMES,), np.uint8)
+    assert targets.tolist() == [1, 1, 1] + [2] * 247
+
+
+def test_a_train_sample_draws_only_from_seed_epoch_and_index(tmp_path: Path) -> None:
+    pcm = noisy(SEGMENT)
+    cache = write_cache(tmp_path, "train", [(f"s{i}", "wide", pcm, ones(SEGMENT)) for i in range(3)])
+    dataset = SmallSegments(cache, "train", seed=7)
+    for epoch in range(4):
+        for index in range(3):
+            expected = apply_narrowband(as_float(pcm), "wide", np.random.default_rng([7, epoch, index]))
+            assert np.array_equal(dataset[epoch * 3 + index][0].numpy(), expected)
+
+
+def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path) -> None:
+    pcm = noisy(80_000)
+    ids = [f"v{i}" for i in range(12)]
+    cache = write_cache(tmp_path, "validation", [(i, "wide", pcm, ones(80_000)) for i in ids])
+    dataset = SmallSegments(cache, "validation", seed=0)
+    processed = 0
+    for index, sample_id in enumerate(ids):
+        raw = as_float(pcm[:SEGMENT])
+        expected = apply_narrowband(raw, "wide", np.random.default_rng(eval_seed(sample_id)))
+        processed += expected is not raw
+        assert np.array_equal(dataset[index][0].numpy(), expected)
+        assert np.array_equal(dataset[index][0].numpy(), expected)  # again: repeatable
+        assert np.array_equal(SmallSegments(cache, "validation", seed=9)[index][0].numpy(), expected)
+    assert 0 < processed < len(ids)  # both kinds of draw were seen
+
+
+def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path) -> None:
+    rows = [(f"s{i}", "wide" if i % 2 else "narrow_leg", noisy(70_000, i), ones(70_000)) for i in range(6)]
+    cache = write_cache(tmp_path, "train", rows)
+    dataset = SmallSegments(cache, "train", seed=1)
+    batches = EpochBatches(len(dataset), batch_size=3, seed=1, steps=4)
+    expected = [[dataset[key] for key in keys] for keys in batches]  # opens the memmap before the dataset is pickled
+    assert len(pickle.dumps(dataset)) < (cache / "train.pcm").stat().st_size  # the pickle does not carry the audio
+    loader = DataLoader(dataset, batch_sampler=batches, num_workers=2, multiprocessing_context="spawn")
+    for (audio, targets), samples in zip(loader, expected, strict=True):
+        assert audio.numpy().tobytes() == b"".join(a.numpy().tobytes() for a, _ in samples)
+        assert targets.numpy().tobytes() == b"".join(t.numpy().tobytes() for _, t in samples)
+
+
+def test_every_row_once_per_epoch_in_a_fresh_order() -> None:
+    keys = [key for batch in EpochBatches(rows=12, batch_size=4, seed=0, steps=6) for key in batch]
+    first, second = keys[:12], keys[12:]
+    assert sorted(first) == list(range(12))
+    assert sorted(second) == list(range(12, 24))
+    assert [k % 12 for k in first] != [k % 12 for k in second]
+
+
+def test_the_incomplete_last_batch_of_an_epoch_is_dropped() -> None:
+    batches = list(EpochBatches(rows=10, batch_size=3, seed=0, steps=6))
+    assert [len(b) for b in batches] == [3] * 6
+    for epoch in range(2):
+        keys = [key for batch in batches[3 * epoch : 3 * epoch + 3] for key in batch]
+        assert len(set(keys)) == 9
+        assert all(10 * epoch <= key < 10 * (epoch + 1) for key in keys)
+
+
+@pytest.mark.parametrize("first_step", [0, 3, 4, 8])
+def test_a_resumed_sampler_yields_the_batches_it_would_have_seen(first_step: int) -> None:
+    whole = list(EpochBatches(rows=10, batch_size=3, seed=5, steps=8))
+    resumed = EpochBatches(rows=10, batch_size=3, seed=5, steps=8, first_step=first_step)
+    assert list(resumed) == whole[first_step:]
+    assert len(resumed) == 8 - first_step
+
+
+def test_a_batch_larger_than_the_split_is_an_error() -> None:
+    with pytest.raises(ValueError, match="batch_size"):
+        EpochBatches(rows=3, batch_size=4, seed=0, steps=1)
+
+
+def test_only_train_and_validation_are_read(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "test", [("a", "wide", noisy(1600), ones(1600))])
+    with pytest.raises(ValueError, match="train or validation"):
+        SmallSegments(cache, "test", seed=0)
+
+
+def test_audio_that_does_not_match_the_rows_is_an_error(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "train", [("a", "wide", noisy(1600), ones(1600))])
+    with (cache / "train.pcm").open("r+b") as pcm:
+        pcm.truncate(100)
+    with pytest.raises(ValueError, match=r"train\.pcm"):
+        SmallSegments(cache, "train", seed=0)
