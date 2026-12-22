@@ -126,7 +126,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
 - `just bench-meta [flags]`: add `upstream`, `pin`, `runtime_versions` and `upsampling` to the `meta.json` of every current run that lacks them; refuses next to a bench command or a leftover driver.
-- `just check-adapters`: lock-check, lint and test every benchmark adapter in its own environment, with the weights required; not part of `just check`.
+- `just check-adapters`: lock-check, lint and test every benchmark adapter in its own environment, with the weights required (except for an adapter with no pin yet); not part of `just check`.
 - `just fixtures`: regenerate the parity fixture (`just check` fails if the committed one is stale).
 - `just lint-py`: lint, format-check and type-check Python.
 - `just test-rs`: run Rust tests.

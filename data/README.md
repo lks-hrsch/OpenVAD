@@ -137,7 +137,7 @@ $OPENVAD_DATA_DIR/
       g0/<source>-test.parquet   G = 0 labels of one test parquet (`sample_id`, `labels_g0`, `test_sha256` in the metadata), read by `just bench-prepare openvad-medium`; no `just dataset` stage writes them
     work/<build>/             stage state, per source: index/, words/, plan/, fragments/; handcheck/{report.json,ready-report.{json,md}} once the hand labels were scored against the build (`handcheck-score`) and `ready-compare` ran, and an optional `key.json`
   models/checkpoints
-  models/<adapter>/           third-party weights of a reference system, fetched by `just bench-fetch <system>`
+  models/<adapter>/           weights of a benchmarked system: a reference system's are fetched by `just bench-fetch <system>`, OpenVAD's are copied there from a training run
   benchmarks/                 the benchmark harness (`just bench-*`)
     prepared/<dataset>/       manifest.parquet, labels.parquet and, for `openvad-medium` with sidecars, labels-g0.parquet
     runs/.bench.lock          held by every running bench command; names the holder
