@@ -26,7 +26,7 @@ from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME
 
 
 MASKED = 2
-L2 = 1e-4  # on the mean loss: small beside the data term, and keeps the weights of separable data finite
+L2 = 1e-2  # on the mean loss: at 1e-4 a representation with 514 dimensions over-fits the train clips, -0.05 AUC
 THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")
 
 
