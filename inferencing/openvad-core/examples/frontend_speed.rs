@@ -1227,7 +1227,7 @@ struct Powers {
 
 impl Powers {
     fn new(noise: &mut Noise) -> Self {
-        let average = table(BANDS, |_| 10.0_f64.powf(noise.uniform() * 9.0 - 9.0));
+        let average = table(BANDS, |_| 10.0_f64.powf(noise.uniform() * 12.0 - 12.0));
         let delta = table(BANDS, |_| 1.0 + 2.0 * noise.uniform());
         let root = table(BANDS, |_| 0.3 + 0.7 * noise.uniform());
         Self {
