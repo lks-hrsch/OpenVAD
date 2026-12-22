@@ -102,7 +102,8 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     if environment["dirty"] is not False and not args.allow_dirty:
         raise SystemExit("the code is not committed, so nobody could repeat this run: commit it or pass --allow-dirty")
 
-    segments = SmallSegments(cache, "train", args.seed, packet_loss=args.packet_loss)
+    line = {"gain_db": args.gain, "line_noise": args.line_noise, "low_pass": args.low_pass}
+    segments = SmallSegments(cache, "train", args.seed, packet_loss=args.packet_loss, **line)
     validation = SmallSegments(cache, "validation", args.seed)
     rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
     # A row without an SNR is clean, has a competing talker or is used as it is: three groups, not one.
@@ -115,7 +116,8 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             "seed": args.seed,
             "representation": args.representation,
             "backbone": args.backbone,
-            **({"packet_loss": True} if args.packet_loss else {}),  # only when on: runs from before it stay resumable
+            # Only when on: runs from before these options stay resumable.
+            **{key: vars(args)[key] for key in ("packet_loss", "gain", "line_noise", "low_pass") if vars(args)[key]},
         },
         "cache": {
             split: {
@@ -267,6 +269,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--representation", choices=REPRESENTATIONS, default="stft", help="the input of the model")
     parser.add_argument("--backbone", choices=BACKBONES, default="gru", help="what follows the first convolutions")
     parser.add_argument("--packet-loss", action="store_true", help="add lost and concealed packets to the train audio")
+    # Lists, as `config.json` gives them back. The ranges bring the simulated calls close to CallHome. That of the noise
+    # holds in front of the narrowband step, which takes 3 dB off white noise with the upper half of the band.
+    line = parser.add_argument_group("line of the simulated calls in the train audio, each drawn per sample")
+    line.add_argument("--gain", action="store_const", const=[-8, 0], help="gain of -8 to 0 dB")
+    line.add_argument("--line-noise", action="store_const", const=[-66, -54], help="white noise of -66 to -54 dBFS")
+    line.add_argument("--low-pass", action="store_const", const=[3300, 3500], help="edge at 3.3 to 3.5 kHz, on half")
     parser.add_argument("--resume", action="store_true", help="continue the run; repeat its other arguments")
     parser.add_argument("--allow-dirty", action="store_true", help="run uncommitted code and save its changes")
     return parser.parse_args(argv)

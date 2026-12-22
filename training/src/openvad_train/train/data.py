@@ -6,8 +6,8 @@
 """Training batches from the local cache: `<split>.pcm` (int16, 16 kHz) and `<split>.parquet`, one row per sample.
 
 A train key is `epoch * len(dataset) + index`, so a sample is a pure function of the seed and the key: the same in
-every worker process and after a resume. The labels ignore the 66-sample lag of the narrowband step, and a concealed
-packet keeps its label (ADR 0022).
+every worker process and after a resume. The labels ignore the 66-sample lag of the narrowband step and that of the
+low-pass (up to 0.75 ms below 3.1 kHz), and a concealed packet keeps its label (ADR 0022).
 """
 
 import asyncio
@@ -23,10 +23,12 @@ from openvad_train.dataset.labels import SAMPLES_PER_FRAME
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
 from openvad_train.dataset.packet_loss import apply_channel
 from openvad_train.dataset.parquet_io import read_parquet
+from openvad_train.train.line import Range, apply_line
 
 
 SEGMENT = 64_000  # samples, 4 s
 _FRAMES = SEGMENT // STRIDE
+_P_NARROW = 0.35  # ADR 0021
 
 
 def frame_targets(labels: np.ndarray, n_frames: int) -> np.ndarray:
@@ -44,15 +46,29 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     `train` takes the keys of `EpochBatches` and crops at random. `validation` takes the row index, starts at 0 and
     ignores `seed`.
 
-    `packet_loss` adds lost and concealed packets to `train`; crop, narrowband decision and G.711 law of a key stay the
-    same. `validation` never has any (ADR 0021), so asking for it raises `ValueError`.
+    `packet_loss` adds lost and concealed packets to `train`. `gain_db`, `line_noise` and `low_pass` are the ranges of
+    `apply_line`, for every band but `narrow_native`, whose real calls have their own level and line. All are off by
+    default; crop, narrowband decision, G.711 law and loss pattern of a key do not depend on them. `validation` never
+    has any (ADR 0021), so asking for one raises `ValueError`.
     """
 
-    def __init__(self, cache: Path, split: str, seed: int, *, packet_loss: bool = False) -> None:
+    def __init__(
+        self,
+        cache: Path,
+        split: str,
+        seed: int,
+        *,
+        packet_loss: bool = False,
+        gain_db: Range | None = None,
+        line_noise: Range | None = None,
+        low_pass: Range | None = None,
+    ) -> None:
         if split not in ("train", "validation"):
             raise ValueError(f"split must be train or validation, got {split!r}")
-        if packet_loss and split != "train":
-            raise ValueError("packet loss is for the train split only")
+        line = {"gain_db": gain_db, "line_noise": line_noise, "low_pass": low_pass}
+        self._line = {name: limits for name, limits in line.items() if limits is not None}
+        if (packet_loss or self._line) and split != "train":
+            raise ValueError("packet loss, gain, line noise and low-pass are for the train split only")
         rows = asyncio.run(read_parquet(cache / f"{split}.parquet"))
         self._train = split == "train"
         self._seed = seed
@@ -79,7 +95,7 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             epoch, index = divmod(key, len(self))
             rng = np.random.default_rng([self._seed, epoch, index])
         else:
-            index = key
+            epoch, index = 0, key
             rng = np.random.default_rng(eval_seed(self._ids[index]))
         samples = int(self._samples[index])
         start = 0
@@ -93,7 +109,16 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         audio[:length] = self._pcm[first : first + length] / 32768
         targets = frame_targets(self._labels[index][start // SAMPLES_PER_FRAME :], _FRAMES)
         targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
-        audio = self._channel(audio, self._bands[index], rng)
+        band = self._bands[index]
+        if self._line and band != "narrow_native":
+            # The channel's first draw is its narrowband decision: look at it and put it back.
+            state = rng.bit_generator.state
+            narrow = band == "narrow_leg" or rng.random() < _P_NARROW
+            rng.bit_generator.state = state
+            # The 1 keeps this stream apart from `rng`. One more stream needs another number, but not 0: NumPy pads
+            # short seeds with zeros, so that would be `rng` again.
+            audio = apply_line(audio, narrow, np.random.default_rng([self._seed, epoch, index, 1]), **self._line)
+        audio = self._channel(audio, band, rng, _P_NARROW)
         return torch.from_numpy(audio), torch.from_numpy(targets)
 
 
