@@ -1100,38 +1100,84 @@ impl Kernel for Pool {
     }
 }
 
-/// Per-channel energy normalisation with the parameters LEAF starts from (notebook 07).
+/// A running average per band, `average + rate * (energy - average)`: PCEN's smoother and the level of notebook 07.
 #[derive(Clone)]
-struct Pcen {
-    input: Buffer,
-    smooth: Buffer,
+struct Smoother {
+    energy: Buffer,
+    keep: Buffer, // 1 - rate, learned per band
+    average: Buffer,
+}
+
+impl Smoother {
+    fn new(noise: &mut Noise) -> Self {
+        Self {
+            energy: table(BANDS, |_| noise.uniform()),
+            keep: table(BANDS, |_| 0.9 + 0.08 * noise.uniform()),
+            average: table(BANDS, |_| 0.1),
+        }
+    }
+}
+
+impl Kernel for Smoother {
+    #[inline(always)]
+    unsafe fn step<V: Lanes>(&mut self) {
+        for band in (0..BANDS).step_by(V::N) {
+            let energy = V::load(&self.energy, band);
+            let average = V::load(&self.average, band);
+            average
+                .sub(energy)
+                .mul_add(V::load(&self.keep, band), energy)
+                .store(&mut self.average, band);
+        }
+    }
+    fn output(&self) -> &[f32] {
+        &self.average[..BANDS]
+    }
+}
+
+/// The rest of per-channel energy normalisation (PCEN), two power functions per band:
+/// (energy / (average + 1e-12)^alpha + delta)^root - delta^root, with four parameters learned per band.
+#[derive(Clone)]
+struct Powers {
+    energy: Buffer,
+    average: Buffer,
+    minus_alpha: Buffer,
+    delta: Buffer,
+    root: Buffer,
+    offset: Buffer, // delta^root
     out: Buffer,
 }
 
-impl Pcen {
+impl Powers {
     fn new(noise: &mut Noise) -> Self {
+        let average = table(BANDS, |_| 10.0_f64.powf(noise.uniform() * 9.0 - 9.0));
+        let delta = table(BANDS, |_| 1.0 + 2.0 * noise.uniform());
+        let root = table(BANDS, |_| 0.3 + 0.7 * noise.uniform());
         Self {
-            input: table(BANDS, |_| noise.uniform()),
-            smooth: table(BANDS, |_| 0.1),
+            energy: table(BANDS, |band| {
+                4.0 * noise.uniform() * f64::from(average[band])
+            }),
+            average,
+            minus_alpha: table(BANDS, |_| -0.8 - 0.2 * noise.uniform()),
+            offset: table(BANDS, |band| {
+                f64::from(delta[band]).powf(f64::from(root[band]))
+            }),
+            delta,
+            root,
             out: Buffer::zeros(pad(BANDS)),
         }
     }
 }
 
-impl Kernel for Pcen {
+impl Kernel for Powers {
     #[inline(always)]
     unsafe fn step<V: Lanes>(&mut self) {
-        let [keep, alpha, delta, root] = [0.937, -0.96, 2.0, 0.5].map(|x| V::splat(x));
-        let floor = V::splat(FLOOR);
         for band in (0..BANDS).step_by(V::N) {
-            let energy = V::load(&self.input, band);
-            let smooth = V::load(&self.smooth, band);
-            let smooth = smooth.sub(energy).mul_add(keep, energy);
-            smooth.store(&mut self.smooth, band);
-            let gain = exp(ln(smooth.add(floor)).mul(alpha));
-            let value = exp(ln(energy.mul_add(gain, delta)).mul(root));
-            value
-                .sub(V::splat(std::f32::consts::SQRT_2))
+            let average = V::load(&self.average, band).add(V::splat(1e-12));
+            let gain = exp(ln(average).mul(V::load(&self.minus_alpha, band)));
+            let value = V::load(&self.energy, band).mul_add(gain, V::load(&self.delta, band));
+            exp(ln(value).mul(V::load(&self.root, band)))
+                .sub(V::load(&self.offset, band))
                 .store(&mut self.out, band);
         }
     }
@@ -1532,6 +1578,20 @@ fn check(noise: &mut Noise) -> String {
     let root = after(Compress::new(Function::CubeRoot, 100_000, noise), 1);
     let cube_root_error = errors(root.output(), |i| x(&root, i).cbrt()).0;
 
+    let powers = after(Powers::new(noise), 1);
+    let pcen = |band: usize| {
+        let [energy, average, minus_alpha, delta, root] = [
+            &powers.energy,
+            &powers.average,
+            &powers.minus_alpha,
+            &powers.delta,
+            &powers.root,
+        ]
+        .map(|table| f64::from(table[band]));
+        (energy * (average + 1e-12).powf(minus_alpha) + delta).powf(root) - delta.powf(root)
+    };
+    let pcen_error = errors(powers.output(), pcen).1;
+
     // band weights against the full matrix
     let rows = gammatone_weights();
     let bands = after(Sparse::new(&rows, noise), 1);
@@ -1559,11 +1619,12 @@ fn check(noise: &mut Noise) -> String {
     assert!(fft_error < 1e-6, "FFT: {fft_error:e} of the peak");
     assert!(ln_error < 2e-6, "ln: {ln_error:e}");
     assert!(cube_root_error < 2e-6, "cube root: {cube_root_error:e}");
+    assert!(pcen_error < 1e-5, "PCEN: {pcen_error:e}");
     assert!(sparse_error < 1e-6, "band weights: {sparse_error:e}");
     assert!(gammatone_error < 0.02, "gammatone: {gammatone_error:e}");
     assert!(gabor_error < 0.02, "Gabor: {gabor_error:e}");
     format!(
-        r#"{{"fft_error_of_peak": {fft_error:.1e}, "ln_absolute_error": {ln_error:.1e}, "cube_root_relative_error": {cube_root_error:.1e}}}"#
+        r#"{{"fft_error_of_peak": {fft_error:.1e}, "ln_absolute_error": {ln_error:.1e}, "cube_root_relative_error": {cube_root_error:.1e}, "pcen_absolute_error": {pcen_error:.1e}}}"#
     )
 }
 
@@ -1590,6 +1651,7 @@ fn parts(noise: &mut Noise) -> Vec<String> {
         ("sqrt_257", Function::Sqrt, BINS, 1),
         ("ln_40", Function::Ln, BANDS, LN_OPS),
         ("ln_64", Function::Ln, FILTERS, LN_OPS),
+        ("ln_80", Function::Ln, 2 * BANDS, LN_OPS),
         ("ln_257", Function::Ln, BINS, LN_OPS),
         (
             "cube_root_40",
@@ -1681,21 +1743,28 @@ fn parts(noise: &mut Noise) -> Vec<String> {
     };
     parts.push(measure("leaf_pooling", &kernel, &cost));
 
-    let kernel = Pcen::new(noise);
+    let kernel = Smoother::new(noise);
     let cost = Cost {
-        macs: 4 * BANDS, // smoother, gain and offset (notebook 07)
-        other: BANDS * 2 * (LN_OPS + 1 + EXP_OPS),
-        table_bytes: 4 * BANDS * float, // learned per band, although this kernel uses one value for all
+        macs: 2 * BANDS, // as notebook 07 counts PCEN
+        other: 0,
+        table_bytes: BANDS * float,
         state_bytes: BANDS * float,
     };
-    parts.push(measure("pcen_40", &kernel, &cost));
+    parts.push(measure("smoother_40", &kernel, &cost));
     let mut silent = kernel;
-    silent.input.fill(0.0);
-    let silent = after(silent, 3000);
-    assert!(silent.smooth.iter().any(|x| x.is_subnormal()));
-    parts.push(measure("pcen_silence", &silent, &cost));
+    silent.energy.fill(0.0);
+    let silent = after(silent, 6000);
+    assert!(silent.average.iter().any(|x| x.is_subnormal()));
+    parts.push(measure("smoother_silence", &silent, &cost));
+    let cost = Cost {
+        macs: 0,
+        other: BANDS * (2 * (LN_OPS + 1 + EXP_OPS) + 3),
+        table_bytes: 4 * BANDS * float,
+        state_bytes: 0,
+    };
+    parts.push(measure("pcen_powers_40", &Powers::new(noise), &cost));
 
-    for inputs in [BINS, FILTERS, BANDS, COEFFICIENTS] {
+    for inputs in [BINS, 2 * BANDS, FILTERS, BANDS, COEFFICIENTS] {
         let kernel = Layer::new(inputs, noise);
         let cost = Cost {
             macs: OUTPUTS * KERNEL * inputs,
