@@ -225,3 +225,17 @@ def test_split_over_does_not_leave_a_last_piece_under_one_second():
     assert split_over(t, end_ms=60_005) == [Chunk(0, 30_000), Chunk(30_000, 60_005)]
     assert split_over(t, end_ms=60_999) == [Chunk(0, 30_000), Chunk(30_000, 60_999)]
     assert split_over(t, end_ms=61_000)[-1] == Chunk(60_000, 61_000)
+
+
+@pytest.mark.parametrize(
+    ("speech", "end_ms", "edges"),
+    [
+        pytest.param(
+            [(0, 30_500)], 200_000, [0, *range(31_000, 181_001, 30_000), 200_000], id="the-last-word-crosses-the-limit"
+        ),
+        pytest.param([(0, 30_000)], 200_000, [*range(0, 180_001, 30_000), 200_000], id="a-silence-starts-at-the-limit"),
+        pytest.param([(30_000, 40_000)], None, [0, 30_000, 40_000], id="a-silence-ends-at-the-limit"),
+    ],
+)
+def test_split_over_keeps_the_limit_at_the_edges_of_a_silence(speech, end_ms, edges):
+    assert split_over(timing(speech), end_ms=end_ms) == [Chunk(s, e) for s, e in pairwise(edges)]
