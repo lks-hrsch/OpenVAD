@@ -16,5 +16,66 @@ module = "openvad_adapter_openvad"
 model_source = "../../../inferencing/openvad"
 
 [[row]]
-name = "openvad-pytorch"
-variant = {}
+name = "small-logmel-gru-noline-s0"
+variant = { run = "small-logmel-gru-noline-s0", sha256 = "54d5a58fcfc56bcb9dc15df8a537951be5d7d2fa6856630a7fb854f9e1a1701d" }
+weights_sha256 = "54d5a58fcfc56bcb9dc15df8a537951be5d7d2fa6856630a7fb854f9e1a1701d"
+
+[[row]]
+name = "small-logmel-gru-noline-s1"
+variant = { run = "small-logmel-gru-noline-s1", sha256 = "1692128f874ba528e178a91fd70ebf33d751471792bd7d3de98d1399c65d7f0b" }
+weights_sha256 = "1692128f874ba528e178a91fd70ebf33d751471792bd7d3de98d1399c65d7f0b"
+
+[[row]]
+name = "small-logmel-gru-noline-s2"
+variant = { run = "small-logmel-gru-noline-s2", sha256 = "c13e63606672e3a6b661eda558196c72d08a398e78faa509919518a3fe06d8a3" }
+weights_sha256 = "c13e63606672e3a6b661eda558196c72d08a398e78faa509919518a3fe06d8a3"
+
+[[row]]
+name = "small-logmel-gru-noline-s3"
+variant = { run = "small-logmel-gru-noline-s3", sha256 = "1bc93d1eb4b0af53ef542be8262c09b841b1f45c0c80f4f571b4672b387c517c" }
+weights_sha256 = "1bc93d1eb4b0af53ef542be8262c09b841b1f45c0c80f4f571b4672b387c517c"
+
+[[row]]
+name = "small-logmel-gru-noline-s4"
+variant = { run = "small-logmel-gru-noline-s4", sha256 = "323aafd613219a0214b70a76d53556a6a0744fc94ea87aa40ea8d20fc686dca2" }
+weights_sha256 = "323aafd613219a0214b70a76d53556a6a0744fc94ea87aa40ea8d20fc686dca2"
+
+[[row]]
+name = "small-logmel-gru-s0"
+variant = { run = "small-logmel-gru-s0", sha256 = "86225c8c356b3af924702c607a27c9a923b0f8a38ff063c9290564158c86d77d" }
+weights_sha256 = "86225c8c356b3af924702c607a27c9a923b0f8a38ff063c9290564158c86d77d"
+
+[[row]]
+name = "small-logmel-gru-s1"
+variant = { run = "small-logmel-gru-s1", sha256 = "a6dac933a2ca0c0b2363c5cd5e7900c8359a5cb13cd366921c11bff6d58bc604" }
+weights_sha256 = "a6dac933a2ca0c0b2363c5cd5e7900c8359a5cb13cd366921c11bff6d58bc604"
+
+[[row]]
+name = "small-logmel-gru-s2"
+variant = { run = "small-logmel-gru-s2", sha256 = "0e44137aabf394081407bd6ca064d27e9b929cdd5a390ad3af7aa5bd5e82318e" }
+weights_sha256 = "0e44137aabf394081407bd6ca064d27e9b929cdd5a390ad3af7aa5bd5e82318e"
+
+[[row]]
+name = "small-logmel-gru-loss-s0"
+variant = { run = "small-logmel-gru-loss-s0", sha256 = "236abd8b4a77c4530b92fbd7e3c79891748ef94159de5639ed0e89c91fbc453a" }
+weights_sha256 = "236abd8b4a77c4530b92fbd7e3c79891748ef94159de5639ed0e89c91fbc453a"
+
+[[row]]
+name = "small-logmel-gru-loss-s1"
+variant = { run = "small-logmel-gru-loss-s1", sha256 = "2b2cd4c3c10adc2913cfa7e18cfd0e7ad0cd75ae90da7251ce6c25edcec340a8" }
+weights_sha256 = "2b2cd4c3c10adc2913cfa7e18cfd0e7ad0cd75ae90da7251ce6c25edcec340a8"
+
+[[row]]
+name = "small-logmel-gru-loss-s2"
+variant = { run = "small-logmel-gru-loss-s2", sha256 = "6e7f6fcf9041b2534135786d55e68f3a84345a3e589bafe130144cf09e7bb5c0" }
+weights_sha256 = "6e7f6fcf9041b2534135786d55e68f3a84345a3e589bafe130144cf09e7bb5c0"
+
+[[row]]
+name = "small-logmel-gru-loss-s3"
+variant = { run = "small-logmel-gru-loss-s3", sha256 = "2182035657deea4535d0ff2fb1bd3debc2dc13124dbec7e9c279a09ea31d317e" }
+weights_sha256 = "2182035657deea4535d0ff2fb1bd3debc2dc13124dbec7e9c279a09ea31d317e"
+
+[[row]]
+name = "small-logmel-gru-loss-s4"
+variant = { run = "small-logmel-gru-loss-s4", sha256 = "02607a2c70c54a710db98048ffaadf1c22e7394e9f41d48ab82037a5257aafb2" }
+weights_sha256 = "02607a2c70c54a710db98048ffaadf1c22e7394e9f41d48ab82037a5257aafb2"
