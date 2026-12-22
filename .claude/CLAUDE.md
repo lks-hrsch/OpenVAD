@@ -118,7 +118,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 
 - `just setup`: fetch the `docs/tudcd-scr` submodule and install the Python workspace (never clones `tools/`).
 - `just fmt`: format all code.
-- `just check`: lint and type-check everything, plus the lockfile check, the large-file guard, fixtures, the engine guard and tests. It sets `OPENVAD_REQUIRE_FFMPEG=1`, so the codec tests fail, not skip, without the pinned ffmpeg (`data/README.md`).
+- `just check`: lint and type-check everything, plus the lockfile check, the large-file guard, the notebook output guard (no committed `.ipynb` keeps outputs, ADR 0024), fixtures, the engine guard and tests. It sets `OPENVAD_REQUIRE_FFMPEG=1`, so the codec tests fail, not skip, without the pinned ffmpeg (`data/README.md`).
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
 - `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
@@ -132,6 +132,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just test-rs`: run Rust tests.
 - `just lint-rs`: check Rust formatting and clippy.
 - `just guard-engine`: fail if any Rust crate pulls in a third-party inference runtime.
+- `just notebooks [names]`: execute the concept notebooks in `training/notebooks` (named without `.ipynb`; none means all) into `$OPENVAD_DATA_DIR/notebooks` as HTML; the notebooks themselves stay without outputs.
 - `just thesis`: build the thesis PDF into `docs/thesis/build`.
 - `just watch <doc>`: rebuild a document on every save.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
