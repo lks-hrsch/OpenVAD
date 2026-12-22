@@ -19,7 +19,7 @@ from adapters_support import write_manifest_stub
 from openvad_bench import __main__ as cli
 from openvad_bench import conditions, render_loss
 from openvad_bench import render as render_rule
-from openvad_bench.conditions import CONDITIONS, condition_digest
+from openvad_bench.conditions import CONDITIONS, NATIVE_CONDITIONS, condition_digest
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import DIGEST_KEY, _read_cached, _write_cached, cache_relpath, missing_cache
@@ -34,7 +34,8 @@ from openvad_bench.score import (
     strata,
 )
 from openvad_bench_driver import samples_sha256
-from openvad_rs import half_band_taps
+from openvad_bench_driver.run import manifest_rate
+from openvad_rs import decimate_2x, half_band_taps
 from openvad_train.dataset import conceal, g711, narrowband, packet_loss
 from prepared_support import librivad_files, openvad_files, write_audio, write_prepared
 
@@ -60,7 +61,7 @@ def test_the_render_wrapper_renders_the_law_of_its_condition(condition, law):
 
 
 def test_an_unknown_or_unrendered_condition_is_an_error():
-    for name in ("16k", "8k-native", "band"):
+    for name in ("16k", "tel5-native", "native", "band"):
         for x in (audio(), np.full(40, 0.3, np.float32)):  # law_of runs first: also for audio that renders as silence
             with pytest.raises(ValueError, match="condition"):
                 render(x, name, "f/1")
@@ -131,6 +132,43 @@ def test_a_tel_law_setting_of_none_or_empty_is_an_error_for_every_length(monkeyp
         with pytest.raises(ValueError, match="law"):
             render(np.full(length, 0.3, np.float32), "tel", "f/1")
     assert conditions.law_of("8k", "f/1") == "none"  # the 8k condition ignores the setting
+
+
+@pytest.mark.parametrize(("condition", "law"), [("8k-native", "none"), ("tel-native", "A")])
+@pytest.mark.parametrize("length", [3200, 3201, 133])
+def test_a_native_render_is_the_8_khz_signal_of_its_16_khz_render(condition, law, length):
+    x = audio()[:length]
+    native = conditions.render(x, condition, "f/1")
+    assert (native.shape, native.dtype) == ((length // 2,), np.float32)
+    assert native.tobytes() == render(x, NATIVE_CONDITIONS[condition], "f/1")[1::2].tobytes()
+    # the interpolator copies its input, so this is the decimated signal (after G.711), advanced by 17 samples, with
+    # the zero tail of the 16 kHz render (66 samples there, 33 here)
+    narrow = decimate_2x(x)
+    narrow = g711.alaw_roundtrip(narrow) if law == "A" else narrow
+    assert np.array_equal(native[:-33], narrow[17:][: len(native) - 33])
+    assert not native[-33:].any()
+    assert conditions.law_of(condition, "f/1") == law
+
+
+def test_a_native_render_leads_its_input_by_half_an_8_khz_sample():
+    t = np.arange(16_000) / 16_000
+    x = (0.3 * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
+    native = conditions.render(x, "8k-native", "f/1")[100:-100]
+    assert np.abs(native - x[1::2][100:-100]).max() < 1e-3  # sample j holds what the input has at 2 j + 1, not at 2 j
+    assert np.abs(native - x[0::2][100:-100]).max() > 0.05
+
+
+@pytest.mark.parametrize("condition", NATIVE_CONDITIONS)
+def test_a_native_render_of_audio_not_longer_than_the_lag_is_silence(condition):
+    assert conditions.render(np.full(40, 0.3, np.float32), condition, "f/1").tolist() == [0.0] * 20
+
+
+def test_a_native_telephone_render_follows_the_law_setting(monkeypatch):
+    monkeypatch.setattr(conditions, "TEL_LAW", None)
+    x = audio()
+    f = next(f for f in (f"f/{i}" for i in range(200)) if render_rule.mix_law(f) == "mu")
+    assert conditions.law_of("tel-native", f) == "mu"
+    assert np.array_equal(conditions.render(x, "tel-native", f), render_rule.render(x, "mu")[1::2])
 
 
 def test_law_of_an_unknown_condition_is_an_error():
@@ -288,6 +326,18 @@ def test_the_digests_of_8k_and_tel_are_those_of_the_pinned_lines(monkeypatch, co
     assert condition_digest("base", condition) == expected
 
 
+@pytest.mark.parametrize(
+    ("condition", "setting", "law"),
+    [("8k-native", "A", "none"), ("tel-native", "A", "A"), ("tel-native", None, "mix0.9")],
+    ids=str,
+)
+def test_a_native_digest_adds_the_sample_it_starts_at(monkeypatch, condition, setting, law):
+    write_manifest_stub("base")
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    lines = [*pinned_lines(condition, law), "native_offset=1"]
+    assert condition_digest("base", condition) == hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
 def test_the_tel5_digest_adds_the_loss_files_and_the_rate():
     write_manifest_stub("base")
     lines = [
@@ -414,7 +464,7 @@ def test_digest_of_an_unknown_condition_is_an_error_with_and_without_a_manifest(
     monkeypatch.setattr(conditions, "TEL_LAW", setting)
     if manifest:
         write_manifest_stub("base")
-    for name in ("16k", "8k-native", "band"):
+    for name in ("16k", "tel5-native", "native", "band"):
         with pytest.raises(ValueError, match="condition"):
             condition_digest("base", name)
 
@@ -468,6 +518,34 @@ def test_prepare_renders_every_file_and_keeps_the_labels(base, condition):
         assert row["path"] == cache_relpath(dataset, row["file_id"])
         assert np.array_equal(rendered, render(cached(base_path), condition, row["file_id"]))
         assert row["sha256"] == samples_sha256(rendered)
+
+
+@pytest.mark.parametrize("condition", NATIVE_CONDITIONS)
+@pytest.mark.parametrize("base", BASES)
+def test_prepare_builds_the_native_dataset_of_a_condition(base, condition):
+    base_manifest = prepare_base(base)
+    of_16k = f"{base}-{NATIVE_CONDITIONS[condition]}"
+    conditions.prepare(of_16k, 1)
+    dataset = f"{base}-{condition}"
+    conditions.prepare(dataset, 1)
+    built, twin = manifest_of(dataset), manifest_of(of_16k)
+    same = ["file_id", "n_frames", "unit", "source", "condition", "noise", "snr_db", "concat", "law"]
+    assert built.columns == twin.columns
+    assert built.select(same).equals(twin.select(same))  # files, order, units and strata of the 16 kHz condition
+    assert built["n_samples"].to_list() == [n // 2 for n in base_manifest["n_samples"]]
+    labels, twin_labels = (prepared_dir(name) / "labels.parquet" for name in (dataset, of_16k))
+    assert labels.read_bytes() == twin_labels.read_bytes()
+    for path, twin_path, sha in zip(built["path"], twin["path"], built["sha256"], strict=True):
+        native = _read_cached(cache_dir() / path, 8_000)
+        assert native is not None  # the WAV itself says 8 kHz
+        assert np.array_equal(native, cached(twin_path)[1::2])
+        assert sha == samples_sha256(native)
+    metadata = pl.read_parquet_metadata(prepared_dir(dataset) / "manifest.parquet")
+    assert "upsampling" not in metadata  # nothing was upsampled, so no resampler delay is reported
+    assert metadata[DIGEST_KEY] == condition_digest(base, condition)
+    assert manifest_rate(prepared_dir(dataset) / "manifest.parquet") == 8_000  # what the driver reads
+    assert manifest_rate(prepared_dir(of_16k) / "manifest.parquet") == 16_000
+    assert missing_cache(dataset) == []
 
 
 @pytest.mark.parametrize(
@@ -612,13 +690,26 @@ def test_a_two_worker_build_equals_a_one_worker_build(monkeypatch, tmp_path):
         ("librivad-medium-8k", ("librivad-medium", "8k")),
         ("librivad-small-tel", ("librivad-small", "tel")),
         ("openvad-medium-tel5", ("openvad-medium", "tel5")),
+        ("openvad-medium-tel-native", ("openvad-medium", "tel-native")),
+        ("librivad-small-8k-native", ("librivad-small", "8k-native")),
     ],
 )
 def test_split_parses_the_suffix(name, expected):
     assert conditions.split(name) == expected
 
 
-@pytest.mark.parametrize("name", ["openvad-medium", "openvad-medium-16k", "-8k", "tel"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "openvad-medium",
+        "openvad-medium-16k",
+        "-8k",
+        "tel",
+        "-8k-native",
+        "openvad-medium-native",
+        "openvad-medium-tel5-native",
+    ],
+)
 def test_split_refuses_a_name_without_a_condition_suffix(name):
     with pytest.raises(ValueError, match=re.escape(repr(name))):
         conditions.split(name)
@@ -659,6 +750,16 @@ def test_registered_condition_datasets_match_their_names():
         assert name in SCORED_DATASETS
         assert name not in ACCURACY_DATASETS
     assert found == CONDITION_DATASETS
+
+
+def test_registered_native_datasets_match_their_names():
+    found = {name: entry for name, entry in DATASETS.items() if entry.rate == 8_000}
+    assert set(found) == {f"{base}-{c}" for base in BASES for c in NATIVE_CONDITIONS} | {"librivad-small-8k-native"}
+    for name, entry in found.items():
+        assert conditions.split(name) == (entry.family, entry.condition)
+        assert PREPARERS[name] == "openvad_bench.conditions"
+        assert entry.scored
+        assert not entry.accuracy  # a bare run stays on the bases
 
 
 @pytest.mark.parametrize("dataset", sorted(CONDITION_DATASETS))

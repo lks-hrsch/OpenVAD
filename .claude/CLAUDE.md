@@ -123,7 +123,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
 - `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
-- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k`, `<base>-tel` and `<base>-tel5` of the first two, rendered from their prepared base, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).
+- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k`, `<base>-tel` and `<base>-tel5` of the first two, their 8 kHz audio `<base>-8k-native` and `<base>-tel-native`, and `librivad-small-8k-native`, all rendered from their prepared base, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
 - `just bench-meta [flags]`: add `upstream`, `pin`, `runtime_versions` and `upsampling` to the `meta.json` of every current run that lacks them; refuses next to a bench command or a leftover driver.
