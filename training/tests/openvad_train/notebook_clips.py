@@ -93,7 +93,7 @@ def _publish(root: Path, rows_by_split: dict[str, list[dict]]) -> dict[str, np.n
 def test_each_group_takes_its_lowest_ranks_clean_first_then_falling_snr():
     decoys = [
         _row("swc/not-small", 1, in_small=False),
-        _row("swc/narrow", 2, band="narrow"),
+        _row("swc/narrow", 2, band="narrow_leg"),
         _row("swc/short", 3, duration=3.99),
         _row("swc/long", 4, duration=15.01),
         _row("swc/no-speech", 5, speech_ratio=0.0),

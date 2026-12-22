@@ -26,12 +26,14 @@ _POINTER = ("audio_format", "audio_filepath", "byte_offset", "byte_length", "off
 
 @dataclass(frozen=True)
 class Clip:
+    """ "clean" means no added noise; the stored channel (room, handset, AGC, codec) can still apply."""
+
     sample_id: str
     source: str
     language: str
     condition: str
     snr_db: float | None  # None for clean clips
-    codec: str | None  # as stored: "none" where no codec leg ran
+    codec: str  # as stored: "none" where no codec leg ran
     audio: np.ndarray  # float32, mono, 16 kHz
     labels: np.ndarray  # uint8 per 10 ms: 0 non-speech, 1 speech, 2 masked
 
