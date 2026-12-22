@@ -19,14 +19,14 @@ Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-
 - LibriVAD test splits are never trained on: `medium` test and `small` test are benchmarks (owner, 2026-11-04; [0020](0020-evaluation-benchmarks.md)). Nothing trains on `small` train (owner, 2026-12-01).
 - LibriVAD `medium` train reaches training through the tiers: Small and Medium take rows of it, as English's only source ([0028](0028-small-tier.md), [0029](0029-medium-tier.md)) (owner, 2026-11-27).
 - Early stopping and checkpoint choice use a fixed subset of 15 to 30 h of dev.
-  The training loop has less: the first 4 s of each of Small's 3,842 validation clips, 4.2 h of their 11.3 h.
+- The training loop validates on whole clips (owner, 2026-12-22): Small's 3,842 validation clips. They are 11.3 h, less than those 15 to 30 h.
+  The first 4 s of each clip give other distances between the models: for eight checkpoints on Small, the AUC of the GRU and the LSTM is 0.015 above that of the convolutions on whole clips and 0.007 on the first 4 s, and the lead of PCEN over log-mel is 0.0001 against 0.0006 (means of three seeds each).
 - Retune the 2 or 3 best configurations on the tier of the full training (learning rate, width, epochs) before their seeds.
 - Compare runs by steps or frames seen, not by epochs.
 - Number formats only on the final model.
 
 ## Open questions
 
-- Validate on whole clips? For eight checkpoints on Small, whole clips raise the AUC of GRU and LSTM by 0.003 to 0.005 and lower that of the convolutions by 0.003, so their gap grows from 0.007 to 0.015, and the lead of PCEN over log-mel falls from 0.0006 to 0.0001 (means of three seeds each).
 - Which tier the full training uses; scaling tests across the tiers decide it (owner, 2026-12-01). Large is not defined ([0018](0018-datasets.md#tiers)).
 - What does the budget cap: the number of configurations per axis, the number of runs, or GPU-hours? Only about 20 configurations are fixed so far.
 - Is week 10 the variants slot, and where is the work plan?

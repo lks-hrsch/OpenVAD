@@ -36,7 +36,7 @@ from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
 from openvad_train.train.cache import cached_tier, lock_cache, train_cache_dir
-from openvad_train.train.data import EpochBatches, SmallSegments
+from openvad_train.train.data import SEGMENT, EpochBatches, SmallSegments, pad_clips
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
 
@@ -61,20 +61,26 @@ def score(logits: Tensor, targets: Tensor) -> dict:
     return {"loss": masked_bce(logits, targets).item(), "auc": auc, "frames": positive + negative}
 
 
-def evaluate(model: OpenVAD, segments: SmallSegments, groups: Sequence[str], batch_size: int) -> dict:
-    """The `score` over all segments, and under `snr` over those of each group; `groups` names that of each segment."""
+def evaluate(model: OpenVAD, clips: SmallSegments, groups: Sequence[str], batch_size: int) -> dict:
+    """The `score` over the frames of all clips, and under `snr` over those of each group; `groups` names that of each
+    clip. A batch has no more audio than `batch_size` train segments, or is one clip.
+    """
     model.eval()
     device = next(model.parameters()).device
-    logits, targets = [], []
+    names = sorted(set(groups))
+    group_of = torch.tensor([names.index(group) for group in groups])
+    batches = clips.batches(batch_size * SEGMENT)
+    logits, targets, members = [], [], []
     with torch.no_grad():
-        for audio, target in _loader(segments, batch_size=batch_size):
-            logits.append(model(audio.to(device)).cpu())
-            targets.append(target)
-    logits, targets = torch.cat(logits), torch.cat(targets)
-    by_group = {}
-    for group in sorted(set(groups)):
-        rows = torch.tensor([g == group for g in groups])
-        by_group[group] = score(logits[rows], targets[rows])
+        for batch, (audio, target) in zip(
+            batches, _loader(clips, batch_sampler=batches, collate_fn=pad_clips), strict=True
+        ):
+            keep = target < 2
+            logits.append(model(audio.to(device)).cpu()[keep])
+            targets.append(target[keep])
+            members.append(group_of[batch][:, None].expand_as(keep)[keep])
+    logits, targets, members = torch.cat(logits), torch.cat(targets), torch.cat(members)
+    by_group = {name: score(logits[members == i], targets[members == i]) for i, name in enumerate(names)}
     return {**score(logits, targets), "snr": by_group}
 
 
@@ -134,6 +140,7 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
                 for split, n in (("train", len(segments)), ("validation", len(validation)))
             },
         },
+        "validation": "whole clips",  # runs without this entry had the first 4 s of each
     }
 
     seed_all(args.seed)
@@ -144,7 +151,11 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     step, now = 0, datetime.now(UTC).isoformat(timespec="seconds")
     if args.resume:
         started = json.loads((folder / "config.json").read_text())
-        started.get("cache", {}).setdefault("tier", "small")  # the only one before the entry
+        if "validation" not in started:
+            raise SystemExit(
+                f"{folder} validated on the first 4 s of each clip and a run now does on whole clips, so its scores "
+                "before and after a resume would not compare: start a new run"
+            )
         for key, value in config.items():
             if started.get(key) != value:
                 raise SystemExit(f"{folder} was started with other {key}: {started.get(key)}, now {value}")

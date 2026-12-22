@@ -173,6 +173,7 @@ Training reads no audio from the share: `just train-cache [--tier small|medium] 
 `--tier` picks the `train` rows: Small (30,948 rows, 91.8 h; the default) or Medium (153,958 rows, 459.7 h, all of Small's among them). `validation` always holds the Small rows, so that every run is judged on the same clips.
 A folder holds one tier, and a build stops where it finds the `train` split of the other: set `OPENVAD_TRAIN_CACHE` to another local folder for the second tier, for the build and for the training. A copy of the three `validation.*` files of the first folder saves building them again.
 A run records the tier of its cache as `cache.tier` in its `config.json`; a run without the entry trained on Small.
+It validates on whole clips and records that as `validation`; a run without that entry validated on the first 4 s of each clip, so its scores do not compare with those of a newer run, and it does not resume.
 `<split>.pcm` is the raw little-endian int16 audio at 16 kHz of all rows one after another, and `<split>.parquet` has one row per sample with its place in that file (`start`, `samples`) and its 10 ms `labels`; that of Medium also has the column `tier`.
 The pair takes about 11 GB for `train` (53 GB for Medium) and 1.3 GB for `validation`, and twice that while it is built.
 The Parquet file is written last, so where it exists the pair is complete; a cache that no longer matches the published rows is rebuilt. `<split>.pointers.sha256`, a hash of where the audio of each row is published, tells a cache of older audio.

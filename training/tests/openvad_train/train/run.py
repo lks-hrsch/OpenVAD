@@ -135,6 +135,7 @@ def test_a_run_writes_its_files(tmp_path: Path, cache: Path) -> None:
         "backbone": "gru",
     }
     assert config["parameters"] == 86_785  # folded, as in the exported file and notebook 08
+    assert config["validation"] == "whole clips"
     assert config["cache"] == {
         "tier": "small",
         **{
@@ -256,6 +257,35 @@ def test_each_snr_is_scored_on_its_own_rows(cache: Path) -> None:
         assert scores["snr"][key] == pytest.approx(expected, abs=1e-6)
 
 
+def test_the_scores_count_every_frame_of_every_clip_once_whatever_the_batch(cache: Path) -> None:
+    lengths = [300, 8_000, 20_100, 64_000, 64_000, 90_000, 1_600, 264_000]
+    starts = np.cumsum(lengths) - lengths
+    rng = np.random.default_rng(1)
+    labels = [rng.integers(0, 3, round(samples / 160)).astype(np.uint8) for samples in lengths]
+    path = cache / "validation.parquet"
+    clips = {"start": starts, "samples": pl.Series(lengths), "labels": pl.Series([mine.tolist() for mine in labels])}
+    pl.read_parquet(path).with_columns(band=pl.lit("narrow_native"), **clips).write_parquet(path)
+    torch.manual_seed(0)
+    model, groups = run.OpenVAD().eval(), ["clean", "0", "competing", "-5"] * 2
+    pcm = torch.from_numpy(np.fromfile(cache / "validation.pcm", "<i2").astype(np.float32) / 32768)
+    alone = []  # the logits and targets of each clip by itself
+    for start, samples, mine in zip(starts, lengths, labels, strict=True):
+        audio = torch.zeros(1, (samples + 255) // 256 * 256)
+        audio[0, :samples] = pcm[start : start + samples]
+        centres = np.arange(128, samples, 256)
+        centres = centres[centres // 160 < len(mine)]
+        with torch.no_grad():
+            alone.append((model(audio)[0, : len(centres)], torch.from_numpy(mine[centres // 160])))
+    for batch_size in (1, 2, 100):
+        scores = run.evaluate(model, SmallSegments(cache, "validation", 0), groups, batch_size)
+        by_snr = scores.pop("snr")
+        assert scores == pytest.approx(run.score(*map(torch.cat, zip(*alone, strict=True))), abs=1e-6)
+        assert list(by_snr) == ["-5", "0", "clean", "competing"]
+        for first, group in enumerate(groups[:4]):
+            expected = run.score(*map(torch.cat, zip(alone[first], alone[first + 4], strict=True)))
+            assert by_snr[group] == pytest.approx(expected, abs=1e-6)
+
+
 def test_the_rate_warms_up_to_lr_at_30_percent_of_the_steps_and_ends_near_zero(tmp_path: Path) -> None:
     rates = [line["lr"] for line in metrics(train(tmp_path, "a", "--steps", "10", "--lr", "0.002"), "train")]
     assert rates[0] == pytest.approx(0.002 / 25)
@@ -320,13 +350,14 @@ def test_a_run_names_the_tier_of_its_cache(tmp_path: Path, cache: Path) -> None:
     assert json.loads((folder / "config.json").read_text())["cache"]["tier"] == "medium"
 
 
-def test_a_run_from_before_the_tiers_was_small_and_resumes(tmp_path: Path) -> None:
+def test_a_run_that_validated_on_the_first_4_s_does_not_resume(tmp_path: Path) -> None:
     path = train(tmp_path, "a", stop=StopAfter(1)) / "config.json"
     config = json.loads(path.read_text())
-    del config["cache"]["tier"]
+    del config["validation"], config["cache"]["tier"]  # the config of such a run has neither
     path.write_text(json.dumps(config))
-    train(tmp_path, "a", "--resume")
-    assert json.loads(path.read_text())["cache"]["tier"] == "small"
+    with pytest.raises(SystemExit, match=r"first 4 s of each clip.*whole clips"):
+        train(tmp_path, "a", "--resume")
+    assert json.loads(path.read_text()) == config
 
 
 @pytest.mark.parametrize(("representation", "backbone"), [("log_mel", "conv"), ("pcen", "gru")])
