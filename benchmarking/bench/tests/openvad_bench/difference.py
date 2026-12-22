@@ -309,9 +309,10 @@ def test_a_benchmark_with_a_colon_needs_a_source(text):
         parse_benchmark(text)
 
 
-def test_a_benchmark_counts_once():
-    with pytest.raises(SystemExit, match="openvad-medium:callhome is given twice"):
-        compare([(make_row("a0"), make_row("b0"))], [CALLS, CLIPS, CALLS])
+@pytest.mark.parametrize("again", [CALLS, Benchmark("openvad-medium"), Benchmark("openvad-medium", "ami")])
+def test_a_dataset_counts_once(again):
+    with pytest.raises(SystemExit, match="openvad-medium is given twice"):
+        compare([(make_row("a0"), make_row("b0"))], [CALLS, CLIPS, again])
 
 
 def test_the_command_prints_the_differences_and_the_thresholds(scene, tmp_path, monkeypatch, capsys):
@@ -325,7 +326,7 @@ def test_the_command_prints_the_differences_and_the_thresholds(scene, tmp_path, 
     assert cli.main(command) == 0
     out = capsys.readouterr().out
     found = of(rows, entries=[Entry("a0", "1.0", 0.4)])["F1 at the threshold"]
-    assert "openvad-medium-tel:-callhome, openvad-medium:callhome" in out
+    assert "On openvad-medium-tel:-callhome, openvad-medium:callhome, chunks of 32 ms\n" in out
     assert "a0 0.4 (dev), b0 0.5 (default), a1 0.5 (default), b1 0.5 (default)" in out
     assert "| Metric | Difference | 95 % interval | a0 - b0 | a1 - b1 |" in out
     cells = f"{found.point:+.4f} | [{found.low:+.4f}, {found.high:+.4f}] | " + " | ".join(

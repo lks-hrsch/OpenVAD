@@ -93,7 +93,8 @@ def _resampled(
     counts: np.ndarray, multiplicity: np.ndarray, statistic: Callable[[np.ndarray], float], point: float
 ) -> np.ndarray:
     """`point`, then the statistic of every resample, shifted by the error of the bins as in `bootstrap.bootstrap`."""
-    drawn = np.array([statistic(summed) for summed in multiplicity @ counts])
+    blocks = (multiplicity[at : at + bootstrap.BLOCK] for at in range(0, len(multiplicity), bootstrap.BLOCK))
+    drawn = np.array([statistic(summed) for block in blocks for summed in block.astype(float) @ counts])
     return np.concatenate([[point], drawn + (point - statistic(counts.sum(axis=0)))])
 
 
@@ -152,8 +153,9 @@ def compare(
         raise SystemExit(f"{', '.join(sorted(both))} stands on both sides of the pairs")
     if len(pairs) > max(T_95):
         raise SystemExit(f"at most {max(T_95)} pairs, got {len(pairs)}")
-    if twice := [str(benchmark) for benchmark in dict.fromkeys(benchmarks) if benchmarks.count(benchmark) > 1]:
-        raise SystemExit(f"{', '.join(twice)} is given twice, but every benchmark counts the same")
+    given = [benchmark.dataset for benchmark in benchmarks]
+    if twice := [dataset for dataset in dict.fromkeys(given) if given.count(dataset) > 1]:
+        raise SystemExit(f"{', '.join(twice)} is given twice, so files could count twice")
     for benchmark in benchmarks if drop else ():
         base = family(benchmark.dataset)
         if base == benchmark.dataset:
@@ -187,7 +189,10 @@ def compare(
     units = np.unique(np.concatenate(names))
     rng = np.random.default_rng(bootstrap.SEED)
     n = len(units)
-    multiplicity = np.stack([np.bincount(rng.integers(0, n, n), minlength=n) for _ in range(resamples)]).astype(float)
+    # 60,000 units take 120 MB as int16; `_resampled` turns a block at a time into the floats that sum fast
+    multiplicity = np.stack(
+        [np.bincount(rng.integers(0, n, n), minlength=n).astype(np.int16) for _ in range(resamples)]
+    )
 
     values: dict[tuple[str, Benchmark], np.ndarray] = {}
     for dataset in datasets:
@@ -196,16 +201,17 @@ def compare(
         frames = {b: b.files(prepared.manifest)[prepared.frame_file] for b in needed if b.dataset == dataset}
         for name, row in rows.items():
             scores = score.read_scores(jobs[name, dataset].out_dir, prepared)
-            for benchmark, where in frames.items():
+            for benchmark, chosen in frames.items():
                 found = _values(
-                    scores[where], prepared.label[where], unit[prepared.frame_file[where]], multiplicity,
+                    scores[chosen], prepared.label[chosen], unit[prepared.frame_file[chosen]], multiplicity,
                     threshold_of(row, entries, dataset), binary=row.binary,
                 )  # fmt: skip
                 for metric, drawn in zip(METRICS, found[:, 1:], strict=True):
                     lost = np.count_nonzero(~np.isfinite(drawn))
                     if lost and not (row.binary and metric == "AUC"):
-                        where = f"{name} on {benchmark}"
-                        raise SystemExit(f"{where}: no {metric} in {lost} of {resamples} resamples, too few units")
+                        raise SystemExit(
+                            f"{name} on {benchmark}: no {metric} in {lost} of {resamples} resamples, too few units"
+                        )
                 values[name, benchmark] = found
 
     def group(name: str, of: Sequence[Benchmark]) -> np.ndarray:
