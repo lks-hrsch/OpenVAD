@@ -116,6 +116,11 @@ def test_one_draw_picks_the_mean_burst_of_the_rate(pick, rate, draw, kind):
     assert draw_loss(2, fixed(0.5, pick, draw, 0.0, stay + 1e-9)).tolist() == [True, False]
 
 
+def test_a_rate_between_the_fits_takes_the_nearest():
+    assert draw_mean_burst(0.4, fixed(0.0)) == FITS["0.2"]["short"]
+    assert draw_mean_burst(0.0, fixed(0.9)) == FITS["0.01"]["long"]
+
+
 def test_a_mean_burst_is_short_in_nine_of_ten_calls():
     g = rng()
     bursts = [draw_mean_burst(0.05, g) for _ in range(5000)]

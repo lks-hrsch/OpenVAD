@@ -60,7 +60,8 @@ def fit_one(lost: np.ndarray) -> float:
 
 
 def fit_two(lost: np.ndarray, rounds: int = 400) -> tuple[float, float, float]:
-    """Two kinds of clips, each a two-state chain: the share of the short kind and the mean bursts of both, by EM."""
+    """Two kinds of clips, each a two-state chain: the share of the short kind and the mean bursts of both, by EM over
+    the bursts of all clips (not their gaps)."""
     stays, leaves = _stays_and_leaves(lost)
     share, means = 0.7, np.array([1.2, 4.0])
     for _ in range(rounds):
@@ -135,6 +136,7 @@ def fit_bin(lost: np.ndarray, rng: np.random.Generator) -> dict:
         "one_chain": log_likelihood(unseen, one).mean(),
         "gilbert_elliott": log_likelihood(unseen, bad, p_lost).mean(),
         "two_chains": two(share, short, long).mean(),
+        "two_chains_at_90_10": two(0.9, short, long).mean(),
         "two_chains_1.4_4.5_at_90_10": two(0.9, 1.4, 4.5).mean(),
     }
     rates = unseen.mean(1).tolist()
@@ -176,8 +178,9 @@ def main(archive: Path) -> None:
                 "clips": len(lost),
                 "fit": "openvad_train.dataset.packet_loss_fit: per bin of the clips' loss rate two kinds of clips, each"
                 " a two-state chain; short and long are the mean bursts in packets",
-                "limits": "10 s segments of Teams calls picked for their loss, so the shares of the two kinds say"
-                " nothing about calls, and at a rate of 0.01 the long mean comes out too low",
+                "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so the shares of"
+                " the two kinds say nothing about calls and the means inherit the strata; at rates of 0.01 and 0.03 the"
+                " long mean comes out too low, because a clip is sorted by its own loss",
                 "bins": {str(r): bounds for r, bounds in BINS.items()},
                 "rates": fits,
             },
