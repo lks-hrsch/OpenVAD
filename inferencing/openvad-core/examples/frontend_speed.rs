@@ -655,33 +655,31 @@ impl Fft {
             scratch: Scratch([[0.0; pad(BINS)]; 4]),
         }
     }
-}
 
-/// Working memory of the FFT, kept so that no step has to clear it.
-#[derive(Clone)]
-#[repr(align(64))]
-struct Scratch([[f32; pad(BINS)]; 4]);
-
-impl Kernel for Fft {
+    /// The buffers are arguments, so the compiler knows that they do not overlap and can vectorise the scalar code.
     #[inline(always)]
-    unsafe fn step<V: Lanes>(&mut self) {
-        self.audio.append(&mut self.history, WINDOW);
-        let Scratch([re, im, re2, im2]) = &mut self.scratch;
+    unsafe fn transform<V: Lanes>(
+        history: &[f32],
+        window: &[f32],
+        roots16: &[[f32; 2]; 10],
+        roots256: &[Buffer; 2],
+        roots512: &[Buffer; 2],
+        scratch: &mut Scratch,
+        power: &mut [f32],
+    ) {
+        let Scratch([re, im, re2, im2]) = scratch;
         for i in (0..STEP).step_by(V::N) {
-            let [a, b] = [2 * i, 2 * i + V::N]
-                .map(|at| V::load(&self.history, at).mul(V::load(&self.window, at)));
+            let [a, b] =
+                [2 * i, 2 * i + V::N].map(|at| V::load(history, at).mul(V::load(window, at)));
             let (even, odd) = V::unzip(a, b);
             even.store(re, i);
             odd.store(im, i);
         }
         for column in (0..16).step_by(V::N) {
-            let x = fft16::<V>(re, im, column, &self.roots16);
+            let x = fft16::<V>(re, im, column, roots16);
             for k in 0..16 {
                 let at = 16 * k + column;
-                let root = (
-                    V::load(&self.roots256[0], at),
-                    V::load(&self.roots256[1], at),
-                );
+                let root = (V::load(&roots256[0], at), V::load(&roots256[1], at));
                 let y = if k == 0 { x[k] } else { rotate(x[k], root) };
                 y.0.store(re2, at);
                 y.1.store(im2, at);
@@ -690,7 +688,7 @@ impl Kernel for Fft {
         V::transpose(re2, re);
         V::transpose(im2, im);
         for column in (0..16).step_by(V::N) {
-            let x = fft16::<V>(re, im, column, &self.roots16);
+            let x = fft16::<V>(re, im, column, roots16);
             for k in 0..16 {
                 x[k].0.store(re2, 16 * k + column);
                 x[k].1.store(im2, 16 * k + column);
@@ -708,19 +706,38 @@ impl Kernel for Fft {
             // the spectra of the even and of the odd samples
             let even = (a.0.add(b.0).mul(half), a.1.sub(b.1).mul(half));
             let odd = (a.1.add(b.1).mul(half), b.0.sub(a.0).mul(half));
-            let root = (V::load(&self.roots512[0], k), V::load(&self.roots512[1], k));
+            let root = (V::load(&roots512[0], k), V::load(&roots512[1], k));
             let odd = rotate(odd, root);
             let low = (even.0.add(odd.0), even.1.add(odd.1));
             let high = (even.0.sub(odd.0), even.1.sub(odd.1));
-            low.0
-                .mul_add(low.0, low.1.mul(low.1))
-                .store(&mut self.power, k);
+            low.0.mul_add(low.0, low.1.mul(low.1)).store(power, k);
             high.0
                 .mul_add(high.0, high.1.mul(high.1))
                 .reverse()
-                .store(&mut self.power, mirrored);
+                .store(power, mirrored);
         }
-        self.power[HALF] = re2[HALF].mul_add(re2[HALF], im2[HALF] * im2[HALF]);
+        power[HALF] = re2[HALF].mul_add(re2[HALF], im2[HALF] * im2[HALF]);
+    }
+}
+
+/// Working memory of the FFT, kept so that no step has to clear it.
+#[derive(Clone)]
+#[repr(align(64))]
+struct Scratch([[f32; pad(BINS)]; 4]);
+
+impl Kernel for Fft {
+    #[inline(always)]
+    unsafe fn step<V: Lanes>(&mut self) {
+        self.audio.append(&mut self.history, WINDOW);
+        Self::transform::<V>(
+            &self.history,
+            &self.window,
+            &self.roots16,
+            &self.roots256,
+            &self.roots512,
+            &mut self.scratch,
+            &mut self.power,
+        );
     }
     fn output(&self) -> &[f32] {
         &self.power[..BINS]
