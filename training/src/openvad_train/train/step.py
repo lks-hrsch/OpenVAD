@@ -16,6 +16,8 @@ from torch.nn.functional import binary_cross_entropy_with_logits
 from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
+from openvad.model import OpenVAD
+
 
 MAX_GRAD_NORM = 1.0
 
@@ -49,6 +51,8 @@ def train_step(
     if not all(map(math.isfinite, result)):
         raise FloatingPointError(f"not finite: loss {result[0]}, gradient norm {result[1]}")
     optimizer.step()
+    if isinstance(model, OpenVAD):
+        model.project()  # a trained front end has limits
     scheduler.step()
     return result
 

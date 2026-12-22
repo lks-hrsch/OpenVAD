@@ -272,3 +272,81 @@ def test_an_unknown_variant_is_refused(arguments: dict, message: str):
 
 def test_the_forget_gate_of_the_lstm_starts_open():
     assert (OpenVAD(backbone="lstm").get_parameter("lstm.bias_hh_l0")[64:128] == 1).all()
+
+
+def pcen_of_notebook_07(audio: Tensor) -> Tensor:
+    """`(40, frames)`: PCEN at its start values over the mel energies, in float64 and as a loop over the frames."""
+    n = torch.arange(WINDOW, dtype=torch.float64)
+    hann = 0.5 - 0.5 * torch.cos(2 * math.pi * n / WINDOW)
+    angles = 2 * math.pi * torch.outer(torch.arange(BINS, dtype=torch.float64), n) / WINDOW
+    windowed = torch.cat([torch.zeros(WINDOW - STRIDE), audio]).double().unfold(0, WINDOW, STRIDE) * hann
+    power = (windowed @ torch.cos(angles).T) ** 2 + (windowed @ torch.sin(angles).T) ** 2
+    energy = torch.from_numpy(mel_of_notebook_03()).double() @ power.T / float(hann.sum()) ** 2
+    s = 1 - (1 - 0.04) ** (STRIDE / 160)
+    smooth, out = energy[:, 0], []
+    for frame in energy.unbind(1):
+        smooth = (1 - s) * smooth + s * frame
+        out.append((frame / (1e-12 + smooth) ** 0.96 + 2) ** 0.5 - 2**0.5)
+    return torch.stack(out, 1)
+
+
+def test_front_end_of_pcen_is_that_of_notebook_07(layers):
+    model, audio = OpenVAD("pcen"), noise(1, 40 * STRIDE)
+    torch.testing.assert_close(
+        layers(model, audio)["input"][0].double(), pcen_of_notebook_07(audio[0]), atol=1e-5, rtol=0
+    )
+
+
+def test_pcen_streams_what_it_computes_offline_over_a_long_stream(exported, layers):
+    """Longer than one block of the smoother's closed form."""
+    model, audio = exported(eval_model("pcen")), noise(1, 600 * STRIDE)
+    streamed, offline = layers(model, audio, stream=True), layers(model, audio)
+    torch.testing.assert_close(streamed["input"], offline["input"], atol=1e-5, rtol=0)
+    torch.testing.assert_close(streamed["head"], offline["head"], atol=1e-6, rtol=0)
+
+
+def test_a_constant_gain_hardly_changes_pcen_once_the_smoother_has_settled(layers):
+    audio = noise(1, 200 * STRIDE)
+
+    def change(representation: str) -> float:
+        model = OpenVAD(representation)
+        quiet, loud = (layers(model, gain * audio)["input"][..., 100:] for gain in (0.1, 1.0))
+        return float((loud - quiet).abs().mean() / quiet.std())
+
+    assert change("pcen") < 0.5 < 3 < change("log_mel")  # 20 dB, in standard deviations of the input
+
+
+def limits_hold(model: OpenVAD) -> bool:
+    pcen = model.pcen
+    return bool((pcen.log_s <= 0).all() and (pcen.log_alpha <= 0).all() and (pcen.log_root >= 0).all())
+
+
+@pytest.mark.parametrize("push", [-10.0, 10.0])  # in the logarithms: every value is 22,000 times off
+def test_project_brings_pcen_back_inside_its_limits(push: float):
+    model = OpenVAD("pcen")
+    with torch.no_grad():
+        for parameter in model.pcen.parameters():
+            parameter += push
+    model.project()
+    assert limits_hold(model)
+    logits = model(noise(2, 8000))
+    logits.sum().backward()
+    assert logits.isfinite().all()
+    assert all(p.grad is not None and p.grad.isfinite().all() for p in model.parameters())
+
+
+# No clamp in the forward pass: a band at its limit still learns, in either direction.
+def test_a_parameter_of_pcen_at_its_limit_still_gets_a_gradient():
+    model = OpenVAD("pcen")
+    with torch.no_grad():
+        model.pcen.log_alpha.zero_()
+    model(noise(2, 8000)).sum().backward()
+    assert model.pcen.log_alpha.grad is not None
+    assert (model.pcen.log_alpha.grad != 0).all()
+
+
+def test_project_leaves_the_other_representations_alone():
+    model = OpenVAD()
+    before = {name: t.clone() for name, t in model.state_dict().items()}
+    model.project()
+    assert all(torch.equal(t, before[name]) for name, t in model.state_dict().items())

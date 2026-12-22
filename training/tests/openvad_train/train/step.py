@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import torch
 
+from openvad.model import OpenVAD
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
 
@@ -99,6 +100,18 @@ def test_train_step_updates_in_train_mode_and_steps_the_scheduler():
     assert math.isfinite(loss)
     assert norm > 0
     assert all(not torch.equal(a, b) for a, b in zip(before, parameters(model), strict=True))
+
+
+def test_a_step_brings_the_trained_front_end_back_inside_its_limits():
+    torch.manual_seed(0)
+    model = OpenVAD("pcen")
+    optimizer = torch.optim.SGD(model.parameters(), lr=1e6)  # any gradient throws a parameter far past a limit
+    train_step(model, optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0), *batch())
+    pcen = model.pcen
+    assert (pcen.log_s <= 0).all()
+    assert (pcen.log_alpha <= 0).all()
+    assert (pcen.log_root >= 0).all()
+    assert any((t == 0).any() for t in (pcen.log_s, pcen.log_alpha, pcen.log_root))  # a limit was reached
 
 
 def test_train_step_clips_the_gradient_to_norm_one_and_returns_the_norm_before():

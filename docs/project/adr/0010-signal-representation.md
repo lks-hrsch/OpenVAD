@@ -19,6 +19,7 @@ The framing (window and stride) is open in [0006](0006-window-and-stride.md).
 
 - Fixed frontend (STFT magnitude or log-mel) as the baseline.
 - Ablations: (1) compression log vs. cube root vs. PCEN (PCEN is causal, cheap, suits telephone level variation); (2) mel vs. equivalent rectangular bandwidth (gammatone) weighting in the FFT domain (same cost); (3) MFCC vs. FBANK (discrete cosine transform on/off).
+- PCEN with trained parameters on 40 mel energies is explored in training, beside the STFT magnitude and the logarithms (owner, 2026-12-22).
 - LEAF and SincNet are only cited, not implemented in Rust. Both use symmetric (non-causal) filters.
 
 ## Consequences

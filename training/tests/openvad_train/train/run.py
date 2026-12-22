@@ -289,12 +289,15 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
         train(tmp_path, "a", "--resume")
 
 
-def test_a_run_trains_the_representation_and_backbone_it_is_given(tmp_path: Path) -> None:
-    options = ("--representation", "log_mel", "--backbone", "conv")
+@pytest.mark.parametrize(("representation", "backbone"), [("log_mel", "conv"), ("pcen", "gru")])
+def test_a_run_trains_the_representation_and_backbone_it_is_given(
+    tmp_path: Path, representation: str, backbone: str
+) -> None:
+    options = ("--representation", representation, "--backbone", backbone)
     stopped = train(tmp_path, "v", *options, stop=StopAfter(1))
     folder = train(tmp_path, "v", *options, "--resume")
     model = load_weights(folder / "model.safetensors")
-    assert (model.representation, model.backbone) == ("log_mel", "conv")
+    assert (model.representation, model.backbone) == (representation, backbone)
     config = json.loads((stopped / "config.json").read_text())
     assert config["parameters"] == sum(p.numel() for p in model.parameters())
 
