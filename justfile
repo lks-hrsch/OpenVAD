@@ -53,7 +53,7 @@ lint-py:
 # run Rust tests
 test-rs:
     cargo test --workspace --locked
-    # the dev profile does not build the vectorised resampler that the wheel ships
+    # without optimisation the compiler does not vectorise the resampler's AVX2 and FMA path, as it does in the wheel
     cargo test --release --locked -p openvad-core --test resample
 
 # check Rust formatting and clippy
@@ -139,14 +139,14 @@ check-adapters:
     for project in benchmarking/adapters/*/pyproject.toml; do
         dir=$(dirname "$project")
         echo "== $dir"
-        # weights that are not pinned yet (all zeros) cannot be required: the standard tests of that adapter skip
-        require=1
-        if grep -qx 'weights_sha256 = "0\{64\}"' "$dir/system.toml"; then require=; fi
+        # weights that are not pinned yet (all zeros) match no file: without a data directory the standard tests skip
+        require=1 data="${OPENVAD_DATA_DIR:-}"
+        if grep -qx 'weights_sha256 = "0\{64\}"' "$dir/system.toml"; then require= data=/nonexistent; fi
         cmp benchmarking/adapters/_template/test_adapter.py.tmpl "$dir"/tests/*/adapter.py
         uv lock --check --project "$dir"
         uv run --locked --project "$dir" ruff check "$dir"
         uv run --locked --project "$dir" ruff format --check "$dir"
-        OPENVAD_ADAPTER_REQUIRE_WEIGHTS=$require uv run --locked --project "$dir" pytest -rs "$dir/tests"
+        OPENVAD_DATA_DIR=$data OPENVAD_ADAPTER_REQUIRE_WEIGHTS=$require uv run --locked --project "$dir" pytest -rs "$dir/tests"
     done
 
 # build Kaldi into tools/kaldi/dist and the MFA environment in tools/mfa (see tools/README.md)
