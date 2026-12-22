@@ -5,7 +5,8 @@
 
 """Rule-based lexicons for languages with an acoustic model and no lexicon (ADR 0025, spec section `align`).
 
-The route is Epitran. XPF is not supported because no language needs it yet. A lexicon is only useful if its phones
+The route is Epitran. No XPF code is run, because its licence is not verified; the VoxCommunis
+lexicons that XPF produced are used as shipped. A lexicon is only useful if its phones
 are ones the acoustic model knows, so `build_lexicon` takes the model's phone inventory (`model_phones`) and leaves
 out every word with a phone outside it. No phone mapping is applied: whether a language's Epitran segmentation fits
 its model is what the quality bar and the failure rule judge, and a mapping would hide the mismatch.
@@ -20,7 +21,7 @@ from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 
 
-# Epitran's code for each language of the lexicon route (`lexicon route` in the note column of `mfa_models.tsv`). The
+# Epitran's code for each language on the Epitran route in `mfa_models.tsv`. The
 # six after `rw` are the languages the owner put on the Epitran route (2026-11-20); the share of their out-of-vocabulary
 # tokens whose phones fit the model is bn 94.7%, ky 98.1%, uz 97.1%, mn 99.1%, ta 95.3% and it 86.5%
 # (docs/project/notes/mfa-model-coverage.md). A language without a code gets a trained G2P model instead

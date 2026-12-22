@@ -10,7 +10,7 @@ The Master's thesis lives here, written in LuaLaTeX on the TU Dresden class bund
 - `project/`: the project documents in Markdown:
   - `adr/`: architecture decision records;
   - `spec/`: specs; those headed "Historical" are superseded designs;
-  - `notes/`: notes and research findings: build and hardware, datasets, forced alignment, speech quality, MFA model coverage and ready-made alignments.
+  - `notes/`: notes and research findings: build and hardware, datasets, forced alignment, speech quality, MFA model coverage, ready-made alignments and the baseline results.
   The [repository structure spec](project/spec/repo-structure.md) says where each part of the repo lives.
 - `tudcd-scr/`: the class bundle, a git submodule pinned to `c436bf5`. The docs shell takes the same classes from the `tudcd-scr` input of `flake.nix`, which must name the same commit: when you move the submodule, change the rev in `flake.nix` and run `nix flake lock` too.
 

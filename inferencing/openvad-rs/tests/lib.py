@@ -56,7 +56,7 @@ def test_taps_are_float32_and_the_group_delay_follows_their_length():
 
 def test_decimate_matches_scipy_reference():
     x = np.random.default_rng(0).standard_normal(16000, dtype=np.float32)
-    np.testing.assert_allclose(decimate_2x(x), reference_decimate(x), atol=1e-6)
+    np.testing.assert_allclose(decimate_2x(x), reference_decimate(x), atol=1e-6, rtol=0)
 
 
 def test_interpolate_matches_scipy_reference():
@@ -64,7 +64,7 @@ def test_interpolate_matches_scipy_reference():
     x = np.random.default_rng(1).uniform(-1, 1, 8001).astype(np.float32)
     y = interpolate_2x(x)
     assert len(y) == 2 * len(x)
-    np.testing.assert_allclose(y, reference_interpolate(x), atol=1e-6)
+    np.testing.assert_allclose(y, reference_interpolate(x), atol=1e-6, rtol=0)
 
 
 def test_odd_length_decimates_to_ceil_half_and_round_trips_to_n_plus_one():

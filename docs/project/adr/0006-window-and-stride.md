@@ -23,9 +23,9 @@ The grid under consideration: window 30 ms with stride 10 / 15 / 30 ms; window 3
 - Which "window" the window/stride ablation varies.
 - The window/stride grid, and whether 32/16 ms is the baseline ([0017](0017-experiment-budget.md) does not treat it as settled).
 - Whether the 20 ms candidate is wanted.
-- The harness chunk size, decided together with the grid.
+  (The harness chunk sizes are settled in the [benchmark harness spec](../spec/benchmark-harness.md#driver): 32 ms and 20 ms by default, 10 ms opt-in.)
 
 ## References
 
-- kiloVAD 2026
+- kiloVAD (Bauer et al., Interspeech 2026, doi 10.21437/interspeech.2026-2523)
 - Window Size Matters 2026

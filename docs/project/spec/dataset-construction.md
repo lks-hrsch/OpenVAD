@@ -11,7 +11,6 @@ Where this spec differs from an ADR, the ADR is rewritten in the same branch.
 ## Why
 
 OpenVAD's claim is reproducibility on public data (ADR 0004), and RQ1 needs one training set built by open code.
-The fetchers exist, but nothing yet builds a sample, so training cannot start.
 Most speech has transcripts without timings, so forced alignment is part of this work.
 
 ## Goals
@@ -31,7 +30,7 @@ Most speech has transcripts without timings, so forced alignment is part of this
 ## Non-goals
 
 - Uploading anything but the alignment timings. "Hugging Face compliant" is a local format; ADR 0024 forbids redistribution. The timings go to a public Hugging Face dataset repository (ADR 0024 decision 7, owner, 2026-11-25); that upload is not built yet.
-- Test-grid, Test-unseen-noise and benchmark preparation. They are later configurations of this generator.
+- Test-grid and Test-unseen-noise (later configurations). Benchmark preparation and scoring live in `benchmarking/bench` ([benchmark harness spec](benchmark-harness.md)).
 - The full 500-clip Praat check of ADR 0025. Only its smaller hand check is in scope, see [Quality bar](#quality-bar). The word tables keep what the later check's sampling needs.
 - The training loop, model and DataLoader. Only the narrowband transform they call is in scope.
 - Packet loss, PLC, DTX and CNG (owner, 2026-11-06, for packet loss). See [Deferred](#deferred).
@@ -161,8 +160,8 @@ Working state sits next to it, under `datasets/processed/work/<name>/` with the 
 - Validation: `medium` val from LibriSpeech `dev-clean`, about 27.4 h NonConcat and 35.2 h Concat (owner, 2026-11-06).
 - Test: `medium` test from `test-clean`, as generated (owner, 2026-11-06). It stays ADR 0020's benchmark, reported per dataset, and is never trained on.
 - `dev-clean` and `test-clean` reach validation and test through LibriVAD only, and never reach train.
-- Val does not exist yet: `create_LibriSpeech_wav.py` converts only two splits at the pinned revision, while `create_LibriVAD.py` and `create_LibriSpeechConcat.py` already handle `val`, and `Files/Noises/*_val.wav` and the `dev-clean` alignments exist.
-- `just fetch librivad-val` generates it into `datasets/raw/librivad-val/`, with its own manifest, so the unmodified train and test build stays as it is.
+- Upstream `create_LibriSpeech_wav.py` converts only two splits at the pinned revision, while `create_LibriVAD.py` and `create_LibriSpeechConcat.py` already handle `val`, and `Files/Noises/*_val.wav` and the `dev-clean` alignments exist.
+- `just fetch librivad-val` generates it into `datasets/raw/librivad-val/`, with its own manifest, so the unmodified train and test build stays as it is (14,634 NonConcat and 7,344 Concat clips).
 
 ### Columns of the split Parquet files
 
@@ -264,7 +263,7 @@ MFA sources are Common Voice, MLS, FLEURS, VoxPopuli (`invalid` rows dropped) an
 - **No path:** a language with an acoustic model but no lexicon gets a rule-based lexicon (Epitran). If it fails the quality bar, the language follows the failure rule below (owner, 2026-11-06).
 - Audio is read from a temporary local copy, per batch, on the workstation (ADR 0024).
 - **Unreadable input (owner, 2026-11-18):** a clip that does not decode is dropped as `decode_failed` with the error text in its `metrics` (paths relative to the data root, since the drop tables are published), and the calibration record counts them (`decode_failed`). A source file that is missing or cannot be opened stops the run, and so do more `decode_failed` clips in one MFA round or one batch than max(2 clips, 1%): no table of that batch is written and no `calibration.json` or `rules.json`, so the batch is redone once the input is readable instead of finishing with no rows.
-- An `external` row is a model chosen but hosted outside mfa-models (Kinyarwanda and Belarusian, on Hugging Face): no script fetches it, it is placed by hand under `models/mfa/<kind>/<name>/<release>/`, and `align` checks every external model of the run before it aligns any language and names all that are missing.
+- An `external` row is a model chosen outside mfa-models (VoxCommunis on Hugging Face, HKCantonese on GitHub, or self-trained `<language>_openvad`): no fetcher downloads it, so third-party files are placed by hand under `models/mfa/<kind>/<name>/<release>/` (and self-trained models by `train-model` / `train-g2p`), and `align` checks every external model of the run before it aligns any language and names all that are missing.
 - **Catalan (owner, 2026-11-17 and 2026-11-20):** no usable model exists, so OpenVAD trains one, `ca_openvad`, an `external` row whose release `v1` is placed by `just dataset train-model --config full --language ca` (`dataset/train_model.py`) instead of by hand. The training data are the Common Voice clips of the build's index in the `train` split only, so no validation or test speaker is heard; clips whose transcript never reaches MFA (none, a numeral, nothing left after `prepare_transcript`) are left out; each speaker keeps its leading clips in rank order within 10 h, a cap of this corpus alone, apart from the build's speaker cap; of those, the clips of lowest seeded rank (`_blake2_64` of the global seed, `mfa-train` and the clip id) within 100 h are the corpus. The lexicon is Epitran `cat-Latn` over the corpus words, built by the code `align` uses (`align.lexicon_words`, `lexicon.build_lexicon`), so the model's phone inventory is that lexicon's and alignment uses the same pronunciation source. The corpus (16 kHz WAV and `.lab` per clip, one folder per speaker, decoded as `align` decodes) and MFA's files go to a local directory (`--work-dir` or `OPENVAD_STAGE_DIR`), never the data directory; `mfa train --clean -j 12` runs on the CPU (MFA has no GPU path), and the zip is placed at `models/mfa/acoustic/ca_openvad/v1/` with `ca_openvad.zip.provenance.json` beside it (OpenVAD commit and dirty flag, MFA version and commit, command lines, machine, start, end and wall time, seed, index SHA-256, clips and their digest, hours, speakers, lexicon SHA-256, SHA-256 of the placed model) and `ca_openvad.zip.clips.txt` (the sorted clip ids). A placed release is never overwritten; a run that fails keeps its local work files and names them. `ca_openvad` passes the bar on a sample of up to 3,600 clips per source: Common Voice sent 3,600 clips, aligned 3,597, failure rate 0.08%, drop share 1.31%; FLEURS sent 2,914, aligned 2,913, failure rate 0.03%, drop share 2.78%.
 - `align --languages` naming a language that is held out, or held (`held_for`, so a source and language pair counts) in every MFA source the run chose, is an error; so is one that a hold keeps out of every chosen source that has it, because nothing would be aligned. A language held for only some sources is aligned in the others, and a name that no chosen index has is left out with a warning, so a runner may pass one list to every source.
 - `align --source` names an MFA-aligned source and writes under `words/<source>/`; naming a source that is not MFA-aligned is an error, and with no `--source` such sources are skipped.
@@ -343,7 +342,7 @@ The full `plan` runs on the workstation (owner, 2026-11-24): a clip-level sizes 
 - `BuildConfig.alignment_release` (`None` until the Hugging Face release exists) is the release hash that `plan` enforces for the MFA sources of the build (the re-split reads all their tables, whichever sources the run plans), ahead of everything else under the source locks: `words/release.json` must list exactly that hash, and every released file of those sources must be on disk with its released SHA-256, with no further file of a released kind beside them. Any changed, missing or extra file stops the run with the paths named (exit status 1, nothing written). Each table is streamed through SHA-256, at most 8 at a time, before it is read, and before the plan is written the released files are listed and stat'ed again (size and modification time): a file added, removed or rewritten since the check stops the run, because the hash and the plan would describe different tables. That re-check also runs without a configured release. The field enters `config_hash` when set; a build without one hashes as before. The plan manifest of an MFA source records `alignment_release`: `enforced`, `release_sha256` (the configured hash, null when none), `read_sha256` (the digest of the files this run read, which is the release hash when a release is enforced) and the `sources` and file count read. Without a configured release `enforced` is false and only the re-check that the tables did not change while planning runs.
 - FLEURS reads the Common Voice index for its talkers (`talker_donors`), so that index must exist. Every (source, split) of the run with a planned row, in the splits after the re-split, must have a reserved clip of its donor to draw from, checked before any source is planned.
 - `plan` caps each speaker of an MFA source at 8 h over the clips that kept a timing (see the cap rule under [`align`](#2-align-labels-as-intervals)), and refuses, before any source is planned, a non-MFA source of the build (not only of the run) whose index manifest records another `speaker_cap_hours` or none, because `index` applied that source's cap and `plan` cannot redo it (a source with `speakers: 0`, CallHome, was capped at nothing and is exempt). The plan manifest records the cap it used as `speaker_cap_hours`.
-- `plan` leaves out every clip under 512 samples (32 ms at 16 kHz) of every source (owner, 2026-11-24) and counts them as `short_clips` in the source's plan manifest, a reason of their own next to `reserved`, `without_sample` and the others; `report` prints the count under the source. Samples are counted at 16 kHz whatever the rate of the clip's file, because `source_n` and `total_n` are 16 kHz samples and `construct` decodes every clip to 16 kHz before the chain: a clip is too short when `round(duration_s * 16000) < 512`, so an 8 kHz clip needs 256 samples of its own. The floor is the STFT window of `channel.suppress` (512) and, below it, the 28 samples that `channel.handset` (`sosfiltfilt`) needs; with it `construct` never sees a clip it cannot filter. The test is on the whole clip before cutting: a chunk of a long clip has at least 200 ms of speech, so no chunk is shorter. For an MFA source the test runs before the speaker cap, so a short clip uses none of a speaker's allowance and is counted once; a non-MFA source is capped in `index`, where a short clip still counts at most its 32 ms toward the cap, which is accepted. A reserved clip is counted as reserved and is not tested, since it is no sample.
+- `plan` leaves out every clip under 512 samples (32 ms at 16 kHz) of every source (owner, 2026-11-24) and counts them as `short_clips` in the source's plan manifest, a reason of their own next to `reserved`, `without_sample` and the others; `report` prints the count under the source. Samples are counted at 16 kHz whatever the rate of the clip's file, because `source_n` and `total_n` are 16 kHz samples and `construct` decodes every clip to 16 kHz before the chain: a clip is too short when `round(duration_s * 16000) < 512`, so an 8 kHz clip needs 256 samples of its own. The floor is the STFT window of `channel.suppress` (512) and, below it, the 28 samples that `channel.handset` (`sosfiltfilt`) needs; with it `construct` never sees a clip it cannot filter. The test is on the whole clip before cutting: a chunk of a long clip has at least 200 ms of speech, so no chunk is shorter. For an MFA source the test runs before the speaker cap, so a short clip uses none of a speaker's allowance and is counted once; a non-MFA source is capped in `index`, where a short clip still counts at most its 32 ms towards the cap, which is accepted. A reserved clip is counted as reserved and is not tested, since it is no sample.
 
 ### 4. `construct`: a pure function of the plan
 
@@ -473,7 +472,7 @@ As-is sources skip this and the stored channel chain.
 | --- | --- | --- |
 | Clean | 15% | |
 | Competing talker | 15% | ADR 0022: reserved speakers, 1 to 3 segments covering 10 to 50% of the sample, TIR 0 to 15 dB, each with an RIR of the sample's split and a random low-pass from 1 to 4 kHz |
-| Babble | 70/9 % | 6 energy-normalised talkers summed, as LibriVAD; same language, from train speakers never used as foreground, the reserved speakers (owner, 2026-11-04); Japanese and Mandarin: same language with p = 0.5, any language otherwise (owner, 2026-11-03) |
+| Babble | 70/9 % | 6 energy-normalised talkers summed, as LibriVAD; same language, from reserved speakers of the sample's own split never used as foreground (owner, 2026-11-04); Japanese and Mandarin: same language with p = 0.5, any language otherwise (owner, 2026-11-03) |
 | SSN | 70/9 % | Gaussian white noise through a 12th-order LPC all-pole filter fitted to one reserved speaker, as LibriVAD |
 | City | 70/9 % | WHAM!, `tr` train, `cv` validation, `tt` test, one random channel per draw |
 | Domestic, Nature, Office, Public, Street, Transport | 70/9 % each | DEMAND scenes by first letter (D, N, O, P, S, T), as LibriVAD, three scenes per category, one per split; a draw takes the scene of the sample's split and any of its 16 channels (owner, 2026-11-18) |
@@ -529,7 +528,7 @@ Stored codec leg:
 
 ### Train-time narrowband
 
-`dataset/narrowband.py` provides `apply_narrowband(audio, band, draw) -> audio` (owner, 2026-11-06):
+`dataset/narrowband.py` provides `apply_narrowband(audio, band, rng, p_narrow=0.35) -> audio` (owner, 2026-11-06):
 
 | `band` | Behaviour |
 | --- | --- |
@@ -552,11 +551,11 @@ Scoring conditions over validation and test (owner, 2026-11-06):
 | 8 kHz | decimate, interpolate; no G.711 | ADR 0020: bandwidth is the only variable |
 | Telephone | decimate, G.711, interpolate | labelled third condition: the target domain |
 
-The 8 kHz condition lags the 16 kHz one by the 4.125 ms of the resampler round trip, so bandwidth is the only variable up to that delay, which is under a frame and left uncompensated.
+When the benchmark harness renders the 8 kHz and telephone condition datasets (`benchmarking/bench/src/openvad_bench/render.py`), it advances the output by the 66-sample (4.125 ms) round-trip lag and zero-pads the end so labels line up at 0-sample lag ([benchmark harness spec](benchmark-harness.md#condition-datasets)).
 
-`narrow_leg` and `narrow_native` samples stay in every condition and are reported through `band`.
+`narrow_leg` and `narrow_native` samples stay in every condition (in pooled numbers for now; per-`band` breakdowns are deferred in the [benchmark harness spec](benchmark-harness.md#deferred)).
 `narrowband.py` therefore exposes a resample-only path as well as the G.711 path.
-The scorer itself is deferred (ADR 0020).
+Scoring lives in `benchmarking/bench` ([benchmark harness spec](benchmark-harness.md)).
 
 ### Resampler
 
@@ -703,7 +702,8 @@ Items marked `(owner, ...)` or called the owner's choice are decided. The others
 
 - Packet loss with PLC, DTX and CNG, and the labels they need.
 - EVS and music.
-- Test-grid, Test-unseen-noise, benchmark preparation.
+- Test-grid and Test-unseen-noise.
+- A re-plan of CallHome: `plan` writes `gap_ms` 0 for turn-based sources (ADR 0022) and the published rows store 200. The labels are the same at both values, because the mask around each turn boundary covers every gap the rule would close, but the changed column changes the published files and with them the run ids of the benchmark dataset `openvad-medium`.
 - The 500-clip hand check.
 - CallHome forced alignment from TalkBank transcripts.
 - Mixtures beyond one per clip.

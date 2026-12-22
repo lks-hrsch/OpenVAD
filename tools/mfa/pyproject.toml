@@ -4,6 +4,7 @@
 [project]
 name = "openvad-mfa"
 version = "0.0.0"
+license = "MPL-2.0"
 description = "Montreal Forced Aligner 3.4.4 built from the submodules, used as a tool"
 requires-python = ">=3.12,<3.13"
 dependencies = [

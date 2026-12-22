@@ -37,7 +37,8 @@ models (docs/project/notes/forced-alignment.md, "Robustness and failure signals"
 
 `mfa_models.tsv` has one row per language: the acoustic model, dictionary and G2P model with the release version to
 download, a `status` (`downloaded`: used in a real run; `listed`: the name and version are in the mfa-models release
-index but the model was not downloaded; `external`: hosted on Hugging Face and placed by hand) and a `note`.
+index but the model was not downloaded; `external`: hosted outside mfa-models on Hugging Face or GitHub and placed by
+hand, or trained by OpenVAD via `dataset train-model`) and a `note`.
 """
 
 import argparse
@@ -299,6 +300,11 @@ def _not_placed(kind: str, name: str, release: str, config: str = "<build>") -> 
         return (
             f"{kind} {name} {release}: train it with `just dataset train-g2p --config {config} --language {language}`"
         )
+    if kind == "acoustic" and is_trained_g2p(name):
+        language = name.removesuffix(OPENVAD_G2P_SUFFIX)
+        return (
+            f"{kind} {name} {release}: train it with `just dataset train-model --config {config} --language {language}`"
+        )
     return f"{kind} {name} {release}: place it in {_model_dir(kind, name, release)}"
 
 
@@ -319,7 +325,7 @@ def _check_external(specs: Iterable[ModelSpec], config: str = "<build>") -> None
     }
     if missing := [_not_placed(*m, config) for m in sorted(wanted) if _placed(*m) is None]:
         raise FileNotFoundError(
-            f"models hosted outside mfa-models are not in place (the rows in {MODELS_TSV.name} have the URLs):\n"
+            f"external models are not in place (download URLs are in {MODELS_TSV.name}, or train *_openvad models):\n"
             + "\n".join(f"  {m}" for m in missing)
         )
 

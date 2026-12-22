@@ -6,8 +6,8 @@
 """`mfa_models.tsv`: the one list of languages the MFA sources are indexed and aligned in, with their models.
 
 `status` is `downloaded` (used in a real run), `listed` (name and version are in the mfa-models release index but the
-model was not downloaded), `external` (chosen, but hosted outside mfa-models, on Hugging Face: the release is that
-repository's revision and the files are placed by hand under `models/mfa/<kind>/<name>/<release>/`, or trained by
+model was not downloaded), `external` (chosen, but hosted outside mfa-models on Hugging Face or GitHub: the release is
+that repository's revision and the files are placed by hand under `models/mfa/<kind>/<name>/<release>/`, or trained by
 OpenVAD, `<language>_openvad`, which `dataset train-model` places there). Every language has a model (ADR 0025), so
 no status stands for an undecided language, and a row with any other status is refused. A row without a dictionary
 needs an Epitran code for its language; a row with both gets its dictionary and, for the words it lacks, a rule-based

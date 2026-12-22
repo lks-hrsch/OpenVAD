@@ -552,9 +552,11 @@ def test_as_is_row_points_into_raw_and_skips_every_draw():
     assert row["transients"] == []
 
 
-def test_frame_labels_are_used_as_they_are_so_their_gap_is_zero():
+def test_frame_and_turn_labels_are_used_as_they_are_so_their_gap_is_zero():
     frames = Timing("a", "frame", [(300, 1000), (1100, 2700)], [], None, "t")
+    turns = Timing("b", "turn", [(300, 1000), (1100, 2700)], [], None, "callhome:turns")
     assert draw_sample(clip("a", "librivad"), frames, SLICE)["gap_ms"] == 0
+    assert draw_sample(clip("b", "callhome"), turns, SLICE)["gap_ms"] == 0
     assert draw_sample(clip("a", "ami"), timing("a"), SLICE)["gap_ms"] == SLICE.gap_ms
 
 

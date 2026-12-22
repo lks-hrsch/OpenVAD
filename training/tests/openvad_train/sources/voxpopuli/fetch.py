@@ -5,6 +5,8 @@
 
 import gzip
 import hashlib
+import itertools
+import types
 
 import pytest
 
@@ -19,8 +21,8 @@ HEADER += "|start_time|end_time|cer|wer|vad|split|gender"
 
 def _write_table(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(path, "wt") as f:
-        f.write("\n".join([HEADER, *rows]) + "\n")
+    # mtime=0: the default gzip header holds the clock, so two writes a second apart would have different hashes.
+    path.write_bytes(gzip.compress(("\n".join([HEADER, *rows]) + "\n").encode(), mtime=0))
     return path
 
 
@@ -124,6 +126,9 @@ def test_voxpopuli_first_fetch_records_every_sha256_and_a_pin_is_checked(monkeyp
 
 
 def test_voxpopuli_resumed_after_a_crash_still_records_every_first_fetch_hash(monkeypatch, capsys):
+    # A gzip header holds the clock: this one moves a second per header, as a second boundary between the runs would.
+    ticks = itertools.count(1_800_000_000)
+    monkeypatch.setattr(gzip, "time", types.SimpleNamespace(time=lambda: float(next(ticks))))
     _serve(monkeypatch)
     monkeypatch.setattr(voxpopuli, "VOXPOPULI_SHA256", {})
     write_manifest = crash_at_manifest(monkeypatch, voxpopuli)

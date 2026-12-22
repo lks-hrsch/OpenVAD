@@ -52,7 +52,7 @@ def frame_labels(path: Path, n_samples: int | None = None) -> np.ndarray:
     `rasterise`; samples past the last frame are not counted, and a short last frame counts its missing samples as
     non-speech.
 
-    `n_samples` is the length of the wav. A label exactly one sample shorter (36 plain utterances are) gets one
+    `n_samples` is the length of the wav. A label exactly one sample shorter (38 plain utterances are) gets one
     more sample that repeats its last value; any other length that is not `n_samples` is an error.
     """
     samples = np.load(path)

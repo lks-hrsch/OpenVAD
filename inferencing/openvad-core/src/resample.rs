@@ -8,7 +8,9 @@
 //! Both directions are causal and linear-phase with the same [`HALF_BAND`] taps,
 //! so a filtered signal lags its input by [`GROUP_DELAY_16K`] samples at the
 //! 16 kHz side. Each output is one `mul_add` chain over the taps in ascending
-//! order from a zero accumulator (ADR 0026); samples before the start are zero.
+//! order from a zero accumulator (scalar-only placeholder; SIMD tiers and the
+//! fixed multi-accumulator pairwise tree of ADR 0026 are not yet implemented);
+//! samples before the start are zero.
 //!
 //! - The functions are stateless whole-signal calls. Calling them per block
 //!   restarts every block from silence and gives a different result without an

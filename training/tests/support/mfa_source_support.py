@@ -105,7 +105,7 @@ def make_mls_tree(raw: Path) -> Path:
 
 
 def make_fleurs_tree(raw: Path) -> Path:
-    """`de_de`, `cmn_hans_cn` (Mandarin), and two directories without an MFA model."""
+    """`de_de`, `cmn_hans_cn` (Mandarin), `yue_hant_hk` (Cantonese) and `hu_hu` (Hungarian)."""
     for directory in ("de_de", "cmn_hans_cn", "yue_hant_hk", "hu_hu"):
         for split in ("train", "dev", "test"):
             name = f"{directory}-{split}.wav"
@@ -151,7 +151,7 @@ def add_vp_table(raw: Path, language: str, rows: list[tuple]) -> None:
 
 def make_vp_tree(raw: Path) -> Path:
     """German with 30 speakers of 1 to 30 minutes in the official `train`, one `invalid` row, three rows without a
-    speaker (one `dev`), and a table for Finnish, which has no MFA model.
+    speaker (one `dev`), and a table for Finnish.
     """
     rows = [(f"de_s{s}_{i}", str(s), 100.0 * i, 100.0 * i + 60.0, "train") for s in range(1, 31) for i in range(s)]
     rows += [("invalid_row", "1", 0.0, 5.0, "invalid")]

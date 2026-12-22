@@ -237,9 +237,9 @@ def check_release(cfg: BuildConfig, sources: Sequence[str]) -> dict:
     changed, missing or extra file, or this raises `ReleaseError` before anything is planned. Without one nothing is
     enforced and the record says so.
 
-    shortcut: every table is read whole here once more, besides the reads of `plan` itself, and a table that changes
-    between this check and its read is not noticed. Hash the bytes `plan` reads (`parquet_io`) if the share makes the
-    extra pass too slow.
+    shortcut: every table is read whole here once more, besides the reads of `plan` itself (`plan` guards against a
+    rewrite between this check and its read with `release_stamp` and `assert_unchanged`). Hash the bytes `plan` reads
+    (`parquet_io`) if the share makes the extra pass too slow.
     """
     words = work_dir(cfg) / "words"
     on_disk = released_files(words, sources)

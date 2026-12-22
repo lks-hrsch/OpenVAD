@@ -72,7 +72,8 @@ pub fn load_f32(bytes: &[u8], name: &str) -> Result<(Vec<usize>, Vec<f32>), Erro
 /// `input` is `rows * in_features`, `weight` is `out_features * in_features`
 /// and `out_features` is `bias.len()`. The result is `rows * out_features`.
 /// Each output is one `mul_add` chain over the features in ascending order from
-/// a zero accumulator, plus the bias (ADR 0026).
+/// a zero accumulator, plus the bias (scalar-only placeholder; SIMD tiers and
+/// the fixed multi-accumulator pairwise tree of ADR 0026 are not yet implemented).
 ///
 /// # Panics
 ///
