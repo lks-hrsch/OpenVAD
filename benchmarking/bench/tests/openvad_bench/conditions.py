@@ -256,6 +256,7 @@ def test_digest_changes_with_a_byte_of_each_real_transform_file(monkeypatch, tmp
 LOSS_SOURCES = {
     "render_loss.py": render_loss.__file__,
     "packet_loss.py": packet_loss.__file__,
+    "packet_loss_bursts.json": packet_loss.BURSTS_FILE,
     "conceal.py": conceal.__file__,
 }
 

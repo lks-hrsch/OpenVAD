@@ -3,12 +3,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import json
+
 import numpy as np
 import pytest
 
 from openvad_bench import render, render_loss
 from openvad_bench.render_loss import lost_packets
 from openvad_rs import GROUP_DELAY_16K
+from openvad_train.dataset import packet_loss
 
 
 PACKET = 320  # 20 ms at 16 kHz
@@ -28,14 +31,15 @@ def test_the_rate_is_five_percent():
 
 
 def test_a_file_draws_its_mean_burst_from_the_training_mixture():
+    fit = json.loads(packet_loss.BURSTS_FILE.read_text())["rates"]["0.05"]
     bursts = []
     for i in range(400):
         lost = lost_packets(f"f/{i}", 60 * SECOND)
         bursts.append(lost.sum() / np.count_nonzero(np.diff(lost, prepend=False) & lost))
-    long = np.array(bursts) > 2.5
+    long = np.array(bursts) > (fit["short"] + fit["long"]) / 2
     assert long.mean() == pytest.approx(0.1, abs=0.04)
-    assert np.mean(np.array(bursts)[~long]) == pytest.approx(1.4, rel=0.05)
-    assert np.mean(np.array(bursts)[long]) == pytest.approx(4.5, rel=0.15)
+    assert np.mean(np.array(bursts)[~long]) == pytest.approx(fit["short"], rel=0.05)
+    assert np.mean(np.array(bursts)[long]) == pytest.approx(fit["long"], rel=0.15)
 
 
 @pytest.mark.parametrize(("n_samples", "n_packets"), [(1, 1), (320, 1), (321, 2), (639, 2), (640, 2), (641, 3)])

@@ -69,21 +69,32 @@ Train-time packet loss (proposed):
   | Samples that draw no loss | 50% | measured: about half of the Skype calls lose at most 0.05% of the whole call, 31.6% nothing at all (Jiang et al. 2016); 44% of the video traces to homes lose nothing (Ellis et al. 2014) |
   | Loss rates | 1, 3, 5, 10, 20% | design choice, covering the measured range |
   | Their shares among the samples that draw a loss | 35, 25, 20, 12, 8% | chosen so that 20% of all samples draw a rate above 3% and 10% one above 8%, as published for the loss in Google Duo calls (2020), late packets included; the split between 1 and 3% and between 10 and 20% is a design choice |
-  | Short bursts | 1.4 packets on average | measured: 1.1 to 1.8 (Jiang and Schulzrinne 2000, 30 ms packets in five of six traces), 1.37 in the Teams clips without a burst above 120 ms (Diener et al. 2022) |
-  | Long bursts | 4.5 packets on average | measured in a selected subset: 4.55 in the Teams clips with a burst above 320 ms (Diener et al. 2022) |
+  | Short bursts, by loss rate | 1.08, 1.14, 1.20, 1.28, 1.49 packets on average | fitted to the training traces of the 2022 challenge (Diener et al. 2022), see below; Jiang and Schulzrinne 2000 measured 1.1 to 1.8 (30 ms packets in five of six traces) |
+  | Long bursts, by loss rate | 2.51, 3.05, 3.41, 4.15, 4.72 packets on average | the same fit |
   | Short against long | 90 to 10% of the samples that draw a loss | design choice |
 
-  A 4 s sample has only 200 packets, so 56% of them lose nothing, 23% lose more than 3% and 9% more than 8%.
+  A 4 s sample has only 200 packets, so 53% of them lose nothing, 23% lose more than 3% and 9% more than 8%.
   The sources are Internet calls, probes and video; no measurement of SIP trunks was found.
   The mix is harder than the whole-call averages of Skype, on purpose: 20% of the samples draw a rate above 3% and 10% one above 8%, against 6.5% of the Skype calls above 3% and 1.9% above 10%.
-- Both Teams values come from the blind set of the 2022 challenge. The bursts are fitted to its training archive instead, for the trainings after those of hypothesis 1 ([0004](0004-project-scope.md)); rates and shares stay (owner, 2026-12-22). Proposed: one two-state chain per bin of the loss rate, compare the lengths of the bursts and the gaps between them with the traces, and take a Gilbert-Elliott chain only where the simple one is clearly worse. For a speech recogniser a fitted Gilbert model came close to real loss (94.7% against 94.4% accuracy on the worst GSM channel, Milner and James 2004). The blind set and the 2024 sets are never fitted on. The repository gets the fitted numbers with their provenance, never the traces.
-  A fit inherits the selection of the archive: 10 s segments with at least one loss, drawn evenly over classes of burst length and loss.
+- The bursts are fitted to the training archive of the 2022 challenge, for the trainings after those of hypothesis 1 ([0004](0004-project-scope.md)); rates and shares stay (owner, 2026-12-22). The blind set and the 2024 sets are never fitted on. `packet_loss_fit.py` reads the loss flags of the 23,184 training clips and writes the fitted numbers with their provenance to `packet_loss_bursts.json`; the traces are never committed.
+  Proposed: per bin of the loss rate, two kinds of calls, each a two-state chain with its own mean burst. Log-likelihood per clip on the half of the clips that the fit has not seen (higher is better), and the share of bursts longer than 120 ms:
+
+  | Loss rate of the bin | One chain | Gilbert-Elliott | Two chains | Bursts above 120 ms: traces, one chain, two chains |
+  | --- | --- | --- | --- | --- |
+  | up to 2% | -25.9 | -25.7 | -25.1 | 1.2, 0.0, 0.9% |
+  | 2 to 4% | -59.1 | -58.7 | -56.2 | 2.1, 0.1, 1.7% |
+  | 4 to 7.5% | -92.5 | -91.7 | -87.2 | 2.7, 0.3, 2.5% |
+  | 7.5 to 15% | -147.5 | -146.2 | -135.3 | 3.3, 0.9, 3.4% |
+  | 15 to 30% | -232.4 | -229.4 | -215.6 | 3.7, 1.3, 3.6% |
+
+  One chain per bin has almost no long bursts, and a Gilbert-Elliott chain repairs little of that, so the real calls differ in kind and the simple chain stays within a kind. The split into two kinds matters far more than the exact lengths: with 1.4 and 4.5 packets at 90 to 10, the values from papers, the log-likelihood is only 0.4 to 0.7 below the fit. For a speech recogniser a fitted Gilbert model came close to real loss (94.7% against 94.4% accuracy on the worst GSM channel, Milner and James 2004).
+  Limits: the archive holds 10 s segments picked for their loss, so its share of the short kind (57 to 69%) says nothing about calls and is not used. In the traces losses also cluster beyond the bursts: at 4 to 7.5% loss 48% of the gaps between bursts are longer than 200 ms, against 62% in the model. A clip of 10 s that loses 2% has at most 10 lost packets, so the long bursts at the lowest rate come out too short: calls drawn with 4.5 packets came back as 2.8 to 3.0.
 - Loss sits on the last leg only: on the 8 kHz signal after G.711 and before interpolation for a sample on the narrowband path, on the 16 kHz signal for a `wide` sample that stays wideband. `narrow_native` samples are real calls and are not touched.
 - Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
   Pitch periods of 5 to 15 ms, the fall by 20% per 10 ms and the silence after 60 ms are those of the appendix. It differs on purpose: the appendix holds its output back by 3.75 ms and repeats more periods the longer a gap lasts. No conformance is claimed.
 - Losing packets of decoded audio is exact for G.711 only, which decodes every sample by itself. A G.722 decoder keeps a state that drifts from the encoder's during a gap and takes time to recover; the simulation leaves that out, and it stands in for the G.722 leg with the 16 kHz signal. The stored AMR and Opus legs lose nothing.
 - Proposed second concealment: zeros in place of the lost packets, for receivers that conceal nothing. It joins the training only once the first open question below is answered (owner, 2026-12-22).
-- Not planned: a random offset between packets and labels, because the model's frames of 16 ms already meet the 20 ms packets at five different offsets; and a cap on the bursts in training, because at a mean of 4.5 packets one burst in 290,000 is longer than 1 s.
+- Not planned: a random offset between packets and labels, because the model's frames of 16 ms already meet the 20 ms packets at five different offsets; and a cap on the bursts in training, because at a mean of 4.72 packets, the longest of the fit, one burst in 150,000 is longer than 1 s.
 - Training, and only training, ignores the frames that concealment fills with silence, from 60 ms into a gap on and before the first received packet (owner, 2026-12-22). `apply_channel` returns them; every other concealed frame keeps its label ([0022](0022-frame-labels.md#channel-effects)).
 - Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)), whose rate of 5% is a design choice (proposed).
 
@@ -129,6 +140,6 @@ Train-time packet loss (proposed):
 - Jiang et al. 2016, VIA: Improving Internet Telephony Call Quality Using Predictive Relay Selection: <https://www.cs.cmu.edu/~junchenj/via.pdf>; the shares are read from its Figure 2b
 - Ellis et al. 2014, A two-level Markov model for packet loss in UDP/IP-based real-time video applications targeting residential users: <https://eprints.gla.ac.uk/95639/1/95639.pdf>; its bursts count video packets 1 to 10 ms apart, so they say nothing about bursts of 20 ms voice packets
 - Google 2020, Improving Audio Quality in Duo with WaveNetEQ: <https://research.google/blog/improving-audio-quality-in-duo-with-waveneteq/>
-- Diener et al. 2022, INTERSPEECH 2022 Audio Deep Packet Loss Concealment Challenge (arXiv 2204.05222); the burst lengths are computed from the loss flags of its blind set, which is stratified and so biased towards long bursts. Its training archive (10.9 GB, <https://github.com/microsoft/PLC-Challenge>) is named beside an MIT licence for the repository; the page states no other one for the data
+- Diener et al. 2022, INTERSPEECH 2022 Audio Deep Packet Loss Concealment Challenge (arXiv 2204.05222). The bursts are fitted to the loss flags of its training archive (10.9 GB, <https://github.com/microsoft/PLC-Challenge>), which is named beside an MIT licence for the repository; the page states no other one for the data
 - Milner and James 2004, An Analysis of Packet Loss Models for Distributed Speech Recognition: <https://www.isca-archive.org/interspeech_2004/milner04_interspeech.pdf>
 - Jiang and Schulzrinne 2000, Modeling of Packet Loss and Delay and Their Effect on Real-Time Multimedia Service Quality: <https://www.cs.columbia.edu/~hgs/papers/Jian0006_Modeling.pdf>

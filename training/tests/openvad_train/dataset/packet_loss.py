@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import json
 from typing import cast
 
 import numpy as np
@@ -13,11 +14,12 @@ from openvad_train.dataset.conceal import conceal, silent_frames
 from openvad_train.dataset.g711 import alaw_roundtrip, mulaw_roundtrip
 from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.narrowband import apply_narrowband, label_shift_samples
-from openvad_train.dataset.packet_loss import apply_channel, burst_loss, draw_loss, draw_mean_burst
+from openvad_train.dataset.packet_loss import BURSTS_FILE, apply_channel, burst_loss, draw_loss, draw_mean_burst
 
 
 RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
 SHARES = (0.35, 0.25, 0.20, 0.12, 0.08)  # of the calls that lose packets
+FITS = json.loads(BURSTS_FILE.read_text())["rates"]
 
 
 def rng(seed: int = 0) -> np.random.Generator:
@@ -103,20 +105,22 @@ def test_the_second_draw_picks_the_rate_by_the_shares(pick, rate):
     assert draw_loss(1, fixed(0.4999, pick, 0.0, 0.0)).tolist() == [False]  # the first draw says lossless
 
 
-@pytest.mark.parametrize(("draw", "mean_burst"), [(0.0, 1.4), (0.8999, 1.4), (0.9, 4.5), (0.9999, 4.5)])
-def test_one_draw_picks_the_mean_burst(draw, mean_burst):
-    assert draw_mean_burst(fixed(draw)) == mean_burst
+@pytest.mark.parametrize(("pick", "rate"), list(zip(PICKS[::2], RATES, strict=True)))
+@pytest.mark.parametrize(("draw", "kind"), [(0.0, "short"), (0.8999, "short"), (0.9, "long"), (0.9999, "long")])
+def test_one_draw_picks_the_mean_burst_of_the_rate(pick, rate, draw, kind):
+    mean_burst = FITS[str(rate)][kind]
+    assert draw_mean_burst(rate, fixed(draw)) == mean_burst
     # `draw_loss` takes it third: after a lost packet the next one is lost when its draw is below 1 - 1 / mean_burst.
     stay = 1 - 1 / mean_burst
-    assert draw_loss(2, fixed(0.5, 0.0, draw, 0.0, stay - 1e-9)).tolist() == [True, True]
-    assert draw_loss(2, fixed(0.5, 0.0, draw, 0.0, stay + 1e-9)).tolist() == [True, False]
+    assert draw_loss(2, fixed(0.5, pick, draw, 0.0, stay - 1e-9)).tolist() == [True, True]
+    assert draw_loss(2, fixed(0.5, pick, draw, 0.0, stay + 1e-9)).tolist() == [True, False]
 
 
 def test_a_mean_burst_is_short_in_nine_of_ten_calls():
     g = rng()
-    bursts = [draw_mean_burst(g) for _ in range(5000)]
-    assert set(bursts) == {1.4, 4.5}
-    assert bursts.count(1.4) / len(bursts) == pytest.approx(0.9, abs=0.02)
+    bursts = [draw_mean_burst(0.05, g) for _ in range(5000)]
+    assert bursts.count(FITS["0.05"]["short"]) / len(bursts) == pytest.approx(0.9, abs=0.02)
+    assert bursts.count(FITS["0.05"]["long"]) / len(bursts) == pytest.approx(0.1, abs=0.02)
 
 
 def test_draw_loss_is_lossless_half_the_time_and_otherwise_draws_the_rates_and_bursts_by_their_shares():
@@ -129,7 +133,8 @@ def test_draw_loss_is_lossless_half_the_time_and_otherwise_draws_the_rates_and_b
     nearest = np.abs(shares[:, None] - np.array(RATES)).argmin(axis=1)
     assert np.bincount(nearest, minlength=len(RATES)) / len(lossy) == pytest.approx(SHARES, abs=0.05)
     assert [shares[nearest == i].mean() for i in range(len(RATES))] == pytest.approx(RATES, rel=0.1)
-    long = np.array([burst_lengths(lost).mean() for lost in lossy]) > 2.5
+    between = np.array([(FITS[str(rate)]["short"] + FITS[str(rate)]["long"]) / 2 for rate in RATES])
+    long = np.array([burst_lengths(lost).mean() for lost in lossy]) > between[nearest]
     assert long.mean() == pytest.approx(0.1, abs=0.04)
     assert long[nearest <= 1].any()
     assert long[nearest > 1].any()
@@ -297,7 +302,8 @@ def test_concealing_the_wideband_signal_rejects_non_finite_audio(bad):
 def test_the_frames_reported_silent_are_those_with_more_than_half_their_samples_silenced(p_narrow, n):
     x = noise(n)
     frames, at_start, at_end = 0, False, False
-    for seed in range(600):
+    ends_silent = next(s for s in range(100_000) if silent_frames(draws(s, n)[1])[frame_count(n) - 1])
+    for seed in (*range(600), ends_silent):
         out, silent = apply_channel(x, "wide", rng(seed), p_narrow)
         zeros = [np.mean(out[160 * i : 160 * (i + 1)] == 0) > 0.5 for i in range(frame_count(n))]
         assert silent.dtype == np.bool_

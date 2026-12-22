@@ -1,0 +1,96 @@
+{
+  "source": "https://github.com/microsoft/PLC-Challenge",
+  "archive": {
+    "name": "test_train.tar.gz",
+    "bytes": 10890052924,
+    "sha256": "85792d1a3895c72c8ab264720945f1dfe46a8b58358c0b9dd4f4c43194583d32"
+  },
+  "files": "test_train/train/**/*_is_lost.txt, the first 500 packets of 20 ms of each",
+  "clips": 23184,
+  "fit": "openvad_train.dataset.packet_loss_fit: per bin of the clips' loss rate two kinds of clips, each a two-state chain; short and long are the mean bursts in packets",
+  "limits": "10 s segments of Teams calls picked for their loss, so the shares of the two kinds say nothing about calls, and at a rate of 0.01 the long mean comes out too low",
+  "bins": {
+    "0.01": [
+      0.0,
+      0.02
+    ],
+    "0.03": [
+      0.02,
+      0.04
+    ],
+    "0.05": [
+      0.04,
+      0.075
+    ],
+    "0.1": [
+      0.075,
+      0.15
+    ],
+    "0.2": [
+      0.15,
+      0.3
+    ]
+  },
+  "rates": {
+    "0.01": {
+      "short": 1.08,
+      "long": 2.51,
+      "short_share_in_archive": 0.69,
+      "clips": 3442,
+      "held_out_log_likelihood": {
+        "one_chain": -25.86,
+        "gilbert_elliott": -25.74,
+        "two_chains": -25.1,
+        "two_chains_1.4_4.5_at_90_10": -25.53
+      }
+    },
+    "0.03": {
+      "short": 1.14,
+      "long": 3.05,
+      "short_share_in_archive": 0.62,
+      "clips": 2869,
+      "held_out_log_likelihood": {
+        "one_chain": -59.12,
+        "gilbert_elliott": -58.7,
+        "two_chains": -56.16,
+        "two_chains_1.4_4.5_at_90_10": -56.87
+      }
+    },
+    "0.05": {
+      "short": 1.2,
+      "long": 3.41,
+      "short_share_in_archive": 0.59,
+      "clips": 3033,
+      "held_out_log_likelihood": {
+        "one_chain": -92.54,
+        "gilbert_elliott": -91.74,
+        "two_chains": -87.19,
+        "two_chains_1.4_4.5_at_90_10": -87.83
+      }
+    },
+    "0.1": {
+      "short": 1.28,
+      "long": 4.15,
+      "short_share_in_archive": 0.57,
+      "clips": 4312,
+      "held_out_log_likelihood": {
+        "one_chain": -147.49,
+        "gilbert_elliott": -146.16,
+        "two_chains": -135.31,
+        "two_chains_1.4_4.5_at_90_10": -135.9
+      }
+    },
+    "0.2": {
+      "short": 1.49,
+      "long": 4.72,
+      "short_share_in_archive": 0.65,
+      "clips": 4739,
+      "held_out_log_likelihood": {
+        "one_chain": -232.37,
+        "gilbert_elliott": -229.38,
+        "two_chains": -215.56,
+        "two_chains_1.4_4.5_at_90_10": -216.2
+      }
+    }
+  }
+}

@@ -5,9 +5,13 @@
 
 """Train-time packet loss (ADR 0021): which packets of a call are lost, and the channel step that applies it.
 
-The rates and the bursts, with their sources, are those of ADR 0021. Training ignores the frames that concealment fills
+The rates and their shares, with their sources, are those of ADR 0021; the bursts of each rate are fitted to real traces
+by `packet_loss_fit.py`, which writes `packet_loss_bursts.json`. Training ignores the frames that concealment fills
 with silence (ADR 0022).
 """
+
+import json
+from pathlib import Path
 
 import numpy as np
 
@@ -22,8 +26,10 @@ PACKET_MS = 20
 _P_LOSSLESS = 0.5
 _RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
 _RATE_SHARES = (0.35, 0.25, 0.20, 0.12, 0.08)  # of the calls that lose packets
-_SHORT_BURST, _LONG_BURST = 1.4, 4.5  # mean lengths in packets
 _P_SHORT_BURST = 0.9
+BURSTS_FILE = Path(__file__).with_name("packet_loss_bursts.json")
+_FITS = json.loads(BURSTS_FILE.read_text(encoding="utf-8"))["rates"]
+_BURSTS = {rate: (_FITS[str(rate)]["short"], _FITS[str(rate)]["long"]) for rate in _RATES}  # mean lengths in packets
 
 
 def burst_loss(
@@ -53,9 +59,11 @@ def burst_loss(
     return lost
 
 
-def draw_mean_burst(rng: np.random.Generator) -> float:
-    """The mean burst length of one call that loses packets: short in 90 % of them, long in the others. One draw."""
-    return _SHORT_BURST if rng.random() < _P_SHORT_BURST else _LONG_BURST
+def draw_mean_burst(rate: float, rng: np.random.Generator) -> float:
+    """The mean burst length of one call, by the fit of the nearest of the `_RATES`: short in 90 % of the calls, long in
+    the others. One draw."""
+    short, long = _BURSTS[min(_RATES, key=lambda fitted: abs(fitted - rate))]
+    return short if rng.random() < _P_SHORT_BURST else long
 
 
 def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
@@ -64,9 +72,9 @@ def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
     Takes `n_packets + 3` draws from `rng` whatever the outcome, so a sample's later draws do not depend on it.
     """
     lossless, pick = rng.random(2)
-    mean_burst = draw_mean_burst(rng)
-    rate = 0.0 if lossless < _P_LOSSLESS else _RATES[np.searchsorted(np.cumsum(_RATE_SHARES[:-1]), pick, "right")]
-    return burst_loss(n_packets, rate, rng, mean_burst)
+    rate = _RATES[np.searchsorted(np.cumsum(_RATE_SHARES[:-1]), pick, "right")]
+    mean_burst = draw_mean_burst(rate, rng)
+    return burst_loss(n_packets, 0.0 if lossless < _P_LOSSLESS else rate, rng, mean_burst)
 
 
 def apply_channel(
