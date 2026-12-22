@@ -20,7 +20,7 @@ import alkove
 import numpy as np
 
 from ._download import fetch_file, require_file
-from ._placement import MODEL_RATE, end_sample, lookahead_ms, step_samples
+from ._placement import MODEL_RATE, PHONE_RATE, check_rate, end_sample, lookahead_ms, step_samples
 
 
 VERSION = "0.6.4"  # the `alkove` package, pinned in pyproject.toml
@@ -29,7 +29,7 @@ WEIGHTS_SHA256 = "b5b7b3e239203eac95bb4510ae7a9c057e79959926dfb64665f46eccc1e4d3
 # the revision that `alkove` 0.6.4 itself pins in crates/core/models.json, so the URL cannot move
 REVISION = "0b404bbf29f3480ad7539de8bcbf36ea4b89a5b5"
 WEIGHTS_URL = f"https://huggingface.co/alkove-ai/alkove-cue-1/resolve/{REVISION}/{WEIGHTS}"
-SYSTEMS: dict[str, dict] = {"alkove": {}, "alkove-8k": {"rate": 8_000}}
+SYSTEMS: dict[str, dict] = {"alkove": {}, "alkove-8k": {"rate": PHONE_RATE}}
 
 
 class AlkoveDetector:
@@ -44,8 +44,8 @@ class AlkoveDetector:
     def reset(self, sample_rate: int) -> None:
         if sample_rate != self._rate:
             raise ValueError(f"{self._system} is fed {self._rate} Hz audio, got {sample_rate}")
-        # a Processor has no reset: a new one runs one second of zeros through the network first (since 0.6.3, so that
-        # a voice already talking is heard at once) and starts with the file; the loaded models are shared
+        # a Processor has no reset: a new one runs one second of zeros through the network first, so that a voice
+        # already talking is heard at once, and starts with the file; the loaded models are shared
         self._processor = alkove.Processor(self._models, cue=True, trace=True, rate=sample_rate)
         self._frames = 0
 
@@ -75,6 +75,7 @@ class AlkoveDetector:
 
 
 def make_detector(weights_dir: Path, rate: int = MODEL_RATE) -> AlkoveDetector:
+    check_rate(rate)
     require_file(weights_dir / WEIGHTS, WEIGHTS_SHA256, "alkove")
     # `dir=` reads the file and checks it against the hash the package pins; it never goes to the network
     system = "alkove" if rate == MODEL_RATE else "alkove-8k"

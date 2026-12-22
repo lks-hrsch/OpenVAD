@@ -90,6 +90,16 @@ def test_the_resampler_reads_up_to_end_sample(n):
     assert np.array_equal(model_input(end), base)
 
 
+@pytest.mark.parametrize("rate", [48_000, 44_100, 0])
+def test_a_rate_without_a_row_is_refused(tmp_path, rate):
+    """The resampler's reach is known for 8 kHz only, and any other rate would run under the name `alkove-8k`."""
+    with pytest.raises(ValueError, match=f"got {rate}"):  # before the weights, which tmp_path does not have
+        make_detector(tmp_path, rate=rate)
+    for position in (lookahead_ms, lambda rate: end_sample(0, rate)):
+        with pytest.raises(ValueError, match=f"got {rate}"):
+            position(rate)
+
+
 @pytest.mark.parametrize(("row", "refused"), [("alkove", 8_000), ("alkove-8k", 16_000)])
 def test_a_row_refuses_the_other_rate(row, refused):
     with pytest.raises(ValueError, match=f"got {refused}"):

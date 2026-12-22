@@ -38,8 +38,18 @@ between the input samples `240 (n + 2) - 1` and `240 (n + 2)`, and the filter re
 so `end_sample` is `240 (n + 2) + 12`, `lookahead_ms` is 31.5 (30 ms and 1.5 ms of the resampler) and
 `native_window_samples` is 240. The resampler returns that sample only once one more input sample has arrived, which the
 driver counts as buffering (0.125 ms). `_placement.py` computes the positions of both rows, and its test checks them
-against the package. The model's features leave out the last 40 samples (2.5 ms) of a step, so a probability does not
-react to the very end of the audio before its `end_sample`, in either row; the declared figures count the whole step.
+against the package.
+
+The latencies of the two rows are not like for like. The audio of `alkove` comes from the OpenVAD interpolator, whose
+delay is the dataset's `resampler_delay_ms` (2.0625 ms, a column of its own) and not part of the row's latency;
+`alkove-8k` carries the delay of its resampler in `lookahead_ms`, and its datasets have no `resampler_delay_ms`. To
+compare the pair, add `resampler_delay_ms` to the latency of `alkove`: 60.1 ms (58 and 2.1) against 60 ms at chunks of
+32 ms, 42.1 ms (40 and 2.1) against 50 ms at 20 ms. The two rows never stand in one table: compare `alkove` in the
+results of `<base>-8k` or `<base>-tel` with `alkove-8k` in those of `<base>-8k-native` or `<base>-tel-native`, which
+have the same files, labels and bootstrap units.
+
+The model's features leave out the last 40 samples (2.5 ms) of a step, so a probability does not react to the very end
+of the audio before its `end_sample`, in either row; the declared figures count the whole step.
 
 Sources of the 30 ms: the model card's table ("probability that someone is speaking, 1 step (30 ms) late"),
 `alkove-cue-1.json` (`lag_steps` of the `vad` plan is 1, "steps of 30 ms after the audio") and `Cue::step` in
@@ -93,13 +103,10 @@ the one weights file. `alkove-8k` runs only on the native 8 kHz datasets (`<base
 
 ## Measured
 
-Peak resident memory on 2026-12-13 (`measure_rss.sh alkove alkove 512 320 160`, streaming `predict` on 11 files of
-`librivad-small`): 100.1 MB at chunk 512, 94.5 MB at chunk 320, 95.2 MB at chunk 160.
-Those are figures of `alkove` 0.6.1; on 2026-12-22 the package alone, over 20 synthetic files of 20 s, peaked at 39.1 MB
-with 0.6.1 and 39.4 MB with 0.6.4.
-`peak_rss_mb` is 300 MB: the largest `peak_rss_mb` in the `meta.json` of the workstation's alkove runs of 2026-12-13,
-292.6 MB on `librivad-medium`, rounded up to 10 MB. The current runs that
-`docs/project/notes/baseline-results.md` reports peak at 286.3 MB on `librivad-medium` and 240.4 MB on `openvad-medium`.
+Peak resident memory on 2026-12-22 (streaming `predict` on 6 files cut from upstream's `speech.wav` and `enroll.wav`):
+83.1 MB for `alkove` at chunk 512, 76.4 MB for `alkove-8k` at chunk 160. The package alone peaks at 39.4 MB over 20
+synthetic files of 20 s. No run on a benchmark dataset has measured this version yet. `peak_rss_mb` is 300 MB, from
+292.6 MB on `librivad-medium` with `alkove` 0.6.1.
 
 ## Notes
 
@@ -118,19 +125,20 @@ with 0.6.1 and 39.4 MB with 0.6.4.
 - How often that stage is on depends on the resampler, which is why there are two rows. Audio from the OpenVAD
   interpolator lies near the threshold. The shipped `Band` (the sdist's `band.rs` with a test added in a scratch copy)
   never fired on 10 files of `librivad-small` rendered for the 8 kHz and the telephone condition (2026-12-13; the mean
-  ended between -76.4 and -74.4 dB). A numpy reimplementation of it (2026-12-22, checked with three cases modelled on
-  the tests of `band.rs`, not against the compiled code) was on at some point in 58 of the 61 `simsamu` recordings, for
-  a median of 2.1 % and at most 18.2 % of the sounding time, and on `speech.wav` and `enroll.wav` for 0 % and 16 to
-  28 %. Behind Alkove's own resampler, as in `alkove-8k`, the same two clips lie at -92 to -95 dB and it is on for 97 to
-  98 % of the sounding time.
+  ended between -76.4 and -74.4 dB). The other figures come from a numpy reimplementation (2026-12-22), not from the
+  compiled code. On 10 files of `librivad-small`, taken and rendered the same way, it gives what the shipped `Band`
+  gave: never on, and a mean that ends between -76.4 and -74.4 dB. It was on at some point in 58 of the 61 `simsamu`
+  recordings, for a median of 2.1 % and at most 18.2 % of the sounding time, and on `speech.wav` and `enroll.wav` for
+  0 % and 16 to 28 %. Behind Alkove's own resampler, as in `alkove-8k`, it is on for 96 to 99 % of the sounding time of
+  the same 10 files, which is every frame after the first 7, and for 97 to 98 % of the two clips.
 - Threads: the engine's pool defaults to one thread (`THREADS` in `crates/engine/src/pool.rs`) and the Python package
   has no call to change it, so every row runs on the calling thread, as the standard test requires.
 - Speed: the timed `push` includes the package's own work per call, which turns the result into Python objects (the
   echoed audio of the part, its speech and diagnostic lists and the trace dictionaries) next to the model.
 - `Processor` has no reset: `reset` builds a new one over the shared, loaded model. A new one first runs 33 steps of
   zeros (one second) through the network, without a probability and without moving the frame count (`Cue::warm` in
-  `cue.rs`, since `alkove` 0.6.3). Without them, Cue hears a voice that already talks at the start of the audio late: on
-  11 cuts of upstream's `speech.wav` and `enroll.wav` in the middle of speech, the first probability of 0.7 or more
-  came 60 to 120 ms into the file with 0.6.4 and 90 to 870 ms with 0.6.1 (2026-12-22).
+  `cue.rs`), so that Cue hears a voice that already talks at the start of the audio: on 11 cuts of upstream's
+  `speech.wav` and `enroll.wav` in the middle of speech, the first probability of 0.7 or more came 60 to 120 ms into
+  the file (2026-12-22). This runs in `reset`, which `--speed` does not time.
 - `alkove.Models.load(["cue"], dir=...)` reads the file from the weights directory and checks it against the hash that
   the package pins; it never goes to the network or to `~/.cache/alkove`.

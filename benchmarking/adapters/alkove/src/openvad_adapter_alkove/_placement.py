@@ -6,6 +6,7 @@
 """Where Cue's probabilities lie in the audio the adapter is fed, in samples at that audio's rate."""
 
 MODEL_RATE = 16_000
+PHONE_RATE = 8_000  # resampled to MODEL_RATE by the package
 STEP_MS = 30  # one model call, 480 samples at the model's rate
 LAG_STEPS = 1  # `lag_steps` of the `vad` plan in alkove-cue-1.json: a probability comes out one step after its frame
 # how far the package's resampler reads past an input position: half of its 24 taps (crates/core/src/resample.rs). It
@@ -17,7 +18,14 @@ def step_samples(rate: int) -> int:
     return STEP_MS * rate // 1000
 
 
+def check_rate(rate: int) -> None:
+    """Only these rates have a row; the reach of the package's resampler is another one at any other ratio."""
+    if rate not in (MODEL_RATE, PHONE_RATE):
+        raise ValueError(f"Alkove Cue has rows for {PHONE_RATE} and {MODEL_RATE} Hz audio, got {rate}")
+
+
 def _reach(rate: int) -> int:
+    check_rate(rate)
     return 0 if rate == MODEL_RATE else RESAMPLER_REACH
 
 
