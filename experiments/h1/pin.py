@@ -3,11 +3,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Pin the nine checkpoints of hypothesis 1 for the benchmark (branch exp/h1, never merged).
+"""Pin the 13 checkpoints of hypothesis 1 for the benchmark (branch exp/h1, never merged).
 
     OPENVAD_DATA_DIR=<the share> uv run python experiments/h1/pin.py
 
-It checks the nine run folders, copies their weights to `experiments/h1` in the data folder, links the prepared
+It checks the run folders, copies their weights to `experiments/h1` in the data folder, links the prepared
 benchmarks there, and writes the rows into the openvad adapter's `system.toml` and one threshold per checkpoint into
 `thresholds.toml` beside this file: the one with the best F1 on the validation cache, which holds no test audio.
 Commit both before the first prediction. The benchmark then runs with `OPENVAD_DATA_DIR=<the share>/experiments/h1`.
@@ -30,7 +30,8 @@ from openvad_train.train.data import SmallSegments
 
 
 ARMS = {"-noline": {"no_phone_line": True}, "": {}, "-loss": {"packet_loss": True}}
-RUNS = [f"small-logmel-gru{arm}-s{seed}" for arm in ARMS for seed in range(3)]
+SEEDS = {"-noline": 5, "": 3, "-loss": 5}  # the first and the last arm decide
+RUNS = [f"small-logmel-gru{arm}-s{seed}" for arm in ARMS for seed in range(SEEDS[arm])]
 SYSTEM_TOML = Path(__file__).parents[2] / "benchmarking/adapters/openvad/system.toml"
 THRESHOLDS = Path(__file__).with_name("thresholds.toml")
 VERSION = "0.1.0"  # of the adapter
