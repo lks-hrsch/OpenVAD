@@ -47,8 +47,8 @@ In implementation order:
 
 ## Consequences
 
-- No second tier, multi-accumulator pairwise summation tree, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The current scalar-only `linear` and 2:1 resampler ([0009](0009-native-16khz-and-one-resampler.md)) use a single `mul_add` accumulator chain until SIMD tiers are implemented.
-- The first golden checksum is the bitwise known vector in `inferencing/openvad-core/tests/resample.rs`: 80 fixed input samples, and the exact `f32` bit patterns of the 40 decimated outputs and of the 80 interpolated outputs of its first 40 samples, compared on every machine. It covers the resampler only, with a fixed input vector rather than a test file. Test 1 (every tier against `scalar`) waits for a second tier.
+- No second tier, multi-accumulator pairwise summation tree, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The current `linear` and 2:1 resampler ([0009](0009-native-16khz-and-one-resampler.md)) use a single `mul_add` accumulator chain per output until the canonical order above is implemented. `linear` is scalar only. On x86-64 with AVX2 and FMA, detected at run time, the resampler computes several outputs side by side, one chain each, which changes no bit; this is not the `avx2` tier.
+- The first golden checksum is the bitwise known vector in `inferencing/openvad-core/tests/resample.rs`: 80 fixed input samples, and the exact `f32` bit patterns of the 40 decimated outputs and of the 80 interpolated outputs of its first 40 samples, compared on every machine. It covers the resampler only, with a fixed input vector rather than a test file. Test 1 (every tier against `scalar`) waits for a second tier; the same test file compares the resampler's side-by-side path with its one-output-at-a-time path, bitwise.
 
 ## Open questions
 
