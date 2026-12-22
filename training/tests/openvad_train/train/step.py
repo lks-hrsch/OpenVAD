@@ -9,6 +9,7 @@ import pickle
 import random
 import threading
 
+import numpy as np
 import pytest
 import torch
 
@@ -114,7 +115,7 @@ def test_train_step_clips_the_gradient_to_norm_one_and_returns_the_norm_before()
     assert moved.norm().item() == pytest.approx(1.0, abs=1e-3)
 
 
-def test_a_nan_input_raises_and_leaves_the_weights_unchanged():
+def test_a_nan_input_raises_before_the_parameters_move():
     model, optimizer, scheduler = setup()
     audio, targets = batch()
     audio[0, 0] = float("nan")
@@ -176,6 +177,27 @@ def test_a_save_that_fails_keeps_the_previous_checkpoint(tmp_path):
         save_checkpoint(tmp_path / "last.pt", model, optimizer, scheduler, step=2, seed=0)
 
     assert load_checkpoint(tmp_path / "last.pt", *setup()) == (1, 0)
+
+
+def test_a_model_that_has_seen_a_nan_batch_is_not_saved_over_the_checkpoint(tmp_path):
+    model, optimizer, scheduler = setup()
+    save_checkpoint(tmp_path / "last.pt", model, optimizer, scheduler, step=1, seed=0)
+    audio, targets = batch()
+    audio[0, 0] = float("nan")
+    with pytest.raises(FloatingPointError):
+        train_step(model, optimizer, scheduler, audio, targets)
+    with pytest.raises(FloatingPointError, match=r"norm\.running_mean"):
+        save_checkpoint(tmp_path / "last.pt", model, optimizer, scheduler, step=2, seed=0)
+
+    assert load_checkpoint(tmp_path / "last.pt", *setup()) == (1, 0)
+    assert os.listdir(tmp_path) == ["last.pt"]
+
+
+def test_a_numpy_step_and_seed_load_again(tmp_path):
+    step, seed = np.int64(3), np.int32(7)
+    save_checkpoint(tmp_path / "last.pt", *setup(), step=step, seed=seed)  # pyright: ignore[reportArgumentType]
+
+    assert load_checkpoint(tmp_path / "last.pt", *setup()) == (3, 7)
 
 
 def test_loading_a_checkpoint_never_runs_code(tmp_path):

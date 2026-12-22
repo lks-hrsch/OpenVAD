@@ -65,15 +65,23 @@ def seed_all(seed: int) -> None:
 def save_checkpoint(
     path: Path, model: torch.nn.Module, optimizer: Optimizer, scheduler: LRScheduler, step: int, seed: int
 ) -> None:
-    """Write what resuming needs, atomically. Weights leave PyTorch as safetensors, not as this file (ADR 0002)."""
+    """Write what resuming needs, atomically. Weights leave PyTorch as safetensors, not as this file (ADR 0002).
+
+    A model with a floating tensor that is not finite raises FloatingPointError and `path` is left as it was: after a
+    failed `train_step` the BatchNorm statistics can be NaN while the training loss of a resumed run stays finite.
+    """
+    weights = model.state_dict()
+    for name, tensor in weights.items():
+        if tensor.is_floating_point() and not tensor.isfinite().all():
+            raise FloatingPointError(f"not saving {path}: {name} is not finite")
     # shortcut: no RNG state; the model draws nothing in training and the data draws come from (seed, epoch, index).
     # Save torch's RNG state here once a layer such as dropout draws numbers.
     state = {
-        "model": model.state_dict(),
+        "model": weights,
         "optimizer": optimizer.state_dict(),
         "scheduler": scheduler.state_dict(),
-        "step": step,
-        "seed": seed,
+        "step": int(step),  # a NumPy scalar would save, but `weights_only` refuses to load it
+        "seed": int(seed),
     }
     tmp = path.with_name(f".{path.name}.tmp")
     torch.save(state, tmp)
