@@ -20,7 +20,7 @@ Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-
 - LibriVAD `medium` train reaches training through the tiers: Small and Medium take rows of it, as English's only source ([0028](0028-small-tier.md), [0029](0029-medium-tier.md)) (owner, 2026-11-27).
 - Early stopping and checkpoint choice use a fixed subset of 15 to 30 h of dev.
 - The training loop validates on whole clips (owner, 2026-12-22): Small's 3,842 validation clips. They are 11.3 h, less than those 15 to 30 h.
-  The first 4 s of each clip give other distances between the models: for eight checkpoints on Small, the AUC of the GRU and the LSTM is 0.015 above that of the convolutions on whole clips and 0.007 on the first 4 s, and the lead of PCEN over log-mel is 0.0001 against 0.0006 (means of three seeds each).
+  The first 4 s of each clip give other distances between the models. For eight checkpoints on Small, whole clips raise the AUC of the seven recurrent runs by 0.003 to 0.005 and lower that of the one run with convolutions by 0.003, so the gap between that run and three GRU seeds is 0.015 on whole clips and 0.007 on the first 4 s. PCEN leads log-mel by 0.0001 on whole clips and by 0.0006 on the first 4 s (means of three seeds each), and on whole clips single seeds differ by up to 0.0025.
 - Retune the 2 or 3 best configurations on the tier of the full training (learning rate, width, epochs) before their seeds.
 - Compare runs by steps or frames seen, not by epochs.
 - Number formats only on the final model.
