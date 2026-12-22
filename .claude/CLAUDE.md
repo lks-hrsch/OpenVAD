@@ -34,6 +34,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
   - 16 kHz: the stored audio.
   - 8 kHz: decimate, interpolate; bandwidth is the only variable.
   - Telephone: decimate, G.711, interpolate; the codec changes as well.
+  - Exception to the one resampler: the row `alkove-8k` gets the 8 kHz signal and upsamples it with Alkove's own resampler ([ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)).
   - Telephone with 5 % packet loss (proposed): the telephone condition with lost packets concealed after G.711.
 - pyannote, LibriVAD ViT and NeMo MarbleNet are labelled non-causal upper bounds.
 - ONNX Runtime is allowed in `benchmarking/` only.
