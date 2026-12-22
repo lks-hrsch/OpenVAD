@@ -124,7 +124,15 @@ def test_a_run_writes_its_files(tmp_path: Path, cache: Path) -> None:
     folder = train(tmp_path, "a", "--seed", "5")
     assert {p.name for p in folder.iterdir()} == {"config.json", "metrics.jsonl", "last.pt", "model.safetensors"}
     config = json.loads((folder / "config.json").read_text())
-    assert config["arguments"] == {"steps": 7, "batch_size": 2, "lr": 1e-3, "seed": 5}
+    assert config["arguments"] == {
+        "steps": 7,
+        "batch_size": 2,
+        "lr": 1e-3,
+        "seed": 5,
+        "representation": "stft",
+        "backbone": "gru",
+    }
+    assert config["parameters"] == 86_785  # folded, as in the exported file and notebook 08
     assert config["cache"] == {
         split: {
             "rows": 8,
@@ -272,12 +280,23 @@ def test_resume_without_a_run_is_an_error(tmp_path: Path) -> None:
 
 def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path, cache: Path) -> None:
     train(tmp_path, "a", stop=StopAfter(1))
-    with pytest.raises(SystemExit, match="other arguments"):
-        train(tmp_path, "a", "--resume", "--lr", "0.1")
+    for other in (("--lr", "0.1"), ("--representation", "log_mel"), ("--backbone", "lstm")):
+        with pytest.raises(SystemExit, match="other arguments"):
+            train(tmp_path, "a", "--resume", *other)
     with (cache / "train.pcm").open("r+b") as pcm:  # the same rows with one other sample
         pcm.write(b"\x01\x02")
     with pytest.raises(SystemExit, match="other cache"):
         train(tmp_path, "a", "--resume")
+
+
+def test_a_run_trains_the_representation_and_backbone_it_is_given(tmp_path: Path) -> None:
+    options = ("--representation", "log_mel", "--backbone", "conv")
+    stopped = train(tmp_path, "v", *options, stop=StopAfter(1))
+    folder = train(tmp_path, "v", *options, "--resume")
+    model = load_weights(folder / "model.safetensors")
+    assert (model.representation, model.backbone) == ("log_mel", "conv")
+    config = json.loads((stopped / "config.json").read_text())
+    assert config["parameters"] == sum(p.numel() for p in model.parameters())
 
 
 OPTIONS = {
@@ -293,7 +312,7 @@ def test_an_audio_option_changes_the_training_and_is_recorded_only_when_on(tmp_p
     clean, other = train(tmp_path, "clean"), train(tmp_path, "other", flag)
     assert metrics(clean, "train") != metrics(other, "train")
     started = [json.loads((folder / "config.json").read_text())["arguments"] for folder in (clean, other)]
-    assert started[0].keys() == {"steps", "batch_size", "lr", "seed"}
+    assert not started[0].keys() & {key for key, _ in OPTIONS.values()}
     assert started[1] == {**started[0], OPTIONS[flag][0]: OPTIONS[flag][1]}
 
 
