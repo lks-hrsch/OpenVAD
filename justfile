@@ -82,7 +82,7 @@ dataset stage *args:
 
 # train the model on the local cache into $OPENVAD_DATA_DIR/runs/<name>, e.g. `just train --name first`; `--resume` continues a stopped run
 train *args:
-    uv run python -m openvad_train.train.run {{args}}
+    OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}" uv run python -m openvad_train.train.run {{args}}
 
 # run the benchmark systems on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead (see docs/project/spec/benchmark-harness.md)
 bench *args:

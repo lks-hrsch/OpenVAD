@@ -136,7 +136,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just watch <doc>`: rebuild a document on every save.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
 - `just dataset <stage>`: run one dataset construction stage (`python -m openvad_train.dataset`); every stage is listed in `data/README.md`.
-- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
+- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. It refuses uncommitted code without `--allow-dirty`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
 - `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
 - `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
 - `just skills`: restore the Claude skills pinned in `skills-lock.json` (needs Node).

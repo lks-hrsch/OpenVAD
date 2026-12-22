@@ -18,12 +18,13 @@ import pytest
 import torch
 
 from openvad.weights import load_weights
-from openvad_train.raw import file_hash
+from openvad_train.raw import file_hash, take_share_lock
 from openvad_train.train import run
 from openvad_train.train.data import SmallSegments
 
 
-SNRS = [None, 0.0, -5.0]
+SNRS = [None, 0.0, None, -5.0]
+CONDITIONS = ["clean", "babble", "competing", "babble"]
 
 
 def write_split(folder: Path, split: str, rows: int) -> None:
@@ -37,8 +38,8 @@ def write_split(folder: Path, split: str, rows: int) -> None:
             "sample_id": [f"{split}-{i}" for i in range(rows)],
             "source": ["librispeech"] * rows,
             "language": ["en"] * rows,
-            "condition": ["clean"] * rows,
-            "snr_db": [SNRS[i % 3] for i in range(rows)],
+            "condition": [CONDITIONS[i % 4] for i in range(rows)],
+            "snr_db": [SNRS[i % 4] for i in range(rows)],
             "band": ["wide"] * rows,
             "start": [64_000 * i for i in range(rows)],
             "samples": [64_000] * rows,
@@ -48,12 +49,32 @@ def write_split(folder: Path, split: str, rows: int) -> None:
     ).write_parquet(folder / f"{split}.parquet")
 
 
+def git(repo: Path, *arguments: str) -> None:
+    subprocess.run(["git", "-c", "commit.gpgsign=false", *arguments], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture(autouse=True)
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A clean repository in place of this one, whose working tree a test must not depend on."""
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    for name in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{name}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "t@example.org")
+    git(folder, "init", "-q")
+    (folder / "code.py").write_text("a = 1\n")
+    git(folder, "add", ".")
+    git(folder, "commit", "-q", "-m", "first")
+    monkeypatch.setattr(run, "REPO", folder)
+    return folder
+
+
 @pytest.fixture(autouse=True)
 def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "cache"
     folder.mkdir()
     write_split(folder, "train", 8)
-    write_split(folder, "validation", 6)
+    write_split(folder, "validation", 8)
     monkeypatch.setenv("OPENVAD_TRAIN_CACHE", str(folder))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(run, "WORKERS", 0)
@@ -105,15 +126,19 @@ def test_a_run_writes_its_files(tmp_path: Path, cache: Path) -> None:
     config = json.loads((folder / "config.json").read_text())
     assert config["arguments"] == {"steps": 7, "batch_size": 2, "lr": 1e-3, "seed": 5}
     assert config["cache"] == {
-        "train": {"rows": 8, "sha256": file_hash(cache / "train.parquet", "sha256")},
-        "validation": {"rows": 6, "sha256": file_hash(cache / "validation.parquet", "sha256")},
+        split: {
+            "rows": 8,
+            "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
+            "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
+        }
+        for split in ("train", "validation")
     }
-    assert {"commit", "dirty", "versions", "gpu"} <= config.keys()
-    assert config["versions"]["torch"] == torch.__version__
+    assert {"commit", "dirty", "versions", "gpu", "host", "time"} <= config.keys()
+    assert config["versions"].keys() == {"python", "torch", "numpy", "cuda", "cudnn"}
     assert [line["step"] for line in metrics(folder, "train")] == [1, 2, 3, 4, 5, 6, 7]
     validation = metrics(folder, "validation")
     assert [line["step"] for line in validation] == [3, 6, 7]
-    assert list(validation[0]["snr"]) == ["-5", "0", "none"]
+    assert set(validation[0]["snr"]) == {"-5", "0", "clean", "competing"}
     assert torch.load(folder / "last.pt", weights_only=True)["step"] == 7
 
 
@@ -121,7 +146,7 @@ def test_a_train_line_is_the_mean_since_the_line_before(tmp_path: Path, monkeypa
     every = metrics(train(tmp_path, "a", "--steps", "5"), "train")
     monkeypatch.setattr(run, "LOG_EVERY", 2)
     lines = metrics(train(tmp_path, "b", "--steps", "5"), "train")
-    assert [line["step"] for line in lines] == [2, 4, 5]
+    assert [(line["step"], line["steps"]) for line in lines] == [(2, 2), (4, 2), (5, 1)]
     for line, steps in zip(lines, [every[0:2], every[2:4], every[4:5]], strict=True):
         for key in ("loss", "grad_norm"):
             assert line[key] == pytest.approx(np.mean([s[key] for s in steps]))
@@ -172,7 +197,7 @@ def test_the_kept_weights_are_the_best_ones_of_the_metrics(
     assert max(line["auc"] for line in later) < best["auc"] - 0.1
     assert [line["best"] for line in (best, *later)] == [True, False, False]
     kept = load_weights(folder / "model.safetensors")
-    scores = run.evaluate(kept, SmallSegments(cache, "validation", 0), [0.0] * 6, 2)
+    scores = run.evaluate(kept, SmallSegments(cache, "validation", 0), ["0"] * 8, 2)
     assert scores["auc"] == pytest.approx(best["auc"], abs=1e-4)
     assert scores["loss"] == pytest.approx(best["loss"], abs=1e-4)
 
@@ -197,12 +222,20 @@ def test_the_auc_of_a_single_class_is_null() -> None:
 def test_each_snr_is_scored_on_its_own_rows(cache: Path) -> None:
     torch.manual_seed(0)
     model, segments = run.OpenVAD(), SmallSegments(cache, "validation", 0)
-    scores = run.evaluate(model, segments, [SNRS[i % 3] for i in range(6)], 4)
-    for first, key in enumerate(["none", "0", "-5"]):
-        audio, targets = zip(*(segments[i] for i in (first, first + 3)), strict=True)
+    groups = ["clean", "0", "competing", "-5"]
+    scores = run.evaluate(model, segments, groups * 2, 4)
+    for first, key in enumerate(groups):
+        audio, targets = zip(*(segments[i] for i in (first, first + 4)), strict=True)
         with torch.no_grad():
             expected = run.score(model(torch.stack(audio)), torch.stack(targets))
         assert scores["snr"][key] == pytest.approx(expected, abs=1e-6)
+
+
+def test_the_rate_warms_up_to_lr_at_30_percent_of_the_steps_and_ends_near_zero(tmp_path: Path) -> None:
+    rates = [line["lr"] for line in metrics(train(tmp_path, "a", "--steps", "10", "--lr", "0.002"), "train")]
+    assert rates[0] == pytest.approx(0.002 / 25)
+    assert max(rates) == rates[2] == pytest.approx(0.002)  # the third of ten steps
+    assert rates[-1] == pytest.approx(0.002 / 250_000)
 
 
 def test_a_run_that_diverges_keeps_the_checkpoint_before(tmp_path: Path) -> None:
@@ -211,6 +244,17 @@ def test_a_run_that_diverges_keeps_the_checkpoint_before(tmp_path: Path) -> None
     with pytest.raises(FloatingPointError):
         train(tmp_path, "a", "--lr", "1e30", "--resume")
     assert (folder / "last.pt").read_bytes() == before
+    last = metrics(folder)[-1]
+    assert (last["step"], last["split"]) == (2, "failed")
+    assert "not finite" in last["error"]
+
+
+def test_a_failure_first_writes_the_steps_since_the_last_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run, "LOG_EVERY", 100)
+    with pytest.raises(FloatingPointError):
+        train(tmp_path, "a", "--lr", "1e30")
+    lines = metrics(tmp_path / "data/runs/a")
+    assert [(line["split"], line["step"]) for line in lines] == [("train", 1), ("failed", 2)]
 
 
 def test_an_existing_folder_without_resume_is_an_error(tmp_path: Path) -> None:
@@ -230,8 +274,72 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
     train(tmp_path, "a", stop=StopAfter(1))
     with pytest.raises(SystemExit, match="other arguments"):
         train(tmp_path, "a", "--resume", "--lr", "0.1")
-    write_split(cache, "train", 9)
+    with (cache / "train.pcm").open("r+b") as pcm:  # the same rows with one other sample
+        pcm.write(b"\x01\x02")
     with pytest.raises(SystemExit, match="other cache"):
+        train(tmp_path, "a", "--resume")
+
+
+def test_a_half_written_last_line_does_not_stop_a_resume(tmp_path: Path) -> None:
+    whole = train(tmp_path, "whole")
+    folder = train(tmp_path, "resumed", stop=StopAfter(4))
+    with (folder / "metrics.jsonl").open("a") as file:
+        file.write('{"step": 5, "spl')
+    assert_same_run(whole, train(tmp_path, "resumed", "--resume"))
+
+
+def test_resume_on_other_code_warns(tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    train(tmp_path, "a", stop=StopAfter(1))
+    train(tmp_path, "a", "--resume", stop=StopAfter(1))
+    assert "warning" not in capsys.readouterr().out
+    git(repo, "commit", "-q", "--allow-empty", "-m", "second")
+    train(tmp_path, "a", "--resume", stop=StopAfter(1))
+    warnings = [line for line in capsys.readouterr().out.splitlines() if line.startswith("warning")]
+    assert len(warnings) == 1
+    assert "commit" in warnings[0]
+
+
+def test_a_gpu_run_is_not_resumed_on_the_cpu(tmp_path: Path) -> None:
+    folder = train(tmp_path, "a", stop=StopAfter(1))
+    config = json.loads((folder / "config.json").read_text())
+    (folder / "config.json").write_text(json.dumps({**config, "gpu": "NVIDIA GeForce RTX 4090"}))
+    with pytest.raises(SystemExit, match="RTX 4090"):
+        train(tmp_path, "a", "--resume")
+
+
+def test_uncommitted_code_needs_allow_dirty_and_is_saved(tmp_path: Path, repo: Path) -> None:
+    (repo / "code.py").write_text("a = 2\n")
+    (repo / "new.py").write_text("")
+    with pytest.raises(SystemExit, match="--allow-dirty"):
+        train(tmp_path, "a")
+    assert not (tmp_path / "data/runs").exists()
+    folder = train(tmp_path, "a", "--allow-dirty", stop=StopAfter(1))
+    assert json.loads((folder / "config.json").read_text())["dirty"] is True
+    patch = folder / "uncommitted-0.patch"
+    assert "?? new.py" in patch.read_text()  # not in the diff, so at least its name
+    git(repo, "checkout", "code.py")
+    git(repo, "apply", str(patch))
+    assert (repo / "code.py").read_text() == "a = 2\n"
+
+
+def test_code_without_a_commit_counts_as_uncommitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "plain").mkdir()
+    monkeypatch.setattr(run, "REPO", tmp_path / "plain")
+    with pytest.raises(SystemExit, match="--allow-dirty"):
+        train(tmp_path, "a")
+    assert json.loads((train(tmp_path, "a", "--allow-dirty") / "config.json").read_text())["commit"] is None
+
+
+def test_a_bad_batch_size_leaves_no_folder(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="batch_size"):
+        train(tmp_path, "a", "--batch-size", "9")
+    assert not (tmp_path / "data/runs").exists()
+
+
+def test_a_run_that_is_already_running_is_refused(tmp_path: Path) -> None:
+    train(tmp_path, "a", stop=StopAfter(1))
+    take_share_lock("run-a")
+    with pytest.raises(SystemExit, match="held by"):
         train(tmp_path, "a", "--resume")
 
 
@@ -243,11 +351,12 @@ def test_a_missing_cache_names_the_command_that_builds_it(tmp_path: Path, cache:
     assert not (tmp_path / "data/runs").exists()
 
 
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_a_signal_to_the_whole_process_group_ends_the_run_with_a_checkpoint(
     tmp_path: Path, number: signal.Signals
 ) -> None:
-    command = [sys.executable, "-m", "openvad_train.train.run", "--name", "a", "--steps", "100000", "--batch-size", "1"]
+    options = ["--name", "a", "--steps", "100000", "--batch-size", "1", "--allow-dirty"]
+    command = [sys.executable, "-m", "openvad_train.train.run", *options]
     folder = tmp_path / "data/runs/a"
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
     with subprocess.Popen(command, env=env, start_new_session=True) as process:  # with the real loader workers

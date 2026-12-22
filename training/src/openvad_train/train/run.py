@@ -7,7 +7,7 @@
 
 `config.json` says what the run was started with, `metrics.jsonl` has one line per 100 steps and per validation,
 `last.pt` is the checkpoint `--resume` continues from and `model.safetensors` holds the weights with the best
-validation ROC AUC. SIGTERM and SIGINT finish the current step, write `last.pt` and exit with 0.
+validation ROC AUC. SIGTERM, SIGINT and SIGHUP finish the current step, write `last.pt` and exit with 0.
 """
 
 import argparse
@@ -17,8 +17,10 @@ import math
 import os
 import platform
 import signal
+import subprocess
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -30,8 +32,8 @@ from torch.utils.data import DataLoader
 from openvad.model import OpenVAD
 from openvad.weights import save_weights
 from openvad_train.dataset.parquet_io import read_parquet
-from openvad_train.dataset.provenance import git_state
-from openvad_train.raw import data_dir, file_hash, write_json_atomic, write_text_atomic
+from openvad_train.dataset.provenance import git_state, status_lines
+from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
 from openvad_train.train.data import EpochBatches, SmallSegments
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
@@ -39,6 +41,8 @@ from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoin
 LOG_EVERY = 100  # steps
 CHECK_EVERY = 500  # steps between two checkpoints, each followed by a validation
 WORKERS = 4
+REPO = Path(__file__).parent
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
 def score(logits: Tensor, targets: Tensor) -> dict:
@@ -54,8 +58,8 @@ def score(logits: Tensor, targets: Tensor) -> dict:
     return {"loss": masked_bce(logits, targets).item(), "auc": auc, "frames": positive + negative}
 
 
-def evaluate(model: OpenVAD, segments: SmallSegments, snr_db: Sequence[float | None], batch_size: int) -> dict:
-    """The `score` over all segments, and under `snr` over those of each SNR (`none`: a sample without one)."""
+def evaluate(model: OpenVAD, segments: SmallSegments, groups: Sequence[str], batch_size: int) -> dict:
+    """The `score` over all segments, and under `snr` over those of each group; `groups` names that of each segment."""
     model.eval()
     device = next(model.parameters()).device
     logits, targets = [], []
@@ -64,67 +68,86 @@ def evaluate(model: OpenVAD, segments: SmallSegments, snr_db: Sequence[float | N
             logits.append(model(audio.to(device)).cpu())
             targets.append(target)
     logits, targets = torch.cat(logits), torch.cat(targets)
-    by_snr = {}
-    for snr in sorted(set(snr_db), key=lambda s: math.inf if s is None else s):
-        rows = torch.tensor([s == snr for s in snr_db])
-        by_snr["none" if snr is None else f"{snr:g}"] = score(logits[rows], targets[rows])
-    return {**score(logits, targets), "snr": by_snr}
+    by_group = {}
+    for group in sorted(set(groups)):
+        rows = torch.tensor([g == group for g in groups])
+        by_group[group] = score(logits[rows], targets[rows])
+    return {**score(logits, targets), "snr": by_group}
 
 
 def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     """Train until `args.steps`, or until `stop`, asked once after each step, returns true."""
+    cache_dir().mkdir(parents=True, exist_ok=True)
+    lock = take_share_lock(f"run-{args.name}")
+    try:
+        _run(args, stop)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     # shortcut: the default of the cache contract; use `train_cache_dir` once `train/cache.py` is merged
     cache = Path(os.environ.get("OPENVAD_TRAIN_CACHE", "/tmp/openvad-train"))
     for split in ("train", "validation"):
         if not (cache / f"{split}.parquet").exists():
             raise SystemExit(f"no {split} cache in {cache}; build it with: just train-cache {split}")
+    folder = data_dir() / "runs" / args.name
+    last, metrics = folder / "last.pt", folder / "metrics.jsonl"
+    if args.resume and not (folder / "config.json").exists():
+        raise SystemExit(f"nothing to resume in {folder}")
+    if not args.resume and folder.exists():
+        raise SystemExit(f"{folder} exists: continue it with --resume or choose another --name")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    environment = _environment(device)
+    if environment["dirty"] is not False and not args.allow_dirty:
+        raise SystemExit("the code is not committed, so nobody could repeat this run: commit it or pass --allow-dirty")
+
     segments = SmallSegments(cache, "train", args.seed)
     validation = SmallSegments(cache, "validation", args.seed)
-    snr_db = asyncio.run(read_parquet(cache / "validation.parquet", ["snr_db"]))["snr_db"].to_list()
-
-    seed_all(args.seed)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = OpenVAD().to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.lr, total_steps=args.steps)
-
-    commit, dirty = git_state(Path(__file__).parent)
-    code = {
-        "commit": commit,
-        "dirty": dirty,
-        "versions": {"python": platform.python_version(), "torch": torch.__version__, "numpy": np.__version__},
-        "gpu": torch.cuda.get_device_name() if device == "cuda" else None,
-    }
+    rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
+    # A row without an SNR is clean, has a competing talker or is used as it is: three groups, not one.
+    groups = [condition if snr is None else f"{snr:g}" for condition, snr in rows.iter_rows()]
     config = {
         "arguments": {"steps": args.steps, "batch_size": args.batch_size, "lr": args.lr, "seed": args.seed},
         "cache": {
-            split: {"rows": len(rows), "sha256": file_hash(cache / f"{split}.parquet", "sha256")}
-            for split, rows in (("train", segments), ("validation", validation))
+            split: {
+                "rows": n,
+                "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
+                "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
+            }
+            for split, n in (("train", len(segments)), ("validation", len(validation)))
         },
-        **code,
     }
-    folder = data_dir() / "runs" / args.name
-    last, metrics = folder / "last.pt", folder / "metrics.jsonl"
-    step = 0
+
+    seed_all(args.seed)
+    model = OpenVAD().to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.lr, total_steps=args.steps)
+    step, now = 0, datetime.now(UTC).isoformat(timespec="seconds")
     if args.resume:
-        if not (folder / "config.json").exists():
-            raise SystemExit(f"nothing to resume in {folder}")
         started = json.loads((folder / "config.json").read_text())
-        for key in ("arguments", "cache"):
-            if started[key] != config[key]:
-                raise SystemExit(f"{folder} was started with other {key}: {started[key]}, now {config[key]}")
+        for key, value in config.items():
+            if started[key] != value:
+                raise SystemExit(f"{folder} was started with other {key}: {started[key]}, now {value}")
+        if started["gpu"] and not environment["gpu"]:
+            raise SystemExit(f"{folder} was started on a {started['gpu']}, and there is no GPU now")
+        for key, value in environment.items():
+            if started[key] != value:
+                print(f"warning: {key} was {started[key]} at the start of the run and is {value} now", flush=True)
         if last.exists():
             step, _ = load_checkpoint(last, model, optimizer, scheduler)
-        config = {**started, "resumed": [*started.get("resumed", []), {"step": step, **code}]}
+        config = {**started, "resumed": [*started.get("resumed", []), {"step": step, "time": now, **environment}]}
     else:
-        try:
-            folder.mkdir(parents=True)
-        except FileExistsError:
-            raise SystemExit(f"{folder} exists: continue it with --resume or choose another --name") from None
+        config = {**config, "time": now, **environment}
+    batches = EpochBatches(len(segments), args.batch_size, args.seed, args.steps, first_step=step)
+    folder.mkdir(parents=True, exist_ok=True)
+    if environment["dirty"]:
+        (folder / f"uncommitted-{step}.patch").write_bytes(_uncommitted())
     write_json_atomic(folder / "config.json", config)
 
     # A run that was killed has train lines after its last checkpoint: those steps run again.
-    lines = [json.loads(line) for line in metrics.read_text().splitlines()] if metrics.exists() else []
+    # The text after the last newline is a line that the kill cut in half.
+    lines = [json.loads(line) for line in metrics.read_text().split("\n")[:-1]] if metrics.exists() else []
     lines = [line for line in lines if line["step"] <= step]
     write_text_atomic(metrics, "".join(json.dumps(line) + "\n" for line in lines))
     validated = {line["step"]: line["auc"] for line in lines if line["split"] == "validation"}
@@ -136,9 +159,15 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
         with metrics.open("a") as file:
             file.write(line + "\n")
 
+    def log_train() -> None:
+        loss, norm, _ = np.mean(results, axis=0).tolist()
+        seconds = time.perf_counter() - began
+        rate = results[-1][2]
+        log("train", {"steps": len(results), "loss": loss, "grad_norm": norm, "lr": rate, "seconds": seconds})
+
     def validate() -> None:
         nonlocal best
-        scores = evaluate(model, validation, snr_db, args.batch_size)
+        scores = evaluate(model, validation, groups, args.batch_size)
         better = scores["auc"] is not None and scores["auc"] > best
         if better:
             best = scores["auc"]
@@ -151,16 +180,22 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
 
     if step and is_due() and step not in validated:  # killed between the checkpoint and the end of its validation
         validate()
-    batches = EpochBatches(len(segments), args.batch_size, args.seed, args.steps, first_step=step)
-    results, began = [], time.perf_counter()
+    results, began = [], time.perf_counter()  # (loss, gradient norm, rate) of each step since the last train line
     for audio, targets in _loader(segments, batch_sampler=batches):
         lr = scheduler.get_last_lr()[0]
-        results.append(train_step(model, optimizer, scheduler, audio.to(device), targets.to(device)))
+        try:
+            loss, norm = train_step(model, optimizer, scheduler, audio.to(device), targets.to(device))
+        except FloatingPointError as error:
+            if results:
+                log_train()
+            step += 1
+            log("failed", {"error": str(error)})
+            raise
+        results.append((loss, norm, lr))
         step += 1
         stopping = stop()
         if step % LOG_EVERY == 0 or step == args.steps or stopping:
-            loss, norm = np.mean(results, axis=0).tolist()
-            log("train", {"loss": loss, "grad_norm": norm, "lr": lr, "seconds": time.perf_counter() - began})
+            log_train()
             results = []
         if is_due() or stopping:
             save_checkpoint(last, model, optimizer, scheduler, step, args.seed)
@@ -171,6 +206,31 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
         if stopping:
             print(f"stopped at step {step}; continue with --resume", flush=True)
             break
+
+
+def _environment(device: str) -> dict:
+    """What a resumed run should share with its start."""
+    commit, dirty = git_state(REPO)
+    return {
+        "commit": commit,
+        "dirty": dirty,
+        "versions": {
+            "python": platform.python_version(),
+            "torch": torch.__version__,
+            "numpy": np.__version__,
+            "cuda": torch.version.cuda,
+            "cudnn": torch.backends.cudnn.version(),
+        },
+        "gpu": torch.cuda.get_device_name() if device == "cuda" else None,
+        "host": platform.node(),
+    }
+
+
+def _uncommitted() -> bytes:
+    """The changed and untracked files by name, then the changes as a patch, which `git apply` takes as it is."""
+    command = ["git", "diff", "--no-ext-diff", "--binary", "HEAD"]
+    diff = subprocess.run(command, cwd=REPO, capture_output=True, check=True).stdout
+    return "\n".join([*status_lines(REPO, limit=1000), "", ""]).encode() + diff
 
 
 def _loader(segments: SmallSegments, **batches) -> DataLoader:
@@ -185,8 +245,8 @@ def _loader(segments: SmallSegments, **batches) -> DataLoader:
 
 def _ignore_signals(_worker: int) -> None:
     """Ctrl+C and a shutdown signal every process: a worker that died would end the run without its checkpoint."""
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    for number in STOP_SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -197,14 +257,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resume", action="store_true", help="continue the run; repeat its other arguments")
+    parser.add_argument("--allow-dirty", action="store_true", help="run uncommitted code and save its changes")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     signals = []  # not a threading.Event: a second signal inside its `set` would deadlock
-    for number in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(number, lambda number, _: signals.append(number))
+    for number in STOP_SIGNALS:
+        if signal.getsignal(number) is not signal.SIG_IGN:  # `nohup` has SIGHUP ignored: keep it so
+            signal.signal(number, lambda number, _: signals.append(number))
     # ADR 0015: what CUDA needs to repeat a run.
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.use_deterministic_algorithms(True)
