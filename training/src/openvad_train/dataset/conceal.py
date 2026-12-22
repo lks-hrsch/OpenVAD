@@ -44,6 +44,20 @@ def _next_period(history: np.ndarray, ms: int) -> np.ndarray:
     return np.clip(cycle, lo, hi)
 
 
+def _gaps(lost: np.ndarray) -> np.ndarray:
+    """First packet and end of every run of lost packets, shape (gaps, 2)."""
+    return np.flatnonzero(np.diff(lost, prepend=False, append=False)).reshape(-1, 2)
+
+
+def silent_frames(lost: np.ndarray) -> np.ndarray:
+    """Which 10 ms frames `conceal` fills with silence, two per packet: those from 60 ms into a gap on, and all of a
+    gap before any received packet. The packet after a gap fades in and is not silent."""
+    silent = np.zeros(2 * len(lost), bool)
+    for begin, end in 2 * _gaps(lost):
+        silent[begin + _SILENT_MS // 10 if begin else 0 : end] = True
+    return silent
+
+
 def conceal(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> np.ndarray:
     """`audio` with its lost 20 ms packets filled by repeating the last pitch period, as a new float32 array.
 
@@ -62,8 +76,7 @@ def conceal(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> np.ndarray
     out = np.array(audio, np.float32)
     fade_in = np.arange(1, _FADE_MS * ms + 1, dtype=np.float32) / (_FADE_MS * ms + 1)
     first_received = int(np.argmin(lost)) * packet if n_packets else 0
-    edges = np.flatnonzero(np.diff(lost, prepend=False, append=False)) * packet
-    for begin, end in edges.reshape(-1, 2):
+    for begin, end in _gaps(lost) * packet:
         after = out[end : end + len(fade_in)]
         n = min(end, len(out)) - begin + len(after)
         # At least one packet was received before any gap but a leading one, so 20 ms of history is always there.

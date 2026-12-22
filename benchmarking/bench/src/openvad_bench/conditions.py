@@ -88,7 +88,7 @@ def condition_digest(base: str, condition: str) -> str:
 
     It covers the base manifest's bytes (file ids and sample hashes, so the audio), the condition, the law setting, the
     bytes of the three `TRANSFORM_FILES` (`narrowband.py`, `g711.py`, `render.py`), the openvad-rs version and the
-    resampler's taps, and for `tel5` alone the bytes of the `LOSS_FILES`, the loss rate and the mean burst. Code reached
+    resampler's taps, and for `tel5` alone the bytes of the `LOSS_FILES` and the loss rate. Code reached
     only through those files (for example `schema._blake2_64` behind `eval_seed`) is not hashed. Editing a comment in a
     hashed file changes the digest too: it says "these files", not "this behaviour".
     The bytes of this module are not hashed: an edit of it moves a digest only through the law line, so the `8k` digest
@@ -111,7 +111,6 @@ def condition_digest(base: str, condition: str) -> str:
         lines += [
             *(f"loss={path.name}:{file_sha256(path)}" for path in LOSS_FILES),
             f"loss_rate={render_loss.LOSS_RATE}",
-            f"mean_burst={packet_loss._MEAN_BURST}",
         ]
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
