@@ -259,7 +259,7 @@ Per system, chunk size and dataset:
   - A resample without a value (no speech drawn) is an error, and so are more than five pairs and a system twice on one side, except one reference as the second system of every pair.
   - `--drop` first subtracts from each value the system's own on the 16 kHz dataset of the condition, so a positive difference means that the first system loses less. A system needs the same threshold on both datasets.
   - A second table has the level of every system: the mean over the benchmarks, with `--drop` at 16 kHz and in the condition.
-- **What decides hypotheses 1 and 3** of [ADR 0004](../adr/0004-project-scope.md) (proposed), at 32 ms chunks:
+- **What decides hypotheses 1 and 3** of [ADR 0004](../adr/0004-project-scope.md) (owner, 2026-12-22), at 32 ms chunks:
   - The row "F1 at the threshold" decides: a comparison holds when its 95% interval lies above 0. F1 at 0.5 and AUC are shown beside it and decide nothing.
   - Thresholds: one per system, the one with the highest F1 on our own dev split at 16 kHz, used at 16 kHz and in the condition alike. For hypothesis 1 it is one per checkpoint, with the highest F1 on the validation cache of the training. No command tunes thresholds yet ([Extensions](#extensions-not-built)).
   - Hypothesis 1 compares training with codec and packet loss against training without the phone line, one pair per seed. Both groups have to hold: the real calls (`simsamu`, `openvad-medium:callhome`) and the simulated telephone (`openvad-medium-tel:-callhome`, `openvad-medium-tel5:-callhome`, `librivad-medium-tel`, `librivad-medium-tel5`).
