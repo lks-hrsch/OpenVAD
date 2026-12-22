@@ -62,7 +62,7 @@ Train-time packet loss (proposed):
 - For training, the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
 - Packet loss with concealment is part of the simulation; DTX, CNG and EVS stay deferred (owner, 2026-12-22).
 - It is applied to decoded audio at train time, not in the bitstreams of the stored set, and `narrow_native` is left alone (owner, 2026-12-22).
-- Packets are 20 ms. The loss pattern is a two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one. Each sample draws its rate and its mean burst length (owner, 2026-12-22):
+- Packets are 20 ms. The loss pattern is a two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one. A burst ends after 1 s at the latest, which at the longest mean below changes one burst in 150,000. Each sample draws its rate and its mean burst length (owner, 2026-12-22):
 
   | Number | Value | Basis |
   | --- | --- | --- |
@@ -94,7 +94,7 @@ Train-time packet loss (proposed):
   Pitch periods of 5 to 15 ms, the fall by 20% per 10 ms and the silence after 60 ms are those of the appendix. It differs on purpose: the appendix holds its output back by 3.75 ms and repeats more periods the longer a gap lasts. No conformance is claimed.
 - Losing packets of decoded audio is exact for G.711 only, which decodes every sample by itself. A G.722 decoder keeps a state that drifts from the encoder's during a gap and takes time to recover; the simulation leaves that out, and it stands in for the G.722 leg with the 16 kHz signal. The stored AMR and Opus legs lose nothing.
 - Proposed second concealment: zeros in place of the lost packets, for receivers that conceal nothing. It joins the training only once the first open question below is answered (owner, 2026-12-22).
-- Not planned: a random offset between packets and labels, because the model's frames of 16 ms already meet the 20 ms packets at five different offsets; and a cap on the bursts in training, because at a mean of 4.72 packets, the longest of the fit, one burst in 150,000 is longer than 1 s.
+- Not planned: a random offset between packets and labels, because the model's frames of 16 ms already meet the 20 ms packets at five different offsets.
 - Training, and only training, ignores the frames that concealment fills with silence, from 60 ms into a gap on and before the first received packet (owner, 2026-12-22). `apply_channel` returns them; every other concealed frame keeps its label ([0022](0022-frame-labels.md#channel-effects)).
 - Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)), whose rate of 5% is a design choice (proposed).
 

@@ -11,6 +11,7 @@ with silence (ADR 0022).
 """
 
 import json
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -27,9 +28,15 @@ _P_LOSSLESS = 0.5
 _RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
 _RATE_SHARES = (0.35, 0.25, 0.20, 0.12, 0.08)  # of the calls that lose packets
 _P_SHORT_BURST = 0.9
+LONGEST_BURST = 50  # packets, 1 s
 BURSTS_FILE = Path(__file__).with_name("packet_loss_bursts.json")
-_FITS = json.loads(BURSTS_FILE.read_text(encoding="utf-8"))["rates"]
-_BURSTS = {rate: (_FITS[str(rate)]["short"], _FITS[str(rate)]["long"]) for rate in _RATES}  # mean lengths in packets
+
+
+@cache
+def _bursts() -> dict[float, tuple[float, float]]:
+    """The mean short and long burst in packets of each of the `_RATES`, from `packet_loss_bursts.json`."""
+    fits = json.loads(BURSTS_FILE.read_text(encoding="utf-8"))["rates"]
+    return {float(rate): (fit["short"], fit["long"]) for rate, fit in fits.items()}
 
 
 def burst_loss(
@@ -60,9 +67,8 @@ def burst_loss(
 
 
 def draw_mean_burst(rate: float, rng: np.random.Generator) -> float:
-    """The mean burst length of one call, by the fit of the nearest of the `_RATES`: short in 90 % of the calls, long in
-    the others. One draw."""
-    short, long = _BURSTS[min(_RATES, key=lambda fitted: abs(fitted - rate))]
+    """The mean burst length of one call at one of the `_RATES`: short in 90 % of them, long in the others. One draw."""
+    short, long = _bursts()[rate]
     return short if rng.random() < _P_SHORT_BURST else long
 
 
@@ -74,7 +80,7 @@ def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
     lossless, pick = rng.random(2)
     rate = _RATES[np.searchsorted(np.cumsum(_RATE_SHARES[:-1]), pick, "right")]
     mean_burst = draw_mean_burst(rate, rng)
-    return burst_loss(n_packets, 0.0 if lossless < _P_LOSSLESS else rate, rng, mean_burst)
+    return burst_loss(n_packets, 0.0 if lossless < _P_LOSSLESS else rate, rng, mean_burst, LONGEST_BURST)
 
 
 def apply_channel(

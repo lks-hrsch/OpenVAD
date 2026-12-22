@@ -1,12 +1,13 @@
 {
   "source": "https://github.com/microsoft/PLC-Challenge",
   "archive": {
-    "name": "test_train.tar.gz",
+    "url": "https://crowdsourcedatapub.blob.core.windows.net/crowdsource-data/plc_challenge_data_downloads/plc2022/test_train.tar.gz",
     "bytes": 10890052924,
     "sha256": "85792d1a3895c72c8ab264720945f1dfe46a8b58358c0b9dd4f4c43194583d32"
   },
   "files": "test_train/train/**/*_is_lost.txt, the first 500 packets of 20 ms of each",
   "clips": 23184,
+  "clips_fitted": 18395,
   "fit": "openvad_train.dataset.packet_loss_fit: per bin of the clips' loss rate two kinds of clips, each a two-state chain; short and long are the mean bursts in packets",
   "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so the shares of the two kinds say nothing about calls and the means inherit the strata; at rates of 0.01 and 0.03 the long mean comes out too low, because a clip is sorted by its own loss",
   "bins": {

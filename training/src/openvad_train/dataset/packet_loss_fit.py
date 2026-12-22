@@ -27,6 +27,10 @@ from openvad_train.dataset.packet_loss import BURSTS_FILE, burst_loss
 
 
 SOURCE = "https://github.com/microsoft/PLC-Challenge"
+URL = (
+    "https://crowdsourcedatapub.blob.core.windows.net/crowdsource-data/plc_challenge_data_downloads/plc2022/"
+    "test_train.tar.gz"
+)
 PACKETS = 500  # 10 s, the length of nearly every clip; longer ones are cut
 BINS = {0.01: (0.0, 0.02), 0.03: (0.02, 0.04), 0.05: (0.04, 0.075), 0.10: (0.075, 0.15), 0.20: (0.15, 0.30)}
 
@@ -173,9 +177,10 @@ def main(archive: Path) -> None:
         json.dumps(
             {
                 "source": SOURCE,
-                "archive": {"name": archive.name, "bytes": archive.stat().st_size, "sha256": sha256},
+                "archive": {"url": URL, "bytes": archive.stat().st_size, "sha256": sha256},
                 "files": "test_train/train/**/*_is_lost.txt, the first 500 packets of 20 ms of each",
                 "clips": len(lost),
+                "clips_fitted": sum(fit["clips"] for fit in fits.values()),
                 "fit": "openvad_train.dataset.packet_loss_fit: per bin of the clips' loss rate two kinds of clips, each"
                 " a two-state chain; short and long are the mean bursts in packets",
                 "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so the shares of"

@@ -151,6 +151,7 @@ def test_tel5_without_loss_is_tel_bit_for_bit(monkeypatch, setting):
     x = np.tile(audio(), 10)[:-1]  # 2 s, an odd length
     for file_id in ("f/1", "f/2"):
         assert render(x, "tel5", file_id).tobytes() != render(x, "tel", file_id).tobytes()
+    monkeypatch.setattr(packet_loss, "draw_mean_burst", lambda rate, rng: 1.4)  # 0.0 has no fit
     monkeypatch.setattr(render_loss, "LOSS_RATE", 0.0)
     for file_id in ("f/1", "f/2"):
         assert render(x, "tel5", file_id).tobytes() == render(x, "tel", file_id).tobytes()
@@ -504,6 +505,7 @@ def test_the_law_mix_is_drawn_per_file_id_by_prepare(monkeypatch):
 
 
 def test_the_tel5_manifest_holds_the_share_of_lost_packets_of_each_file(monkeypatch):
+    monkeypatch.setattr(packet_loss, "draw_mean_burst", lambda rate, rng: 1.4)  # 0.4 has no fit
     monkeypatch.setattr(render_loss, "LOSS_RATE", 0.4)  # the files are 20 packets long: at 5 % most lose nothing
     prepare_base()
     conditions.prepare("openvad-medium-tel5", 1)
@@ -534,6 +536,7 @@ def test_the_share_of_lost_packets_is_that_of_the_pattern_in_the_audio(monkeypat
 
 @pytest.mark.parametrize("n_samples", [0, 1, 66])
 def test_a_file_that_renders_as_silence_has_lost_nothing(monkeypatch, n_samples):
+    monkeypatch.setattr(packet_loss, "draw_mean_burst", lambda rate, rng: 1.4)  # 0.6 has no fit
     monkeypatch.setattr(render_loss, "LOSS_RATE", 0.6)
     x = np.full(n_samples, 0.3, np.float32)
     _write_cached(cache_dir() / "short.wav", x, 16_000)

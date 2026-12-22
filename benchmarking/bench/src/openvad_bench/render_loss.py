@@ -34,7 +34,7 @@ def lost_packets(file_id: str, n_samples: int) -> np.ndarray:
         return np.zeros(n_packets, bool)
     rng = np.random.default_rng(_blake2_64("packet-loss-eval", file_id))
     mean_burst = packet_loss.draw_mean_burst(LOSS_RATE, rng)
-    return packet_loss.burst_loss(n_packets, LOSS_RATE, rng, mean_burst)
+    return packet_loss.burst_loss(n_packets, LOSS_RATE, rng, mean_burst, packet_loss.LONGEST_BURST)
 
 
 def render(audio: np.ndarray, law: str, lost: np.ndarray) -> np.ndarray:
