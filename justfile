@@ -76,6 +76,8 @@ notebooks *names:
     data="${OPENVAD_DATA_DIR:-data}"
     mkdir -p "$data/notebooks"
     export OPENVAD_DATA_DIR="$(cd "$data" && pwd)"
+    # one thread, or a CPU time also counts idle BLAS workers; a notebook that trains calls torch.set_num_threads
+    export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
     uv run --group notebooks jupyter nbconvert --to html --execute --output-dir "$OPENVAD_DATA_DIR/notebooks" "${files[@]}"
 
 # build the thesis PDF into docs/thesis/build
