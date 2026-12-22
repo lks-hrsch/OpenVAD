@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import argparse
 import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -190,6 +191,11 @@ def test_the_parts_of_the_units_and_the_seeds_add_in_quadrature():
     assert interval(per_pair, drawn) == pytest.approx((1 - np.hypot(1.85, seeds), 1 + np.hypot(3.85, seeds)))
 
 
+@pytest.mark.parametrize(("drawn", "expected"), [((0.02, 0.05), (0.0, 0.05)), ((-0.05, -0.02), (-0.05, 0.0))])
+def test_a_bound_beyond_the_difference_is_not_mirrored(drawn, expected):
+    assert interval(np.array([0.0]), np.repeat(drawn, 50)) == pytest.approx(expected)
+
+
 def test_the_interval_of_the_area_is_moved_onto_the_exact_value(scene):
     """`a0` ranks every frame right by scores that share one bin, `b0` ranks none; every unit is the same."""
 
@@ -255,6 +261,7 @@ def test_a_resample_without_a_value_stops_the_comparison(scene):
     [
         ([("a0", "b0"), ("a0", "b1")], "a system stands twice"),
         ([("a0", "b0"), ("a1", "b0"), ("b1", "a0")], "a system stands twice"),
+        ([("a0", "b0"), ("b0", "a1")], "b0 stands on both sides"),
         ([(name, "b0") for name in ("a0", "a1", "b1", "a2", "a3", "a4")], "at most 5 pairs"),
     ],
 )
@@ -294,6 +301,17 @@ def test_one_unit_gives_no_interval(scene):
 def test_a_benchmark_is_written_as_it_is_read(text, benchmark):
     assert parse_benchmark(text) == benchmark
     assert str(benchmark) == text
+
+
+@pytest.mark.parametrize("text", ["openvad-medium:", "openvad-medium:-"])
+def test_a_benchmark_with_a_colon_needs_a_source(text):
+    with pytest.raises(argparse.ArgumentTypeError, match="no source after the colon"):
+        parse_benchmark(text)
+
+
+def test_a_benchmark_counts_once():
+    with pytest.raises(SystemExit, match="openvad-medium:callhome is given twice"):
+        compare([(make_row("a0"), make_row("b0"))], [CALLS, CLIPS, CALLS])
 
 
 def test_the_command_prints_the_differences_and_the_thresholds(scene, tmp_path, monkeypatch, capsys):

@@ -52,9 +52,11 @@ class Benchmark:
 
 def parse_benchmark(text: str) -> Benchmark:
     """`DATASET`, `DATASET:SOURCE` or `DATASET:-SOURCE`."""
-    dataset, _, source = text.partition(":")
+    dataset, colon, source = text.partition(":")
     if dataset not in SCORED_DATASETS:
         raise argparse.ArgumentTypeError(f"unknown dataset {dataset!r}, expected one of {', '.join(SCORED_DATASETS)}")
+    if colon and not source.removeprefix("-"):
+        raise argparse.ArgumentTypeError(f"no source after the colon of {text!r}")
     return Benchmark(dataset, source.removeprefix("-") or None, source.startswith("-"))
 
 
@@ -78,11 +80,13 @@ class Level:
 
 def interval(per_pair: np.ndarray, drawn: np.ndarray) -> tuple[float, float]:
     """95% bounds around the mean of `per_pair`, the difference of every pair; `drawn` is that mean on every resample
-    of the units. With one pair they cover the units only."""
+    of the units. With one pair they cover the units only. A percentile beyond the mean moves its bound no further than
+    the mean."""
     point, n = per_pair.mean(), len(per_pair)
     seeds = T_95[n] * per_pair.std(ddof=1) / math.sqrt(n) if n > 1 else 0.0
     low, high = np.percentile(drawn, [2.5, 97.5])
-    return float(point - np.hypot(point - low, seeds)), float(point + np.hypot(high - point, seeds))
+    below, above = np.maximum([point - low, high - point], 0.0)
+    return float(point - np.hypot(below, seeds)), float(point + np.hypot(above, seeds))
 
 
 def _resampled(
@@ -144,8 +148,12 @@ def compare(
     first, second = ([row.name for row in side] for side in zip(*pairs, strict=True))
     if len(set(first)) < len(first) or 1 < len(set(second)) < len(second):
         raise SystemExit("a system stands twice on one side of the pairs; only one reference may, as every second one")
+    if both := set(first) & set(second):
+        raise SystemExit(f"{', '.join(sorted(both))} stands on both sides of the pairs")
     if len(pairs) > max(T_95):
         raise SystemExit(f"at most {max(T_95)} pairs, got {len(pairs)}")
+    if twice := [str(benchmark) for benchmark in dict.fromkeys(benchmarks) if benchmarks.count(benchmark) > 1]:
+        raise SystemExit(f"{', '.join(twice)} is given twice, but every benchmark counts the same")
     for benchmark in benchmarks if drop else ():
         base = family(benchmark.dataset)
         if base == benchmark.dataset:
