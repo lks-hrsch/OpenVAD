@@ -11,13 +11,13 @@ The labels do not change: a concealed frame keeps its label (ADR 0022).
 import numpy as np
 
 from openvad_train.dataset.conceal import conceal
-from openvad_train.dataset.g711 import alaw_roundtrip, mulaw_roundtrip
+from openvad_train.dataset.g711 import alaw_roundtrip, mulaw_roundtrip, require_finite
 from openvad_train.dataset.narrowband import _BANDS, _P_ALAW, _through
 
 
 PACKET_MS = 20
 
-# Placeholders until gateway logs or published figures are in. ADR 0021 has the share and the rates, not the mean burst.
+# Placeholders until gateway logs or published figures are in.
 _P_LOSSLESS = 0.5
 _RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
 _MEAN_BURST = 2.0
@@ -56,7 +56,7 @@ def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
 
 
 def apply_channel(audio: np.ndarray, band: str, rng: np.random.Generator, p_narrow: float = 0.35) -> np.ndarray:
-    """The data loader's train-time step on 16 kHz audio: `apply_narrowband` with packet loss and concealment.
+    """The data loader's train-time step on float32 16 kHz audio: `apply_narrowband` with packet loss and concealment.
 
     The loss is on the last leg: the 8 kHz signal after G.711 on the narrowband path, the 16 kHz signal of a `wide`
     sample that stays wideband. `narrow_native` (real calls) is never touched. Without a loss the result is bitwise
@@ -72,6 +72,9 @@ def apply_channel(audio: np.ndarray, band: str, rng: np.random.Generator, p_narr
     if band == "narrow_native":
         return audio
     if band == "wide" and decision >= p_narrow:
-        return conceal(audio, lost, 16000) if lost.any() else audio
+        if not lost.any():
+            return audio
+        require_finite(audio)
+        return conceal(audio, lost, 16000)
     g711 = alaw_roundtrip if law < _P_ALAW else mulaw_roundtrip
     return _through(audio, lambda narrow: conceal(g711(narrow), lost, 8000))

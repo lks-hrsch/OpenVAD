@@ -59,11 +59,12 @@ Train-time narrowband (owner, 2026-11-06):
 
 Train-time packet loss (proposed):
 
-- The data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
+- For training, the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
 - Packets are 20 ms. Half of the samples lose nothing; the others draw a loss rate from {1, 3, 5, 10, 20}% and lose packets in bursts of 2 on average (two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one). The share, the rates and the mean burst are placeholders until gateway logs or published figures are in.
 - Loss sits on the last leg only: on the 8 kHz signal after G.711 and before interpolation for a sample on the narrowband path, on the 16 kHz signal for a `wide` sample that stays wideband. `narrow_native` samples are real calls and are not touched.
 - Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
 - The labels do not change ([0022](0022-frame-labels.md#channel-effects)).
+- Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)) (proposed).
 
 ### Tools
 
@@ -95,7 +96,7 @@ Train-time packet loss (proposed):
 
 ## Deferred
 
-- Packet loss on the caller leg (owner, 2026-11-06): that leg's codec is part of the stored audio, so loss there needs a rebuild.
+- Packet loss on the caller leg (proposed): that leg's codec is part of the stored audio, so loss there needs a rebuild.
 - Each codec's own packet-loss concealment. Whether ffmpeg exposes it for AMR-NB, AMR-WB and G.722 is open.
 - DTX and CNG: they need per-frame flags from the codec bitstream that are unverified through ffmpeg (proposed).
 - A real-channel test set recorded through the production SIP path.

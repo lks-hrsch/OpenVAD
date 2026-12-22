@@ -69,6 +69,7 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 
 - Whether 9, 13 and 17 dB are our test levels or the paper's. No test pool in [0020](0020-evaluation-benchmarks.md) uses them, and 17 dB lies above the training range of 0 to 15 dB.
 - Whether the gap rule also applies to LibriVAD's own labels, or they are used as they are. Proposed: as they are, per-sample `int16` labels reduced to 10 ms by majority.
+- From 60 ms into a gap the concealment fill is silent and the frames still keep their label (about 0.5 % of all packets under the current placeholders of [0021](0021-telephone-channel-simulation.md)). Keep or mask them.
 
 ## Deferred
 

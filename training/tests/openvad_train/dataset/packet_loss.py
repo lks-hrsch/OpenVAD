@@ -209,3 +209,12 @@ def test_apply_channel_takes_the_same_draws_whatever_the_band_and_outcome(band, 
 def test_apply_channel_rejects_what_apply_narrowband_rejects(band, p_narrow, match):
     with pytest.raises(ValueError, match=match):
         apply_channel(noise(320), band, rng(), p_narrow)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_concealing_the_wideband_signal_rejects_non_finite_audio(bad):
+    x = noise(16000)
+    x[100] = bad
+    seed = next(s for s in range(100) if draws(s, len(x))[1].any())
+    with pytest.raises(ValueError, match="1 non-finite"):
+        apply_channel(x, "wide", rng(seed), 0.0)
