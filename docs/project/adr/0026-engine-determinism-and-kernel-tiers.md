@@ -41,7 +41,7 @@ In implementation order:
 What is written by hand, and what the compiler does (owner, 2026-12-22):
 
 - The engine gets a second build of its plain code with AVX2 and FMA allowed, chosen at run time. On the generic x86-64 baseline every `mul_add` is a function call, which keeps the compiler from vectorising.
-- Kernels are written by hand only for the FFT and the matrix products.
+- The compiler comes first: the plain code is written in a form that it can vectorise, and no kernel is written by hand unless the finished model turns out too slow. Over the compiler's code with AVX2 and FMA a kernel by hand gains about 1.3x for the FFT, 1.0x to 1.5x for matrix products with 40 inputs or more, and about 2x for shorter rows (notebook 09, Zen 4).
 - A speed test notices when a compiler update loses the speed of the second build. The bitwise tests cannot: slow code gives the same bits.
 - The rule on bits stays: the second build is bitwise identical to `scalar`, like every tier, and test 1 covers it.
 
@@ -65,7 +65,7 @@ Rules for all tiers:
 
 - Pure-Rust `libm` per lane, or one shared polynomial for the transcendentals? The notes allow either; accuracy of a polynomial is checked against `libm`.
 - Which CPU model(s) does the company cluster have, and are the nodes homogeneous? This decides which tiers matter.
-- When are the two kernels by hand due? Over the compiler's code with AVX2 and FMA they gain about 1.3x for the FFT, 1.0x to 1.5x for matrix products with 40 inputs or more, and about 2x for shorter rows, provided that the plain code has a form that the compiler can vectorise (notebook 09, Zen 4).
+- From which time per step on is the finished model too slow, so that the FFT and the matrix products get kernels by hand?
 - Is the second build part of the `avx2` tier or a tier of its own, with its own name for `OPENVAD_KERNEL`?
 - What does the speed test compare, and where does it run? Times on a loaded machine vary too much for a fixed limit.
 - Does bitwise identity apply to W8A32 ([0016](0016-int8-ptq-optional-pruning-cut.md))?
