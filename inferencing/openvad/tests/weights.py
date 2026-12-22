@@ -234,3 +234,16 @@ def test_each_backbone_has_the_counts_of_notebook_08(tmp_path: Path, backbone: s
 def test_file_of_another_backbone_holds_the_documented_tensors(tmp_path: Path, backbone: str, shapes: dict):
     save_weights(OpenVAD(backbone=backbone), tmp_path / "w.safetensors")
     assert {name: tuple(t.shape) for name, t in load_file(tmp_path / "w.safetensors").items()} == shapes
+
+
+def test_file_of_pcen_holds_its_four_parameters_per_band(tmp_path: Path):
+    model = OpenVAD("pcen")
+    with torch.no_grad():
+        model.pcen.log_delta.copy_(torch.linspace(-1, 1, 40))
+    save_weights(model, tmp_path / "w.safetensors")
+    tensors = load_file(tmp_path / "w.safetensors")
+    assert {name: tuple(t.shape) for name, t in tensors.items() if name.startswith("pcen.")} == {
+        f"pcen.log_{name}": (40,) for name in ("s", "alpha", "delta", "root")
+    }
+    assert torch.equal(load_weights(tmp_path / "w.safetensors").pcen.log_delta, model.pcen.log_delta)
+    assert parameter_count(model) == parameter_count(OpenVAD("log_mel")) + 4 * 40

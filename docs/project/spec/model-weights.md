@@ -16,7 +16,7 @@ The tensor names are a proposal until the owner accepts them.
 | `window` | `512` | the analysis window in samples |
 | `stride` | `256` | the samples per output |
 | `sample_rate` | `16000` | the rate of the input in Hz |
-| `representation` | `stft`, `log_stft` or `log_mel` | the input of the first convolution |
+| `representation` | `stft`, `log_stft`, `log_mel` or `pcen` | the input of the first convolution |
 | `backbone` | `conv`, `gru` or `lstm` | the layers, see below |
 
 - A reader rejects a missing, extra or wrongly shaped tensor, a tensor that is not float32, and other metadata.
@@ -24,11 +24,12 @@ The tensor names are a proposal until the owner accepts them.
 
 ## Tensors
 
-`B` is the number of input values per frame: 257 for `stft` and `log_stft`, 40 for `log_mel`.
+`B` is the number of input values per frame: 257 for `stft` and `log_stft`, 40 for `log_mel` and `pcen`.
 The convolutions of `gru` and `lstm` are `conv1` and `conv2`, those of `conv` are `conv1` to `conv4`.
 
 | Name | Shape | Backbone | Meaning |
 |---|---|---|---|
+| `pcen.log_s`, `pcen.log_alpha`, `pcen.log_delta`, `pcen.log_root` | 40 each | all, `pcen` only | the natural logarithms of the PCEN parameters `s`, `alpha`, `delta` and `r` of each mel band |
 | `conv1.conv.weight` | 64, `B`, 3 | all | first convolution: output channel, input value, frame (oldest first) |
 | `conv1.conv.bias` | 64 | all | its bias |
 | `conv<n>.conv.weight` | 64, 64, 3 | all | further convolutions: output channel, input channel, frame (oldest first) |
@@ -49,7 +50,8 @@ The names are those of the PyTorch module after folding (`inferencing/openvad/sr
 ## Forward pass
 
 One stride of 256 new samples gives one logit.
-The stream starts after silence: the samples before it are zeros, the first convolution's context holds the input values of silence (0 for `stft`, `ln(1e-10)` for the two logarithms), and every other state is zero.
+The stream starts after silence: the samples before it are zeros, the first convolution's context holds the input values of silence (0 for `stft` and `pcen`, `ln(1e-10)` for the two logarithms), and every other state is zero.
+The smoother of `pcen` is the exception: it has no value yet and takes the energy of the first frame.
 
 1. Frame: the last 256 samples of the stream before this stride, then the new 256, times the periodic Hann window `0.5 - 0.5 cos(2 pi n / 512)`. The window is not in the file.
    The window is evaluated in float64 and rounded once to float32.
@@ -57,6 +59,10 @@ The stream starts after silence: the samples before it are zeros, the first conv
    - `stft`: `|X| / 16` of the 257 bins, without compression (owner, 2026-12-22, [ADR 0002](../adr/0002-safetensors-weights.md)).
    - `log_stft`: `ln(Re(X)^2 + Im(X)^2 + 1e-10)` of the 257 bins.
    - `log_mel`: `ln(M p + 1e-10)` with `p = Re(X)^2 + Im(X)^2` and the 40 x 257 mel bank `M` below.
+   - `pcen`: per-channel energy normalisation of the energies `F = 2^-16 M p` (the power over the squared sum of the window), per band with `s`, `alpha`, `delta` and `r` as `exp` of the tensors above:
+     - `m = (1 - s) m + s F`, with the state `m` of the band; before the first frame of a stream `m = F` of that frame.
+     - `x = (F / (1e-12 + m)^alpha + delta)^(1/r) - delta^(1/r)`.
+     - Training projects onto `s <= 1`, `alpha <= 1` and `r >= 1` after every step; the forward pass does not clamp.
 3. For each convolution in turn, with its dilation `d` (`gru` and `lstm`: 1, 1; `conv`: 1, 2, 4, 8):
    `y[o] = max(0, bias[o] + sum over i, k of weight[o, i, k] * x[i, k])`, where `k = 0, 1, 2` are the inputs of this convolution `2d` and `d` strides back and the current one.
 4. Recurrence, if the backbone has one. `Wi`, `bi`, `Wh` and `bh` are the rows of the input and state tensors that belong to each gate; `*` is elementwise.

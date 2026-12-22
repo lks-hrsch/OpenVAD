@@ -46,8 +46,9 @@ def _layers(model: OpenVAD, audio: Tensor, stream: bool = False) -> dict[str, Te
             model(audio)
     for hook in hooks:
         hook.remove()
-    # Time is the last axis of the input and of the convolutions, the middle one after them.
-    return {name: torch.cat(parts, 2 if name == "input" or "conv" in name else 1) for name, parts in seen.items()}
+    # Time is the last axis of the input, of PCEN and of the convolutions, the middle one after them.
+    last = ("input", "pcen")
+    return {name: torch.cat(parts, 2 if name in last or "conv" in name else 1) for name, parts in seen.items()}
 
 
 @pytest.fixture

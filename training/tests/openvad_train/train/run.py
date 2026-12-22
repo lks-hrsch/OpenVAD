@@ -289,14 +289,42 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
         train(tmp_path, "a", "--resume")
 
 
-def test_a_run_trains_the_representation_and_backbone_it_is_given(tmp_path: Path) -> None:
-    options = ("--representation", "log_mel", "--backbone", "conv")
+@pytest.mark.parametrize(("representation", "backbone"), [("log_mel", "conv"), ("pcen", "gru")])
+def test_a_run_trains_the_representation_and_backbone_it_is_given(
+    tmp_path: Path, representation: str, backbone: str
+) -> None:
+    options = ("--representation", representation, "--backbone", backbone)
     stopped = train(tmp_path, "v", *options, stop=StopAfter(1))
     folder = train(tmp_path, "v", *options, "--resume")
     model = load_weights(folder / "model.safetensors")
-    assert (model.representation, model.backbone) == ("log_mel", "conv")
+    assert (model.representation, model.backbone) == (representation, backbone)
     config = json.loads((stopped / "config.json").read_text())
     assert config["parameters"] == sum(p.numel() for p in model.parameters())
+
+
+def test_pcen_trains_in_a_group_of_its_own_and_every_other_model_in_one(tmp_path: Path) -> None:
+    plain = train(tmp_path, "plain", "--representation", "log_mel")
+    pcen = train(tmp_path, "pcen", "--representation", "pcen")
+    only, main, front = (
+        group
+        for folder in (plain, pcen)
+        for group in torch.load(folder / "last.pt", weights_only=True)["optimizer"]["param_groups"]
+    )
+    assert only["weight_decay"] == main["weight_decay"] == 0.01
+    assert front["weight_decay"] == 0
+    assert (len(front["params"]), len(main["params"])) == (4, len(only["params"]))
+    assert front["max_lr"] == 10 * main["max_lr"] == 10 * only["max_lr"]
+    assert [line["lr"] for line in metrics(pcen, "train")] == [line["lr"] for line in metrics(plain, "train")]
+
+
+def test_a_resumed_pcen_run_restores_both_groups(tmp_path: Path) -> None:
+    options = ("--representation", "pcen")
+    whole = train(tmp_path, "whole", *options)
+    train(tmp_path, "resumed", *options, stop=StopAfter(3))
+    resumed = train(tmp_path, "resumed", *options, "--resume")
+    assert_same_run(whole, resumed)
+    first, second = (torch.load(folder / "last.pt", weights_only=True) for folder in (whole, resumed))
+    assert first["optimizer"]["param_groups"] == second["optimizer"]["param_groups"]
 
 
 OPTIONS = {
