@@ -106,7 +106,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `inferencing/openvad-core`: Rust inference engine.
 - `inferencing/openvad-rs`: PyO3 bindings.
 - `inferencing/fixtures`: parity fixtures.
-- `training/`: the `openvad_train` package: `sources/<name>/` (each data source's fetcher and, for the speech corpora, its adapter), `raw.py` (shared download, manifest and lock helpers), the `dataset/` construction pipeline (`just dataset`), the smoke fixture and docs exports.
+- `training/`: the `openvad_train` package: `sources/<name>/` (each data source's fetcher and, for the speech corpora, its adapter), `raw.py` (shared download, manifest and lock helpers), the `dataset/` construction pipeline (`just dataset`), the `train/` package (`just train`), the smoke fixture and docs exports.
 - `tools/`: MFA and Kaldi as shallow submodules, `tools/mfa` (the uv project that builds them), `tools/README.md`.
 - `benchmarking/`: the benchmark harness: `bench/` (the front, package `openvad_bench`: preparation, scheduling, scoring), `driver/` (the shared driver, package `openvad_bench_driver`), `adapters/<adapter>/` (one uv project per adapter; an adapter may serve several rows) and `CLAUDE.md`.
 - `docs/`: thesis and shared LaTeX sources; see `docs/README.md`.
@@ -136,6 +136,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just watch <doc>`: rebuild a document on every save.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
 - `just dataset <stage>`: run one dataset construction stage (`python -m openvad_train.dataset`); every stage is listed in `data/README.md`.
+- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
 - `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
 - `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
 - `just skills`: restore the Claude skills pinned in `skills-lock.json` (needs Node).
