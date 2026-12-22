@@ -529,6 +529,7 @@ Stored codec leg:
 ### Train-time narrowband
 
 Training calls `apply_channel` (`dataset/packet_loss.py`), which is the step below with packet loss and concealment and also returns the frames that training ignores; validation and test call the step below alone ([ADR 0021](../adr/0021-telephone-channel-simulation.md), proposed).
+Packets are lost from decoded audio, which is exact for G.711 only; the ADR names what that leaves out for G.722 and the stored codec legs.
 
 `dataset/narrowband.py` provides `apply_narrowband(audio, band, rng, p_narrow=0.35) -> audio` (owner, 2026-11-06):
 
@@ -703,7 +704,8 @@ Items marked `(owner, ...)` or called the owner's choice are decided. The others
 
 ## Deferred
 
-- Packet loss in the stored audio, each codec's own PLC, and DTX and CNG with the labels they need.
+- Packet loss in the stored audio and each codec's own PLC.
+- DTX and CNG with the labels they need (owner, 2026-12-22).
 - EVS and music.
 - Test-grid and Test-unseen-noise.
 - A re-plan of CallHome: `plan` writes `gap_ms` 0 for turn-based sources (ADR 0022) and the published rows store 200. The labels are the same at both values, because the mask around each turn boundary covers every gap the rule would close, but the changed column changes the published files and with them the run ids of the benchmark dataset `openvad-medium`.

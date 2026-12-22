@@ -91,7 +91,11 @@ Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition 
 
 ## Open questions
 
-- What the 19 acoustic, 7 channel and 32 packet-loss cells of Test-grid are, and how the channel cells map to the groups of [0021](0021-telephone-channel-simulation.md). Neither the tree nor git history defines them.
+- Whether the 32 packet-loss cells of Test-grid are these (proposed): loss rates of 1, 5, 10 and 20%, mean bursts of 1.4, 2.5, 4.5 and 10 packets, and two concealments, pitch repetition and zeros, all on the telephone condition.
+  - 5% is the rate of the telephone condition with packet loss, 1.4 and 4.5 packets are the bursts of training, and 10 packets are 200 ms, the G of [0022](0022-frame-labels.md#gap-rule).
+  - Both concealments and all systems get the same lost packets, and every cell the same utterances, so differences are paired. The realised loss rate is reported with each cell, and a burst ends after 1 s at the latest (at a mean of 10 packets, one in 190 would be longer).
+  - 60 utterances per language are enough in 15 of the 16 patterns, simulated at the 24 s per utterance that 130 h come to: 163 bursts or more. At 1% and 10 packets there are only 71, 18 of the 60 utterances lose nothing, and the realised rate varies by 17%. Without the padding (7.4 s) it would be 23 bursts and 41 utterances. That cell needs twice the utterances, or it is read as an indication only.
+- What the 19 acoustic and 7 channel cells of Test-grid are, and how the channel cells map to the groups of [0021](0021-telephone-channel-simulation.md). Neither the tree nor git history defines them.
 - Which Fearless Steps splits have public reference labels, and the official collar for Phase 4.
 - Whether the DEMAND environment list above matches upstream Picovoice; the fetcher does not confirm it. The upstream README (pinned commit) says DEMAND has 18 environments and that recordings with distinct voice data are filtered out; it does not list which environments the benchmark uses.
 

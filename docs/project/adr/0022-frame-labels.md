@@ -68,6 +68,7 @@ Following Foreground VAD (Yang et al. 2026, arXiv 2609.19856):
 
 ## Open questions
 
+- Which frames of a long gap training ignores. As built: all from 60 ms on, where the fill is silent, speech and non-speech alike; that is 0.18% of the training frames. The alternative follows G: labels hold for the first 200 ms of a gap, then speech is masked and non-speech stays non-speech; that masks at most 0.02%. It would teach the model to hold speech through a silent hole of up to 200 ms, as it already does between words.
 - Whether 9, 13 and 17 dB are our test levels or the paper's. No test pool in [0020](0020-evaluation-benchmarks.md) uses them, and 17 dB lies above the training range of 0 to 15 dB.
 - Whether the gap rule also applies to LibriVAD's own labels, or they are used as they are. Proposed: as they are, per-sample `int16` labels reduced to 10 ms by majority.
 
