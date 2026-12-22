@@ -1136,7 +1136,7 @@ impl Kernel for Smoother {
 }
 
 /// The rest of per-channel energy normalisation (PCEN), two power functions per band:
-/// (energy / (average + 1e-12)^alpha + delta)^root - delta^root, with four parameters learned per band.
+/// (energy / (average + 1e-12)^alpha + delta)^root - delta^root, with alpha, delta and root learned per band.
 #[derive(Clone)]
 struct Powers {
     energy: Buffer,
