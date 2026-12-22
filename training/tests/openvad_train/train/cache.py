@@ -259,6 +259,19 @@ def test_a_split_without_published_rows_is_refused(root, cache):
         build_cache("train", root, cache)
 
 
+def test_a_split_without_small_rows_is_refused(root, cache):
+    publish(root, "swc-train", [row("s", 1600, 1, in_small=False)])
+    with pytest.raises(ValueError, match="no Small row"):
+        build_cache("train", root, cache)
+
+
+def test_a_row_without_an_audio_format_is_refused_and_named(root, cache):
+    where = write_tar(root / "a.tar", {"good": noise(1600, 1)})["good"]
+    publish(root, "swc-train", [row("good", 1600, 1, **where), row("lost", 1600, 2)])
+    with pytest.raises(ValueError, match="lost"):
+        build_cache("train", root, cache)
+
+
 def test_a_matching_cache_is_reused_without_reading_audio(root, cache, five, capsys):
     build_cache("train", root, cache)
     assert "building" in capsys.readouterr().out
@@ -414,6 +427,38 @@ def test_a_slow_file_does_not_hold_up_the_files_after_it(root, cache, monkeypatc
     monkeypatch.setattr(cache_module, "load_audio", slow)
     build_cache("train", root, cache, workers=2)
     assert read_pair(cache, "train")[0].height == 8
+
+
+class Unwritable(np.ndarray):
+    def tofile(self, fid, sep="", format=""):
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("stopped_in", ["reading", "writing"])
+def test_a_build_that_stops_starts_no_more_reads_and_waits_for_none(root, cache, monkeypatch, stopped_in):
+    sf.write(root / "a.wav", noise(1600, 1), 16000)
+    place = {"audio_format": "file", "audio_filepath": "a.wav", "offset": 0.0}
+    publish(root, "voxpopuli-train", [row(f"s{k:02}", 1600, k, **place) for k in range(24)])  # six jobs
+    to_int16, begun, go_on = cache_module._to_int16, [], threading.Event()
+
+    def load(r, data_root):
+        if r["sample_id"] > "s03":  # not of the first job
+            begun.append(r["sample_id"])
+            go_on.wait(0.1)
+        elif stopped_in == "reading":
+            raise KeyboardInterrupt
+        return load_audio(r, data_root)
+
+    monkeypatch.setattr(cache_module, "load_audio", load)
+    if stopped_in == "writing":
+        monkeypatch.setattr(cache_module, "_to_int16", lambda *args: to_int16(*args).view(Unwritable))
+    with pytest.raises(KeyboardInterrupt) as error:  # its traceback keeps the reader alive, as at the end of a program
+        build_cache("train", root, cache, workers=1)
+    go_on.set()
+    for thread in threading.enumerate():
+        if thread.name.startswith("ThreadPoolExecutor"):
+            thread.join(5)
+    assert len(begun) <= 4, error  # the job that ran at that moment
 
 
 def test_a_long_read_still_prints_progress(root, cache, five, monkeypatch, capsys):

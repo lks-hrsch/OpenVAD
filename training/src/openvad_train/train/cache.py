@@ -19,8 +19,9 @@ import shutil
 import threading
 import time
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from itertools import batched, chain, groupby
 from operator import itemgetter
 from pathlib import Path
@@ -56,7 +57,12 @@ def _published_rows(split: str, data_root: Path) -> pl.DataFrame:
     if not paths:
         raise FileNotFoundError(f"no *-{split}.parquet under {processed}")
     frames = asyncio.run(read_parquets(paths, ["rank", *COPIED, *POINTER], pl.col("in_small")))
-    return pl.concat(frames).sort("rank", "sample_id")
+    rows = pl.concat(frames).sort("rank", "sample_id")
+    if rows.is_empty():
+        raise ValueError(f"no Small row in the *-{split}.parquet under {processed}")
+    if lost := rows.filter(pl.col("audio_format").is_null())["sample_id"].to_list():
+        raise ValueError(f"{len(lost)} {split} rows have no audio_format, so nothing would read them: {lost[:3]}")
+    return rows
 
 
 def _pointer_digest(rows: pl.DataFrame) -> str:
@@ -104,7 +110,7 @@ def _read_callhome(rows: list[dict], data_root: Path, local: Path) -> Iterator[t
         (local / shard).unlink()
 
 
-def _read_files(rows: list[dict], data_root: Path, workers: int) -> Iterator[tuple[dict, np.ndarray]]:
+def _read_files(rows: list[dict], data_root: Path, workers: int) -> Generator[tuple[dict, np.ndarray], None, None]:
     """Each of `rows`, sorted by file, with its samples, read by `workers` threads."""
 
     def read(job: tuple[dict, ...]) -> list[tuple[dict, np.ndarray]]:
@@ -114,13 +120,16 @@ def _read_files(rows: list[dict], data_root: Path, workers: int) -> Iterator[tup
     # want another row of it wait for that check.
     by_file = groupby(rows, key=itemgetter("audio_filepath"))
     pending: deque[Future[list[tuple[dict, np.ndarray]]]] = deque()
-    with ThreadPoolExecutor(workers) as pool:
+    pool = ThreadPoolExecutor(workers)
+    try:
         for job in (job for _, of_file in by_file for job in batched(of_file, ROWS_PER_JOB)):
             if len(pending) == JOBS_HELD:
                 yield from pending.popleft().result()
             pending.append(pool.submit(read, job))
         while pending:
             yield from pending.popleft().result()
+    finally:  # a build that stops leaves jobs behind, which can take minutes
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _spill(rows: pl.DataFrame, data_root: Path, tmp: Path, workers: int, name: str) -> tuple[np.ndarray, np.ndarray]:
@@ -143,12 +152,9 @@ def _spill(rows: pl.DataFrame, data_root: Path, tmp: Path, workers: int, name: s
 
     threading.Thread(target=report_by_time, daemon=True).start()
     try:
-        with (tmp / "spill").open("wb") as out:
-            read = chain(
-                _read_callhome(pointers.filter(callhome).to_dicts(), data_root, tmp),
-                _read_files(pointers.filter(~callhome).to_dicts(), data_root, workers),
-            )
-            for row, audio in read:
+        files = _read_files(pointers.filter(~callhome).to_dicts(), data_root, workers)
+        with closing(files), (tmp / "spill").open("wb") as out:
+            for row, audio in chain(_read_callhome(pointers.filter(callhome).to_dicts(), data_root, tmp), files):
                 audio.tofile(out)
                 starts[row["index"]], lengths[row["index"]] = written, len(audio)
                 written += len(audio)
