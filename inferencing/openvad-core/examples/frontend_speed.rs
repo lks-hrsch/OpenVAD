@@ -31,8 +31,6 @@
     clippy::wildcard_imports // of std::arch
 )]
 
-#[cfg(target_arch = "x86_64")]
-use std::arch::asm;
 use std::f64::consts::PI;
 use std::hint::black_box;
 use std::ops::{Deref, DerefMut};
@@ -123,12 +121,10 @@ const SQRT_HALF: i32 = 0x3f35_04f3;
 const EXPONENT: i32 = 0xff80_0000_u32.cast_signed();
 const ONE: i32 = 0x3f80_0000;
 
-/// One lane. With `ASM`, the fused operations and the square root are single-lane instructions that the compiler cannot
-/// combine: without it, the compiler vectorises the scalar code as soon as it may use FMA instructions.
 #[derive(Clone, Copy)]
-struct One<const ASM: bool>(f32);
+struct One(f32);
 
-impl<const ASM: bool> Lanes for One<ASM> {
+impl Lanes for One {
     const N: usize = 1;
     #[inline(always)]
     unsafe fn splat(x: f32) -> Self {
@@ -156,32 +152,14 @@ impl<const ASM: bool> Lanes for One<ASM> {
     }
     #[inline(always)]
     unsafe fn mul_add(self, b: Self, c: Self) -> Self {
-        #[cfg(target_arch = "x86_64")]
-        if ASM {
-            let mut sum = c.0;
-            asm!("vfmadd231ss {}, {}, {}", inout(xmm_reg) sum, in(xmm_reg) self.0, in(xmm_reg) b.0, options(pure, nomem, nostack, preserves_flags));
-            return Self(sum);
-        }
         Self(self.0.mul_add(b.0, c.0))
     }
     #[inline(always)]
     unsafe fn neg_mul_add(self, b: Self, c: Self) -> Self {
-        #[cfg(target_arch = "x86_64")]
-        if ASM {
-            let mut sum = c.0;
-            asm!("vfnmadd231ss {}, {}, {}", inout(xmm_reg) sum, in(xmm_reg) self.0, in(xmm_reg) b.0, options(pure, nomem, nostack, preserves_flags));
-            return Self(sum);
-        }
         Self((-self.0).mul_add(b.0, c.0))
     }
     #[inline(always)]
     unsafe fn sqrt(self) -> Self {
-        #[cfg(target_arch = "x86_64")]
-        if ASM {
-            let root;
-            asm!("vsqrtss {0}, {1}, {1}", lateout(xmm_reg) root, in(xmm_reg) self.0, options(pure, nomem, nostack, preserves_flags));
-            return Self(root);
-        }
         Self(self.0.sqrt())
     }
     #[inline(always)]
@@ -464,111 +442,6 @@ mod x86 {
     }
 }
 
-/// Compiled for the Mac, never run by the author of this file: check the bitwise comparison there first.
-#[cfg(target_arch = "aarch64")]
-mod arm {
-    use std::arch::aarch64::*;
-
-    use super::{EXPONENT, Lanes, ONE, SQRT_HALF};
-
-    #[derive(Clone, Copy)]
-    pub struct Neon(float32x4_t);
-
-    impl Lanes for Neon {
-        const N: usize = 4;
-        #[inline(always)]
-        unsafe fn splat(x: f32) -> Self {
-            Self(vdupq_n_f32(x))
-        }
-        #[inline(always)]
-        unsafe fn load(x: &[f32], at: usize) -> Self {
-            debug_assert!(at + 4 <= x.len());
-            Self(vld1q_f32(x.as_ptr().add(at)))
-        }
-        #[inline(always)]
-        unsafe fn store(self, x: &mut [f32], at: usize) {
-            debug_assert!(at + 4 <= x.len());
-            vst1q_f32(x.as_mut_ptr().add(at), self.0);
-        }
-        #[inline(always)]
-        unsafe fn add(self, b: Self) -> Self {
-            Self(vaddq_f32(self.0, b.0))
-        }
-        #[inline(always)]
-        unsafe fn sub(self, b: Self) -> Self {
-            Self(vsubq_f32(self.0, b.0))
-        }
-        #[inline(always)]
-        unsafe fn mul(self, b: Self) -> Self {
-            Self(vmulq_f32(self.0, b.0))
-        }
-        #[inline(always)]
-        unsafe fn mul_add(self, b: Self, c: Self) -> Self {
-            Self(vfmaq_f32(c.0, self.0, b.0))
-        }
-        #[inline(always)]
-        unsafe fn neg_mul_add(self, b: Self, c: Self) -> Self {
-            Self(vfmsq_f32(c.0, self.0, b.0))
-        }
-        #[inline(always)]
-        unsafe fn sqrt(self) -> Self {
-            Self(vsqrtq_f32(self.0))
-        }
-        #[inline(always)]
-        unsafe fn split(self) -> (Self, Self) {
-            let bits = vreinterpretq_s32_f32(self.0);
-            let above = vsubq_s32(bits, vdupq_n_s32(SQRT_HALF));
-            let exponent = vandq_s32(above, vdupq_n_s32(EXPONENT));
-            (
-                Self(vreinterpretq_f32_s32(vsubq_s32(bits, exponent))),
-                Self(vcvtq_f32_s32(vshrq_n_s32::<23>(above))),
-            )
-        }
-        #[inline(always)]
-        unsafe fn scale(self, shifted: Self) -> Self {
-            let n = vshlq_n_s32::<23>(vreinterpretq_s32_f32(shifted.0));
-            let power = vreinterpretq_f32_s32(vaddq_s32(n, vdupq_n_s32(ONE)));
-            Self(vmulq_f32(self.0, power))
-        }
-        #[inline(always)]
-        unsafe fn reverse(self) -> Self {
-            let pairs = vrev64q_f32(self.0);
-            Self(vextq_f32::<2>(pairs, pairs))
-        }
-        #[inline(always)]
-        unsafe fn unzip(a: Self, b: Self) -> (Self, Self) {
-            (Self(vuzp1q_f32(a.0, b.0)), Self(vuzp2q_f32(a.0, b.0)))
-        }
-        #[inline(always)]
-        unsafe fn transpose(from: &[f32], to: &mut [f32]) {
-            for block in 0..16 {
-                let (row, column) = (4 * (block / 4), 4 * (block % 4));
-                let mut r = [Self::splat(0.0); 4];
-                for i in 0..4 {
-                    r[i] = Self::load(from, 16 * (row + i) + column);
-                }
-                let mut t = [vdupq_n_f64(0.0); 4];
-                for i in [0, 2] {
-                    t[i] = vreinterpretq_f64_f32(vtrn1q_f32(r[i].0, r[i + 1].0));
-                    t[i + 1] = vreinterpretq_f64_f32(vtrn2q_f32(r[i].0, r[i + 1].0));
-                }
-                for i in 0..2 {
-                    let first = Self(vreinterpretq_f32_f64(vtrn1q_f64(t[i], t[i + 2])));
-                    let second = Self(vreinterpretq_f32_f64(vtrn2q_f64(t[i], t[i + 2])));
-                    first.store(to, 16 * (column + i) + row);
-                    second.store(to, 16 * (column + i + 2) + row);
-                }
-            }
-        }
-        #[inline(always)]
-        unsafe fn sum(accumulators: &[Self; 16]) -> f32 {
-            let [a, b, c, d, ..] = accumulators;
-            let sum = vaddq_f32(vaddq_f32(a.0, c.0), vaddq_f32(b.0, d.0));
-            vpadds_f32(vadd_f32(vget_low_f32(sum), vget_high_f32(sum)))
-        }
-    }
-}
-
 /// `R` dot products of `x[at..at + len]` with the rows `first..first + R` of `weights`, `len` a multiple of 16.
 /// Several rows at once keep the FMA units busy: one row alone waits for the latency of its accumulators.
 #[inline(always)]
@@ -762,6 +635,7 @@ struct Fft {
     roots256: [Buffer; 2],
     roots512: [Buffer; 2],
     power: Buffer,
+    scratch: Scratch,
 }
 
 impl Fft {
@@ -778,10 +652,13 @@ impl Fft {
             roots256: [0, 1].map(|part| table(256, |i| root((i / 16) * (i % 16), 256)[part])),
             roots512: [0, 1].map(|part| table(HALF, |k| root(k, WINDOW)[part])),
             power: Buffer::zeros(pad(BINS)),
+            scratch: Scratch([[0.0; pad(BINS)]; 4]),
         }
     }
 }
 
+/// Working memory of the FFT, kept so that no step has to clear it.
+#[derive(Clone)]
 #[repr(align(64))]
 struct Scratch([[f32; pad(BINS)]; 4]);
 
@@ -789,8 +666,7 @@ impl Kernel for Fft {
     #[inline(always)]
     unsafe fn step<V: Lanes>(&mut self) {
         self.audio.append(&mut self.history, WINDOW);
-        // On the stack: the compiler vectorises the scalar code only if it knows that these do not overlap.
-        let Scratch([re, im, re2, im2]) = &mut Scratch([[0.0; pad(BINS)]; 4]);
+        let Scratch([re, im, re2, im2]) = &mut self.scratch;
         for i in (0..STEP).step_by(V::N) {
             let [a, b] = [2 * i, 2 * i + V::N]
                 .map(|at| V::load(&self.history, at).mul(V::load(&self.window, at)));
@@ -908,26 +784,24 @@ impl Kernel for Compress {
     }
 }
 
-/// A full matrix times one frame: gammatone weights and the DCT.
 #[derive(Clone)]
-struct Dense {
+struct Dct {
     weights: Buffer,
     input: Buffer,
     out: Buffer,
 }
 
-impl Dense {
-    fn new(rows: &[Vec<f64>], noise: &mut Noise) -> Self {
-        let input = table(rows[0].len(), |_| noise.uniform());
+impl Dct {
+    fn new(noise: &mut Noise) -> Self {
         Self {
-            weights: padded(rows),
-            input,
-            out: Buffer::zeros(rows.len()),
+            weights: padded(&dct_weights()),
+            input: table(BANDS, |_| noise.uniform()),
+            out: Buffer::zeros(COEFFICIENTS),
         }
     }
 }
 
-impl Kernel for Dense {
+impl Kernel for Dct {
     #[inline(always)]
     unsafe fn step<V: Lanes>(&mut self) {
         matvec::<V>(&self.weights, &self.input, &mut self.out);
@@ -1088,6 +962,17 @@ struct Conv1d {
     out: Buffer,
 }
 
+impl Conv1d {
+    fn new(audio: Audio, noise: &mut Noise) -> Self {
+        Self {
+            audio,
+            history: Buffer::zeros(pad(WINDOW)),
+            weights: noise.matrix(FILTERS, WINDOW),
+            out: Buffer::zeros(FILTERS),
+        }
+    }
+}
+
 impl Kernel for Conv1d {
     #[inline(always)]
     unsafe fn step<V: Lanes>(&mut self) {
@@ -1169,6 +1054,20 @@ struct Pool {
     out: Buffer,
 }
 
+impl Pool {
+    fn new(noise: &mut Noise) -> Self {
+        let row: Vec<_> = (0..TAPS)
+            .map(|t| gaussian(t as f64 - 200.0, 80.0))
+            .collect();
+        Self {
+            input: table(BANDS * STEP, |_| noise.uniform()),
+            history: Buffer::zeros(BANDS * pad(TAPS)),
+            weights: padded(&vec![row; BANDS]),
+            out: Buffer::zeros(BANDS),
+        }
+    }
+}
+
 impl Kernel for Pool {
     #[inline(always)]
     unsafe fn step<V: Lanes>(&mut self) {
@@ -1190,6 +1089,16 @@ struct Pcen {
     input: Buffer,
     smooth: Buffer,
     out: Buffer,
+}
+
+impl Pcen {
+    fn new(noise: &mut Noise) -> Self {
+        Self {
+            input: table(BANDS, |_| noise.uniform()),
+            smooth: table(BANDS, |_| 0.1),
+            out: Buffer::zeros(pad(BANDS)),
+        }
+    }
 }
 
 impl Kernel for Pcen {
@@ -1361,15 +1270,15 @@ fn gammatone_power(centre: f64, hz: f64) -> f64 {
     numerator / ((1.0 - u[0]).powi(2) + u[1].powi(2)).powi(4)
 }
 
-/// Each row adds up to 1. `cut` drops what is more than 40 dB below the peak.
-fn gammatone_weights(cut: bool) -> Vec<Vec<f64>> {
+/// Each row adds up to 1, without what is more than 40 dB below its peak.
+fn gammatone_weights() -> Vec<Vec<f64>> {
     let mut rows = Vec::new();
     for centre in erb_centres() {
         let row: Vec<f64> = (0..BINS)
             .map(|k| gammatone_power(centre, k as f64 * RATE / WINDOW as f64))
             .collect();
         let peak = row.iter().copied().fold(0.0, f64::max);
-        let kept = |w: f64| if cut && w <= 1e-4 * peak { 0.0 } else { w };
+        let kept = |w: f64| if w <= 1e-4 * peak { 0.0 } else { w };
         let sum: f64 = row.iter().map(|w| kept(*w)).sum();
         rows.push(row.iter().map(|w| kept(*w) / sum).collect());
     }
@@ -1397,29 +1306,21 @@ fn nonzero(rows: &[Vec<f64>]) -> usize {
 enum Tier {
     /// As shipped: compiled for the generic baseline of the target.
     Scalar,
-    /// One lane at a time with FMA instructions: what the width of the registers gains is measured against this.
-    #[cfg(target_arch = "x86_64")]
-    OneLane,
-    /// The code of `Scalar` with FMA instructions allowed, which the compiler then vectorises.
+    /// The code of `Scalar` with AVX2 and FMA instructions allowed, which the compiler then vectorises.
     #[cfg(target_arch = "x86_64")]
     ScalarFma,
     #[cfg(target_arch = "x86_64")]
     Avx2,
     #[cfg(target_arch = "x86_64")]
     Avx512,
-    #[cfg(target_arch = "aarch64")]
-    Neon,
 }
 
 impl Tier {
     #[cfg(target_arch = "x86_64")]
     fn supported() -> Vec<(Self, &'static str)> {
         let mut tiers = vec![(Self::Scalar, "scalar")];
-        if is_x86_feature_detected!("fma") {
-            tiers.push((Self::OneLane, "one_lane"));
-            tiers.push((Self::ScalarFma, "scalar_fma"));
-        }
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            tiers.push((Self::ScalarFma, "scalar_fma"));
             tiers.push((Self::Avx2, "avx2"));
         }
         if is_x86_feature_detected!("avx512f")
@@ -1430,28 +1331,23 @@ impl Tier {
         }
         tiers
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(not(target_arch = "x86_64"))]
     fn supported() -> Vec<(Self, &'static str)> {
-        vec![(Self::Scalar, "scalar"), (Self::Neon, "neon")]
+        vec![(Self::Scalar, "scalar")]
     }
 
-    /// Only for a tier of `supported`.
-    fn run<K: Kernel>(self, kernel: &mut K, steps: usize) {
-        // SAFETY: `supported` found the features of the tier on this CPU.
-        unsafe {
-            match self {
-                Self::Scalar => run::<One<false>, K>(kernel, steps),
-                #[cfg(target_arch = "x86_64")]
-                Self::OneLane => run_fma::<true, K>(kernel, steps),
-                #[cfg(target_arch = "x86_64")]
-                Self::ScalarFma => run_fma::<false, K>(kernel, steps),
-                #[cfg(target_arch = "x86_64")]
-                Self::Avx2 => run_avx2(kernel, steps),
-                #[cfg(target_arch = "x86_64")]
-                Self::Avx512 => run_avx512(kernel, steps),
-                #[cfg(target_arch = "aarch64")]
-                Self::Neon => run::<arm::Neon, K>(kernel, steps),
-            }
+    /// # Safety
+    ///
+    /// The CPU has the features of the tier: `self` is `Scalar` or comes from `supported`.
+    unsafe fn run<K: Kernel>(self, kernel: &mut K, steps: usize) {
+        match self {
+            Self::Scalar => run::<One, K>(kernel, steps),
+            #[cfg(target_arch = "x86_64")]
+            Self::ScalarFma => run_fma(kernel, steps),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2 => run_avx2(kernel, steps),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx512 => run_avx512(kernel, steps),
         }
     }
 }
@@ -1464,9 +1360,9 @@ unsafe fn run<V: Lanes, K: Kernel>(kernel: &mut K, steps: usize) {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "fma")]
-unsafe fn run_fma<const ASM: bool, K: Kernel>(kernel: &mut K, steps: usize) {
-    run::<One<ASM>, K>(kernel, steps);
+#[target_feature(enable = "avx2,fma")]
+unsafe fn run_fma<K: Kernel>(kernel: &mut K, steps: usize) {
+    run::<One, K>(kernel, steps);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1490,7 +1386,7 @@ struct Cost {
     state_bytes: usize,
 }
 
-const ROUNDS: usize = 10;
+const ROUNDS: usize = if cfg!(debug_assertions) { 1 } else { 10 };
 const SLICE: Duration = Duration::from_millis(40); // per tier and round
 
 /// Checks a part bit for bit on every tier, times it, and returns its JSON object.
@@ -1500,7 +1396,8 @@ fn measure<K: Kernel>(name: &str, kernel: &K, cost: &Cost) -> String {
         let mut kernel = kernel.clone();
         let mut bits: Vec<u32> = Vec::new();
         for _ in 0..4 {
-            tier.run(&mut kernel, 1);
+            // SAFETY: the tier comes from `supported`.
+            unsafe { tier.run(&mut kernel, 1) };
             bits.extend(kernel.output().iter().map(|x| x.to_bits()));
         }
         bits
@@ -1517,7 +1414,8 @@ fn measure<K: Kernel>(name: &str, kernel: &K, cost: &Cost) -> String {
     let mut times = vec![Vec::new(); tiers.len()];
     let timed = |tier: Tier, kernel: &mut K, steps: usize| {
         let start = Instant::now();
-        tier.run(kernel, steps);
+        // SAFETY: the tier comes from `supported`.
+        unsafe { tier.run(kernel, steps) };
         start.elapsed()
     };
     // Reading the clock takes some 20 ns, so a batch lasts 2 us at least, by the quickest of five runs.
@@ -1573,7 +1471,8 @@ fn bytes(tables: &[&[f32]]) -> usize {
 }
 
 fn after<K: Kernel>(mut kernel: K, steps: usize) -> K {
-    Tier::Scalar.run(&mut kernel, steps);
+    // SAFETY: every CPU of the target runs the scalar tier.
+    unsafe { Tier::Scalar.run(&mut kernel, steps) };
     kernel
 }
 
@@ -1617,7 +1516,7 @@ fn check(noise: &mut Noise) -> String {
     let cube_root_error = errors(root.output(), |i| x(&root, i).cbrt()).0;
 
     // band weights against the full matrix
-    let rows = gammatone_weights(true);
+    let rows = gammatone_weights();
     let bands = after(Sparse::new(&rows, noise), 1);
     let product = |band: usize| {
         rows[band]
@@ -1699,7 +1598,7 @@ fn parts(noise: &mut Noise) -> Vec<String> {
 
     for (name, rows) in [
         ("mel_40", mel_weights()),
-        ("gammatone_cut", gammatone_weights(true)),
+        ("gammatone_cut", gammatone_weights()),
     ] {
         let kernel = Sparse::new(&rows, noise);
         let table_bytes = bytes(&[&kernel.weights]) + size_of_val(&*kernel.bands);
@@ -1711,20 +1610,14 @@ fn parts(noise: &mut Noise) -> Vec<String> {
         };
         parts.push(measure(name, &kernel, &cost));
     }
-    for (name, rows) in [
-        ("gammatone_dense", gammatone_weights(false)),
-        ("dct_13", dct_weights()),
-    ] {
-        let kernel = Dense::new(&rows, noise);
-        let table_bytes = bytes(&[&kernel.weights]);
-        let cost = Cost {
-            macs: rows.len() * rows[0].len(),
-            other: 0,
-            table_bytes,
-            state_bytes: 0,
-        };
-        parts.push(measure(name, &kernel, &cost));
-    }
+    let kernel = Dct::new(noise);
+    let cost = Cost {
+        macs: COEFFICIENTS * BANDS,
+        other: 0,
+        table_bytes: bytes(&[&kernel.weights]),
+        state_bytes: 0,
+    };
+    parts.push(measure("dct_13", &kernel, &cost));
 
     let kernel = Gammatone::new(audio.clone());
     let cost = Cost {
@@ -1734,13 +1627,14 @@ fn parts(noise: &mut Noise) -> Vec<String> {
         state_bytes: 9 * BANDS * float + 3 * float,
     };
     parts.push(measure("gammatone_time", &kernel, &cost));
+    // Digital silence after noise: the filters decay into denormal numbers and, rounding to nearest, stay there.
+    let mut silent = after(kernel, 1);
+    silent.audio = Audio::new(Buffer::zeros(STEP));
+    let silent = after(silent, 1000);
+    assert!(silent.filters[3][0].iter().any(|x| x.is_subnormal()));
+    parts.push(measure("gammatone_silence", &silent, &cost));
 
-    let kernel = Conv1d {
-        audio: audio.clone(),
-        history: Buffer::zeros(WINDOW),
-        weights: noise.matrix(FILTERS, WINDOW),
-        out: Buffer::zeros(FILTERS),
-    };
+    let kernel = Conv1d::new(audio.clone(), noise);
     let table_bytes = bytes(&[&kernel.weights]);
     let cost = Cost {
         macs: FILTERS * WINDOW,
@@ -1758,18 +1652,8 @@ fn parts(noise: &mut Noise) -> Vec<String> {
         state_bytes: (TAPS - 1) * float,
     };
     parts.push(measure("leaf_filters", &kernel, &cost));
-    let widths = vec![
-        (0..TAPS)
-            .map(|t| gaussian(t as f64 - 200.0, 80.0))
-            .collect();
-        BANDS
-    ];
-    let kernel = Pool {
-        input: table(BANDS * STEP, |_| noise.uniform()),
-        history: Buffer::zeros(BANDS * pad(TAPS)),
-        weights: padded(&widths),
-        out: Buffer::zeros(BANDS),
-    };
+
+    let kernel = Pool::new(noise);
     let table_bytes = bytes(&[&kernel.weights]);
     let state_bytes = BANDS * (TAPS - STEP) * float;
     let cost = Cost {
@@ -1779,12 +1663,8 @@ fn parts(noise: &mut Noise) -> Vec<String> {
         state_bytes,
     };
     parts.push(measure("leaf_pooling", &kernel, &cost));
-    let input = table(BANDS, |_| noise.uniform());
-    let kernel = Pcen {
-        input,
-        smooth: table(BANDS, |_| 0.1),
-        out: Buffer::zeros(pad(BANDS)),
-    };
+
+    let kernel = Pcen::new(noise);
     let cost = Cost {
         macs: 4 * BANDS, // smoother, gain and offset (notebook 07)
         other: BANDS * 2 * (LN_OPS + 1 + EXP_OPS),
@@ -1792,6 +1672,11 @@ fn parts(noise: &mut Noise) -> Vec<String> {
         state_bytes: BANDS * float,
     };
     parts.push(measure("pcen_40", &kernel, &cost));
+    let mut silent = kernel;
+    silent.input.fill(0.0);
+    let silent = after(silent, 3000);
+    assert!(silent.smooth.iter().any(|x| x.is_subnormal()));
+    parts.push(measure("pcen_silence", &silent, &cost));
 
     for inputs in [BINS, FILTERS, BANDS, COEFFICIENTS] {
         let kernel = Layer::new(inputs, noise);
@@ -1843,8 +1728,10 @@ fn main() {
     let load = read("/proc/loadavg");
     let load = load.split(' ').take(3).collect::<Vec<_>>().join(" ");
     let cpus = field(&read("/proc/self/status"), "Cpus_allowed_list");
-    if cpus.contains(['-', ',']) {
-        eprintln!("not pinned (allowed CPUs: {cpus}): start it with `taskset -c <cpu>`");
+    if cpus.parse::<u32>().is_err() {
+        eprintln!(
+            "not pinned to one CPU of a Linux machine (allowed: {cpus}): start it with `taskset -c <cpu>`"
+        );
         std::process::exit(1);
     }
     let changed = output_of(
@@ -1877,6 +1764,10 @@ fn main() {
     let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
     let checks = check(&mut noise);
     let parts = parts(&mut noise);
+    if cfg!(debug_assertions) {
+        eprintln!("debug build: slice bounds and bits are checked, but its times mean nothing");
+        std::process::exit(1);
+    }
     println!("{{");
     for (key, value) in metadata {
         println!("  {key:?}: {value:?},");
