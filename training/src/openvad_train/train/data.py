@@ -7,7 +7,8 @@
 
 A train key is `epoch * len(dataset) + index`, so a sample is a pure function of the seed and the key: the same in
 every worker process and after a resume. The labels ignore the 66-sample lag of the narrowband step and that of the
-low-pass (up to 0.75 ms below 3.1 kHz), and a concealed packet keeps its label (ADR 0022).
+low-pass (up to 0.75 ms below 3.1 kHz). A concealed packet keeps its label, except where concealment is silent: those
+frames are masked (ADR 0022).
 """
 
 import asyncio
@@ -46,10 +47,11 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     `train` takes the keys of `EpochBatches` and crops at random. `validation` takes the row index, starts at 0 and
     ignores `seed`.
 
-    `packet_loss` adds lost and concealed packets to `train`. `gain_db`, `line_noise` and `low_pass` are the ranges of
-    `apply_line`, for every band but `narrow_native`, whose real calls have their own level and line. All are off by
-    default; crop, narrowband decision, G.711 law and loss pattern of a key do not depend on them. `validation` never
-    has any (ADR 0021), so asking for one raises `ValueError`.
+    `packet_loss` adds lost and concealed packets to `train` and masks the targets where concealment is silent.
+    `gain_db`, `line_noise` and `low_pass` are the ranges of `apply_line`, for every band but `narrow_native`, whose
+    real calls have their own level and line. All are off by default; crop, narrowband decision, G.711 law and loss
+    pattern of a key do not depend on them. `validation` never has any (ADR 0021), so asking for one raises
+    `ValueError`.
 
     With `phone_line=False`, `train` skips the narrowband step for every sample and gives the raw crop; the options
     above need the line, so they raise `ValueError` with it. A codec leg that is stored in the audio (AMR-NB, AMR-WB,
@@ -82,7 +84,7 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         rows = asyncio.run(read_parquet(cache / f"{split}.parquet"))
         self._train = split == "train"
         self._seed = seed
-        self._channel = apply_channel if packet_loss else apply_narrowband
+        self._packet_loss = packet_loss
         # NumPy and lists from here on: a forked DataLoader worker must not call into Polars' thread pool.
         self._ids = rows["sample_id"].to_list()
         self._bands = rows["band"].to_list()
@@ -117,8 +119,7 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         first = int(self._starts[index]) + start
         audio = np.zeros(SEGMENT, np.float32)
         audio[:length] = self._pcm[first : first + length] / 32768
-        targets = frame_targets(self._labels[index][start // SAMPLES_PER_FRAME :], _FRAMES)
-        targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
+        labels = self._labels[index][start // SAMPLES_PER_FRAME :][: SEGMENT // SAMPLES_PER_FRAME]
         band = self._bands[index]
         if self._line and band != "narrow_native":
             # The channel's first draw is its narrowband decision: look at it and put it back.
@@ -128,8 +129,13 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             # The 1 keeps this stream apart from `rng`. One more stream needs another number, but not 0: NumPy pads
             # short seeds with zeros, so that would be `rng` again.
             audio = apply_line(audio, narrow, np.random.default_rng([self._seed, epoch, index, 1]), **self._line)
-        if self._phone_line:
-            audio = self._channel(audio, band, rng, _P_NARROW)
+        if self._packet_loss:
+            audio, silent = apply_channel(audio, band, rng, _P_NARROW)
+            labels = np.where(silent[: len(labels)], 2, labels)
+        elif self._phone_line:
+            audio = apply_narrowband(audio, band, rng, _P_NARROW)
+        targets = frame_targets(labels, _FRAMES)
+        targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
         return torch.from_numpy(audio), torch.from_numpy(targets)
 
 
