@@ -45,7 +45,7 @@ What is written by hand, and what the compiler does (owner, 2026-12-22):
 - A speed test notices when a compiler update loses the speed of the second build. The bitwise tests cannot: slow code gives the same bits.
 - The rule on bits stays: the second build is bitwise identical to `scalar`, like every tier, and test 1 covers it.
 
-None of this is built yet. The measurements behind it are in [notebook 09](../../../training/notebooks/09_speed.ipynb).
+None of this is built yet, except that the resampler has such a path for its own code (see Consequences). The measurements behind it are in [notebook 09](../../../training/notebooks/09_speed.ipynb).
 
 Rules for all tiers:
 
@@ -65,7 +65,7 @@ Rules for all tiers:
 
 - Pure-Rust `libm` per lane, or one shared polynomial for the transcendentals? The notes allow either; accuracy of a polynomial is checked against `libm`.
 - Which CPU model(s) does the company cluster have, and are the nodes homogeneous? This decides which tiers matter.
-- When is the FFT kernel due? By hand the FFT gains only about 2x over the compiler's code with AVX2 and FMA (notebook 09, Zen 4, provisional), against 2x to 6x for the matrix products, so the matrix product comes first.
+- When are the two kernels by hand due? Over the compiler's code with AVX2 and FMA they gain about 1.3x for the FFT, 1.0x to 1.5x for matrix products with 40 inputs or more, and about 2x for shorter rows, provided that the plain code has a form that the compiler can vectorise (notebook 09, Zen 4, provisional).
 - Is the second build part of the `avx2` tier or a tier of its own, with its own name for `OPENVAD_KERNEL`?
 - What does the speed test compare, and where does it run? Times on a loaded machine vary too much for a fixed limit.
 - Does bitwise identity apply to W8A32 ([0016](0016-int8-ptq-optional-pruning-cut.md))?
