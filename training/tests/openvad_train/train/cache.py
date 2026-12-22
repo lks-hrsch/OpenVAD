@@ -146,7 +146,7 @@ def test_the_pair_follows_the_contract(root, cache, five):
         [(r + k) % 3 for k in range(n // 160)] for r, n in zip((10, 20, 30, 40, 50), lengths, strict=True)
     ]
     np.testing.assert_array_equal(pcm, np.concatenate(five))
-    assert sorted(p.name for p in cache.iterdir()) == ["train.parquet", "train.pcm"]
+    assert sorted(p.name for p in cache.iterdir()) == ["train.parquet", "train.pcm", "train.pointers.sha256"]
 
 
 def test_two_builds_of_the_same_rows_give_the_same_bytes(root, tmp_path, five):
@@ -286,6 +286,53 @@ def test_a_cache_of_other_rows_or_labels_is_rebuilt(root, cache, five, capsys):
         assert frame.row(2, named=True)["labels"] == changed["labels"][0].to_list()
 
 
+def test_a_cache_of_republished_audio_is_rebuilt(root, cache, five, capsys):
+    """Another gain or codec leaves the ids and labels as they are; only the place of the audio tells."""
+    build_cache("train", root, cache)
+    path = root / PROCESSED / "swc-train.parquet"
+    rows = pl.read_parquet(path)
+    louder = noise(rows["labels"].list.len()[0] * 160, 99)
+    where = write_tar(root / "b.tar", {rows["sample_id"][0]: louder})[rows["sample_id"][0]]
+    pl.concat(
+        [rows.head(1).with_columns(**{k: pl.lit(v, dtype=rows.schema[k]) for k, v in where.items()}), rows.tail(1)]
+    ).write_parquet(path)
+    capsys.readouterr()
+    build_cache("train", root, cache)
+    assert "building" in capsys.readouterr().out
+    frame, pcm = read_pair(cache, "train")
+    start, samples = frame.filter(pl.col("sample_id") == rows["sample_id"][0]).select("start", "samples").row(0)
+    np.testing.assert_array_equal(pcm[start : start + samples], louder)
+
+
+def test_a_pair_from_before_the_pointer_hash_is_kept_and_gets_one(root, cache, five, capsys):
+    build_cache("train", root, cache)
+    written = (cache / "train.pointers.sha256").read_text()
+    (cache / "train.pointers.sha256").unlink()
+    (root / "a.tar").unlink()  # a rebuild would fail
+    capsys.readouterr()
+    build_cache("train", root, cache)
+    out = capsys.readouterr().out
+    assert "train.pointers.sha256" in out
+    assert "reusing" in out
+    assert (cache / "train.pointers.sha256").read_text() == written
+
+
+def test_a_build_whose_samples_come_up_short_is_an_error(root, cache, five, monkeypatch):
+    spill = cache_module._spill
+
+    def cut(rows, data_root, tmp, workers, name):
+        """As if a second build of the split had begun to write the same file."""
+        places = spill(rows, data_root, tmp, workers, name)
+        with (tmp / "spill").open("r+b") as file:
+            file.truncate(1000)
+        return places
+
+    monkeypatch.setattr(cache_module, "_spill", cut)
+    with pytest.raises(RuntimeError, match=r"train\.pcm"):
+        build_cache("train", root, cache)
+    assert not (cache / "train.parquet").exists()
+
+
 def test_a_cache_whose_samples_were_cut_short_is_rebuilt(root, cache, five):
     build_cache("train", root, cache)
     with (cache / "train.pcm").open("r+b") as f:
@@ -317,7 +364,7 @@ def test_what_a_killed_build_left_is_cleared_away(root, cache, five):
     (cache / "train.pcm").write_bytes(b"\0" * 9999)
     build_cache("train", root, cache)
     np.testing.assert_array_equal(read_pair(cache, "train")[1], np.concatenate(five))
-    assert sorted(p.name for p in cache.iterdir()) == ["train.parquet", "train.pcm"]
+    assert sorted(p.name for p in cache.iterdir()) == ["train.parquet", "train.pcm", "train.pointers.sha256"]
 
 
 def test_a_full_disk_is_refused_before_any_audio_is_read(root, cache, five, monkeypatch):
@@ -337,8 +384,8 @@ def test_only_a_few_dozen_samples_are_held_at_once(root, cache, monkeypatch):
 
     def counted(r, data_root):
         started.append(r)
-        written = sum(p.stat().st_size for p in cache.rglob("*") if p.is_file()) // (2 * n)
-        held.append(len(started) - written)
+        count = len(started)  # before the size: samples that other threads start in between are not held yet
+        held.append(count - sum(p.stat().st_size for p in cache.rglob("*") if p.is_file()) // (2 * n))
         return load_audio(r, data_root)
 
     monkeypatch.setattr(cache_module, "load_audio", counted)

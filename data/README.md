@@ -171,7 +171,7 @@ Everything built from training data stays on the share ([ADR 0024](../docs/proje
 Training reads no audio from the share: `just train-cache [split ...]` (`train`, `validation` or, by default, both) copies the published Small rows of a split to a local folder, `$OPENVAD_TRAIN_CACHE` (default `/tmp/openvad-train`), as one pair of files.
 `<split>.pcm` is the raw little-endian int16 audio at 16 kHz of all rows one after another, and `<split>.parquet` has one row per sample with its place in that file (`start`, `samples`) and its 10 ms `labels`.
 The pair takes about 11 GB for `train` and 1.3 GB for `validation`, and twice that while it is built.
-The Parquet file is written last, so where it exists the pair is complete; a cache that no longer matches the published rows is rebuilt.
+The Parquet file is written last, so where it exists the pair is complete; a cache that no longer matches the published rows is rebuilt. `<split>.pointers.sha256`, a hash of where the audio of each row is published, tells a cache of older audio.
 Most of a build is an integrity check: ffmpeg decodes every long VoxPopuli recording once in full before a sample is cut from it.
 For `validation` that is 177 recordings (9.0 GB, about 1,300 CPU seconds), and the build took 11 minutes, 9 of them in this part, on the workstation with a benchmark running beside it; `train` has 753 recordings (25 GB) and is estimated at 35 minutes under the same load.
 The cache is a temporary local copy in the sense of [ADR 0024](../docs/project/adr/0024-training-data-licence-policy.md): keep it off the share, and build it again after a reboot has wiped `/tmp`.

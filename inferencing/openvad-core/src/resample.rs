@@ -46,9 +46,9 @@ const LANES: usize = 64;
 pub fn decimate_2x(input: &[f32]) -> Vec<f32> {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-        // SAFETY: the two features `decimate_avx2` is compiled for were just detected.
+        // SAFETY: the two features `decimate_lanes` is compiled for were just detected.
         #[allow(unsafe_code)]
-        return unsafe { decimate_avx2(input) };
+        return unsafe { decimate_lanes(input) };
     }
     decimate_plain(input)
 }
@@ -70,16 +70,9 @@ fn decimated(input: &[f32], i: usize) -> f32 {
     acc
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-fn decimate_avx2(input: &[f32]) -> Vec<f32> {
-    decimate_lanes(input)
-}
-
 /// [`decimate_plain`] with [`LANES`] chains side by side wherever every tap reaches an input sample.
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::inline_always)] // inlining compiles it with the caller's target features
-#[inline(always)]
+#[target_feature(enable = "avx2,fma")]
 fn decimate_lanes(input: &[f32]) -> Vec<f32> {
     // Split by parity, the samples that neighbouring outputs need for one tap are neighbours too.
     let even: Vec<f32> = input.iter().step_by(2).copied().collect();
@@ -130,9 +123,9 @@ fn decimate_lanes(input: &[f32]) -> Vec<f32> {
 pub fn interpolate_2x(input: &[f32]) -> Vec<f32> {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-        // SAFETY: the two features `interpolate_avx2` is compiled for were just detected.
+        // SAFETY: the two features `interpolate_lanes` is compiled for were just detected.
         #[allow(unsafe_code)]
-        return unsafe { interpolate_avx2(input) };
+        return unsafe { interpolate_lanes(input) };
     }
     interpolate_plain(input)
 }
@@ -154,17 +147,10 @@ fn interpolated(input: &[f32], n: usize) -> f32 {
     2.0 * acc
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-fn interpolate_avx2(input: &[f32]) -> Vec<f32> {
-    interpolate_lanes(input)
-}
-
 /// [`interpolate_plain`] with the chains of [`LANES`] input samples side by side wherever every tap
 /// reaches an input sample.
 #[cfg(target_arch = "x86_64")]
-#[allow(clippy::inline_always)] // inlining compiles it with the caller's target features
-#[inline(always)]
+#[target_feature(enable = "avx2,fma")]
 fn interpolate_lanes(input: &[f32]) -> Vec<f32> {
     let mut output = vec![0.0; 2 * input.len()];
     let head = 2 * GROUP_DELAY_16K.min(input.len()); // these reach before the start

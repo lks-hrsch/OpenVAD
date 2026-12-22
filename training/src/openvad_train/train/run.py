@@ -34,6 +34,7 @@ from openvad.weights import save_weights
 from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
+from openvad_train.train.cache import train_cache_dir
 from openvad_train.train.data import EpochBatches, SmallSegments
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
@@ -86,8 +87,7 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
 
 
 def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
-    # shortcut: the default of the cache contract; use `train_cache_dir` once `train/cache.py` is merged
-    cache = Path(os.environ.get("OPENVAD_TRAIN_CACHE", "/tmp/openvad-train"))
+    cache = train_cache_dir()
     for split in ("train", "validation"):
         if not (cache / f"{split}.parquet").exists():
             raise SystemExit(f"no {split} cache in {cache}; build it with: just train-cache {split}")
@@ -102,13 +102,19 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     if environment["dirty"] is not False and not args.allow_dirty:
         raise SystemExit("the code is not committed, so nobody could repeat this run: commit it or pass --allow-dirty")
 
-    segments = SmallSegments(cache, "train", args.seed)
+    segments = SmallSegments(cache, "train", args.seed, packet_loss=args.packet_loss)
     validation = SmallSegments(cache, "validation", args.seed)
     rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
     # A row without an SNR is clean, has a competing talker or is used as it is: three groups, not one.
     groups = [condition if snr is None else f"{snr:g}" for condition, snr in rows.iter_rows()]
     config = {
-        "arguments": {"steps": args.steps, "batch_size": args.batch_size, "lr": args.lr, "seed": args.seed},
+        "arguments": {
+            "steps": args.steps,
+            "batch_size": args.batch_size,
+            "lr": args.lr,
+            "seed": args.seed,
+            **({"packet_loss": True} if args.packet_loss else {}),  # only when on: runs from before it stay resumable
+        },
         "cache": {
             split: {
                 "rows": n,
@@ -256,6 +262,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--packet-loss", action="store_true", help="add lost and concealed packets to the train audio")
     parser.add_argument("--resume", action="store_true", help="continue the run; repeat its other arguments")
     parser.add_argument("--allow-dirty", action="store_true", help="run uncommitted code and save its changes")
     return parser.parse_args(argv)

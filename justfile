@@ -49,6 +49,8 @@ lint-py:
 # run Rust tests
 test-rs:
     cargo test --workspace --locked
+    # the dev profile does not build the vectorised resampler that the wheel ships
+    cargo test --release --locked -p openvad-core --test resample
 
 # check Rust formatting and clippy
 lint-rs:

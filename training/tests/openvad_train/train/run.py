@@ -280,6 +280,23 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
         train(tmp_path, "a", "--resume")
 
 
+def test_packet_loss_changes_the_training_audio_only(tmp_path: Path) -> None:
+    clean, lossy = train(tmp_path, "clean", "--steps", "1"), train(tmp_path, "lossy", "--steps", "1", "--packet-loss")
+    assert metrics(clean, "train")[0]["loss"] != metrics(lossy, "train")[0]["loss"]
+    assert "packet_loss" not in json.loads((clean / "config.json").read_text())["arguments"]
+    assert json.loads((lossy / "config.json").read_text())["arguments"]["packet_loss"] is True
+
+
+@pytest.mark.parametrize(("start", "resume"), [(["--packet-loss"], []), ([], ["--packet-loss"])])
+def test_resume_with_or_without_packet_loss_as_at_the_start(
+    tmp_path: Path, start: list[str], resume: list[str]
+) -> None:
+    train(tmp_path, "a", *start, stop=StopAfter(1))
+    with pytest.raises(SystemExit, match="other arguments"):
+        train(tmp_path, "a", *resume, "--resume")
+    train(tmp_path, "a", *start, "--resume", stop=StopAfter(1))
+
+
 def test_a_half_written_last_line_does_not_stop_a_resume(tmp_path: Path) -> None:
     whole = train(tmp_path, "whole")
     folder = train(tmp_path, "resumed", stop=StopAfter(4))

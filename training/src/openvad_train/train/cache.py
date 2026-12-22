@@ -7,11 +7,13 @@
 
 Each split is one pair of files in `train_cache_dir()`: `<split>.pcm`, the int16 samples at 16 kHz of all rows one
 after another, and `<split>.parquet`, one row per sample with its place in them. The Parquet file is written last, so
-where it exists the pair is complete.
+where it exists the pair is complete. `<split>.pointers.sha256` beside them tells which published audio they hold.
 """
 
 import argparse
 import asyncio
+import hashlib
+import json
 import os
 import shutil
 import threading
@@ -30,7 +32,7 @@ from openvad_train.dataset.audio import load_audio
 from openvad_train.dataset.config import FULL
 from openvad_train.dataset.labels import SAMPLE_RATE, frame_count
 from openvad_train.dataset.parquet_io import read_parquet, read_parquets, write_parquet
-from openvad_train.raw import data_dir, stop_on_signals
+from openvad_train.raw import data_dir, stop_on_signals, write_text_atomic
 
 
 SPLITS = ("train", "validation")
@@ -57,12 +59,22 @@ def _published_rows(split: str, data_root: Path) -> pl.DataFrame:
     return pl.concat(frames).sort("rank", "sample_id")
 
 
-def _is_current(parquet: Path, pcm: Path, rows: pl.DataFrame) -> bool:
+def _pointer_digest(rows: pl.DataFrame) -> str:
+    """The hash of where the audio of each sample is: audio built again with another gain or codec has other sizes."""
+    return hashlib.sha256(json.dumps(rows.select("sample_id", *POINTER).rows()).encode()).hexdigest()
+
+
+def _is_current(parquet: Path, pcm: Path, pointers: Path, rows: pl.DataFrame) -> bool:
     """Whether the pair holds `rows`; the size check is for a cleaner of `/tmp` that took the samples."""
     if not (parquet.is_file() and pcm.is_file()):
         return False
     cached = asyncio.run(read_parquet(parquet))
-    return cached.select(COPIED).equals(rows.select(COPIED)) and pcm.stat().st_size == 2 * cached["samples"].sum()
+    if not cached.select(COPIED).equals(rows.select(COPIED)) or pcm.stat().st_size != 2 * cached["samples"].sum():
+        return False
+    if not pointers.is_file():
+        print(f"{pointers} is missing, as for a pair from before it existed: taking the audio as current", flush=True)
+        write_text_atomic(pointers, _pointer_digest(rows))
+    return pointers.read_text() == _pointer_digest(rows)
 
 
 def _to_int16(row: dict, audio: np.ndarray) -> np.ndarray:
@@ -167,7 +179,8 @@ def build_cache(split: str, data_root: Path | None = None, cache: Path | None = 
     cache = train_cache_dir() if cache is None else cache
     rows = _published_rows(split, data_root)
     pcm, parquet = cache / f"{split}.pcm", cache / f"{split}.parquet"
-    if _is_current(parquet, pcm, rows):
+    pointers = cache / f"{split}.pointers.sha256"
+    if _is_current(parquet, pcm, pointers, rows):
         print(f"{split}: reusing {parquet} ({rows.height} samples)", flush=True)
         return parquet
     print(f"{split}: building {parquet} ({rows.height} samples)", flush=True)
@@ -190,11 +203,14 @@ def build_cache(split: str, data_root: Path | None = None, cache: Path | None = 
             for start, length in zip(spilled, lengths, strict=True):
                 samples[start : start + length].tofile(out)
         os.replace(tmp / "pcm", pcm)
+        if (size := pcm.stat().st_size) != 2 * lengths.sum():
+            raise RuntimeError(f"{pcm} has {size} bytes, not {2 * lengths.sum()}: does another build of {split} run?")
+        write_text_atomic(pointers, _pointer_digest(rows))
         place = pl.Series("start", np.cumsum(lengths) - lengths), pl.Series("samples", lengths)
         asyncio.run(write_parquet({parquet: rows.lazy().select(*COPIED[:-1], *place, COPIED[-1])}))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    size, seconds = pcm.stat().st_size, time.monotonic() - began
+    seconds = time.monotonic() - began
     print(f"{split}: wrote {rows.height} samples, {size / 1e9:.2f} GB, in {seconds:.0f} s", flush=True)
     return parquet
 
