@@ -26,7 +26,7 @@ Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-
 
 ## Open questions
 
-- Validate on whole clips? For eight checkpoints on Small, whole clips raise the AUC of GRU and LSTM by 0.003 to 0.005 and lower that of the convolutions by 0.003, so their gap grows from 0.007 to 0.015, and the lead of PCEN over log-mel falls from 0.0006 to 0.0001 (means of three seeds each).
+- Validate on whole clips? For eight checkpoints on Small, whole clips raise the AUC of the seven recurrent runs by 0.003 to 0.005 and lower that of the one run with convolutions by 0.003, so the gap between that run and three GRU seeds grows from 0.007 to 0.015. PCEN leads log-mel by 0.0006 on the first 4 s and by 0.0001 on whole clips (means of three seeds each), and on whole clips single seeds differ by up to 0.0025.
 - Which tier the full training uses; scaling tests across the tiers decide it (owner, 2026-12-01). Large is not defined ([0018](0018-datasets.md#tiers)).
 - What does the budget cap: the number of configurations per axis, the number of runs, or GPU-hours? Only about 20 configurations are fixed so far.
 - Is week 10 the variants slot, and where is the work plan?

@@ -187,7 +187,11 @@ def test_two_runs_on_the_gpu_give_the_same_weights(tmp_path: Path, cache: Path, 
     options = ["--steps", "30", "--batch-size", "128", "--backbone", backbone, "--allow-dirty"]
     command = [sys.executable, "-m", "openvad_train.train.run", *options, "--name"]
     runs = [subprocess.Popen([*command, name]) for name in ("a", "b")]
-    assert [process.wait(timeout=100) for process in runs] == [0, 0]
+    try:
+        assert [process.wait(timeout=100) for process in runs] == [0, 0]
+    finally:
+        for process in runs:
+            process.kill()
     assert_same_run(tmp_path / "data/runs/a", tmp_path / "data/runs/b")
 
 
