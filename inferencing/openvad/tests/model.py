@@ -1,0 +1,135 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import math
+
+import pytest
+import torch
+from torch import Tensor
+
+from openvad.model import STRIDE, WINDOW, OpenVAD
+
+
+def noise(batch: int, samples: int) -> Tensor:
+    return 0.1 * torch.randn(batch, samples, generator=torch.Generator().manual_seed(samples))
+
+
+def eval_model() -> OpenVAD:
+    """A model in `eval()` whose batch normalisation has seen audio, so its running statistics are not the defaults."""
+    torch.manual_seed(0)
+    model = OpenVAD()
+    with torch.no_grad():
+        for _ in range(20):
+            model(noise(4, 8000))
+    return model.eval()
+
+
+@pytest.mark.parametrize("batch", [1, 3])
+@pytest.mark.parametrize("samples", [256, 512, 1000, 16_000, 40_123])
+@torch.no_grad()
+def test_streaming_equals_offline(batch: int, samples: int):
+    model, audio = eval_model(), noise(batch, samples)
+    state = model.initial_state(batch)
+    streamed = []
+    for k in range(samples // STRIDE):
+        logits, state = model.step(audio[:, k * STRIDE : (k + 1) * STRIDE], state)
+        assert logits.shape == (batch,)
+        streamed.append(logits)
+    torch.testing.assert_close(torch.stack(streamed, 1).sigmoid(), model(audio).sigmoid(), atol=1e-6, rtol=0)
+
+
+def change_from(audio: Tensor, t: int) -> Tensor:
+    changed = audio.clone()
+    changed[:, t:] = 1 - changed[:, t:]
+    return changed
+
+
+# Output k ends at sample (k + 1) * STRIDE, so output t // STRIDE is the first one that sees sample t.
+@pytest.mark.parametrize("t", [3968, 4095, 4096, 4097, 15_000])
+@torch.no_grad()
+def test_output_ignores_audio_after_its_end(t: int):
+    model, audio = eval_model(), noise(2, 16_000)
+    before, after = model(audio), model(change_from(audio, t))
+    assert torch.equal(before[:, : t // STRIDE], after[:, : t // STRIDE])
+
+
+# Not at 4095: the window weighs the last sample of a stride with 4e-5, too little for a safe float32 difference.
+@pytest.mark.parametrize("t", [1, 3968, 4096, 4097, 15_000])
+@torch.no_grad()
+def test_output_uses_the_audio_of_its_stride(t: int):
+    model, audio = eval_model(), noise(2, 16_000)
+    before, after = model(audio), model(change_from(audio, t))
+    assert (before[:, t // STRIDE] != after[:, t // STRIDE]).all()
+
+
+@torch.no_grad()
+def test_a_stream_starts_from_zeros():
+    assert all((t == 0).all() for t in eval_model().initial_state(2))
+
+
+@pytest.mark.parametrize(("samples", "outputs"), [(0, 0), (255, 0), (256, 1), (257, 1), (16_000, 62)])
+@torch.no_grad()
+def test_one_output_per_full_stride(samples: int, outputs: int):
+    assert eval_model()(noise(2, samples)).shape == (2, outputs)
+
+
+@torch.no_grad()
+def test_front_end_is_the_magnitude_under_a_periodic_hann_window():
+    model, audio = eval_model(), noise(1, WINDOW)
+    _, state = model.step(audio[:, :STRIDE], model.initial_state(1))
+    _, state = model.step(audio[:, STRIDE:], state)
+    n = torch.arange(WINDOW, dtype=torch.float64)
+    windowed = audio[0].double() * (0.5 - 0.5 * torch.cos(2 * math.pi * n / WINDOW))
+    angles = 2 * math.pi * torch.outer(torch.arange(257, dtype=torch.float64), n) / WINDOW
+    expected = torch.hypot(torch.cos(angles) @ windowed, torch.sin(angles) @ windowed)
+    torch.testing.assert_close(state.conv1[0, :, -1].double(), expected, atol=1e-6, rtol=0)
+
+
+@torch.no_grad()
+def test_step_leaves_its_input_state_unchanged():
+    model, audio = eval_model(), noise(2, 3 * STRIDE)
+    _, state = model.step(audio[:, :STRIDE], model.initial_state(2))
+    saved = [t.clone() for t in state]
+    first, new = model.step(audio[:, STRIDE : 2 * STRIDE], state)
+    model.step(audio[:, 2 * STRIDE :], new)
+    assert all(torch.equal(a, b) for a, b in zip(state, saved, strict=True))
+    assert not any(torch.equal(a, b) for a, b in zip(state, new, strict=True))
+    assert torch.equal(first, model.step(audio[:, STRIDE : 2 * STRIDE], state)[0])
+
+
+@pytest.mark.parametrize("samples", [STRIDE - 1, 2 * STRIDE])
+def test_step_rejects_a_chunk_that_is_not_one_stride(samples: int):
+    model = eval_model()
+    with pytest.raises(ValueError, match="256"):
+        model.step(noise(1, samples), model.initial_state(1))
+
+
+def test_gradient_reaches_every_parameter():
+    torch.manual_seed(0)
+    model = OpenVAD()
+    model(noise(4, 8000)).square().mean().backward()
+    for name, parameter in model.named_parameters():
+        assert parameter.grad is not None, name
+        assert parameter.grad.abs().max() > 1e-6, name
+
+
+def test_silence_gives_finite_outputs_and_gradients():
+    torch.manual_seed(0)
+    model = OpenVAD()
+    audio = torch.zeros(2, 8000, requires_grad=True)
+    logits = model(audio)
+    logits.square().mean().backward()
+    assert logits.isfinite().all()
+    assert model.eval()(audio).isfinite().all()
+    for name, tensor in [("audio", audio), *model.named_parameters()]:
+        assert tensor.grad is not None, name
+        assert tensor.grad.isfinite().all(), name
+
+
+def test_weights_and_one_stream_fit_the_byte_budget():
+    model = OpenVAD()
+    tensors = [*model.parameters(), *model.initial_state(1)]
+    assert all(t.dtype == torch.float32 for t in tensors)
+    assert sum(t.nbytes for t in tensors) <= 1_000_000
