@@ -13,7 +13,7 @@ from openvad.model import OpenVAD
 from openvad.weights import save_weights
 from openvad_bench_driver.digest import file_sha256
 
-from openvad_adapter_openvad import adapter, fetch, make_detector
+from openvad_adapter_openvad import _weights, adapter, fetch, make_detector
 
 
 @pytest.fixture
@@ -33,6 +33,18 @@ def test_the_pinned_file_makes_a_one_thread_detector(weights, monkeypatch):
 
     assert detector.meta()["weights_sha256"] == file_sha256(weights)
     assert torch.get_num_threads() == 1
+
+
+def test_what_is_loaded_is_what_was_hashed(weights, monkeypatch):
+    pinned, load = file_sha256(weights), _weights.load_weights
+
+    def replaced_meanwhile(path):
+        weights.write_bytes(b"another file, copied over this one while it is being loaded")
+        return load(path)
+
+    monkeypatch.setattr(_weights, "load_weights", replaced_meanwhile)
+
+    _weights.load_pinned(weights, pinned)
 
 
 @pytest.mark.parametrize("call", [make_detector, fetch])

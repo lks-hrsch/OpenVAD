@@ -168,8 +168,8 @@ def test_model_source_is_optional_and_relative_to_the_adapter(tmp_path):
 def test_only_the_openvad_row_names_a_model_source_and_it_is_the_canonical_model():
     rows = load_rows(ADAPTERS_ROOT)
     # every other row hashes what it hashed before (schedule.py's tests), so its stored runs are still found
-    assert [row.name for row in rows if row.model_source is not None] == ["openvad"]
-    row = find_row(rows, "openvad")
+    assert [row.name for row in rows if row.model_source is not None] == ["openvad-pytorch"]
+    row = find_row(rows, "openvad-pytorch")
     assert row.model_source is not None
     assert row.model_source.resolve() == ADAPTERS_ROOT.parents[1] / "inferencing" / "openvad"
     assert (row.model_source / "src" / "openvad" / "model.py").is_file()

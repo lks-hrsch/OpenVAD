@@ -105,15 +105,17 @@ check-adapters:
     #!/usr/bin/env bash
     set -euo pipefail
     export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=""
-    export OPENVAD_ADAPTER_REQUIRE_WEIGHTS=1
     for project in benchmarking/adapters/*/pyproject.toml; do
         dir=$(dirname "$project")
         echo "== $dir"
+        # weights that are not pinned yet (all zeros) cannot be required: the standard tests of that adapter skip
+        require=1
+        if grep -qx 'weights_sha256 = "0\{64\}"' "$dir/system.toml"; then require=; fi
         cmp benchmarking/adapters/_template/test_adapter.py.tmpl "$dir"/tests/*/adapter.py
         uv lock --check --project "$dir"
         uv run --locked --project "$dir" ruff check "$dir"
         uv run --locked --project "$dir" ruff format --check "$dir"
-        uv run --locked --project "$dir" pytest -rs "$dir/tests"
+        OPENVAD_ADAPTER_REQUIRE_WEIGHTS=$require uv run --locked --project "$dir" pytest -rs "$dir/tests"
     done
 
 # build Kaldi into tools/kaldi/dist and the MFA environment in tools/mfa (see tools/README.md)

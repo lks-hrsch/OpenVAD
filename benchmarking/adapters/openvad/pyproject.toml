@@ -9,6 +9,7 @@ dependencies = [
     # our own model, by path and never copied (ADR 0003); torch is named so that the CPU index below applies
     "openvad",
     "torch==2.14.1",
+    "safetensors==0.8.0",
 ]
 
 [build-system]

@@ -24,7 +24,7 @@ look-ahead, each with its upstream source.
 `just check-adapters` runs, for every adapter, the byte comparison of its standard test with the template, `uv lock --check`,
 `ruff check`, `ruff format --check` and `pytest`, each in the adapter's own environment with the single-thread variables
 set. It needs the fetched weights and is not part of `just check`. It sets `OPENVAD_ADAPTER_REQUIRE_WEIGHTS`, which turns the
-standard tests' skip for a missing weights directory into a failure; the end-sample and cut-file tests of the non-causal
+standard tests' skip for a missing weights directory into a failure (not for an adapter whose pin in `system.toml` is still all zeros: there is nothing to require yet); the end-sample and cut-file tests of the non-causal
 adapters are the only skips left.
 
 A system whose output is constant declares `constant_output: True` in `meta()`; the distinct-probability check of the

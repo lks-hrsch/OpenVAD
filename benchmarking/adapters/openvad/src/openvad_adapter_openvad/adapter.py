@@ -16,7 +16,7 @@ from ._weights import load_pinned
 WEIGHTS = "model.safetensors"
 # The SHA-256 of the checkpoint under evaluation, repeated in system.toml. Zeros: none is pinned yet.
 WEIGHTS_SHA256 = "0" * 64
-SYSTEMS: dict[str, dict] = {"openvad": {}}
+SYSTEMS: dict[str, dict] = {"openvad-pytorch": {}}
 
 
 def one_thread() -> None:

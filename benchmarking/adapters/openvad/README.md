@@ -1,6 +1,6 @@
 # openvad
 
-Our own model, the canonical PyTorch module of [`inferencing/openvad`](../../../inferencing/openvad), streamed on the CPU. It provides the row `openvad`.
+Our own model, the canonical PyTorch module of [`inferencing/openvad`](../../../inferencing/openvad), streamed on the CPU. It provides the row `openvad-pytorch`: the name says that every number of it, the speed above all, is that of the PyTorch model and not of the Rust engine.
 
 ## Upstream
 
@@ -28,9 +28,10 @@ The harness chunk is buffered, so every chunk size gives the same probabilities.
 
 No trained weights exist yet, so `weights_sha256` in `system.toml` and `WEIGHTS_SHA256` in `adapter.py` are zeros and every file is refused. To evaluate one:
 
-1. Copy `$OPENVAD_DATA_DIR/runs/<name>/model.safetensors` to `$OPENVAD_DATA_DIR/models/openvad/model.safetensors`.
-2. Run `just bench-fetch openvad`: it loads the file and stops with its SHA-256, which is not pinned yet.
-3. Write that hash into both places and commit.
+1. `sha256sum $OPENVAD_DATA_DIR/runs/<name>/model.safetensors`
+2. Write that hash into both places and commit. The hash comes first: with a file in place that is not the pinned one, a bare `just bench` plans the job and it fails.
+3. `mkdir -p $OPENVAD_DATA_DIR/models/openvad && cp $OPENVAD_DATA_DIR/runs/<name>/model.safetensors $OPENVAD_DATA_DIR/models/openvad/`
+4. `just bench-fetch openvad-pytorch` checks the file against the pin.
 
 The run id covers the weights hash, the adapter, the driver, the lock and the source of `inferencing/openvad` (`model_source` in `system.toml`), so another file or a changed model never reuses stored predictions.
 
@@ -47,14 +48,14 @@ uv run --project benchmarking/adapters/openvad ruff check benchmarking/adapters/
 uv run --project benchmarking/adapters/openvad ruff format --check benchmarking/adapters/openvad
 ```
 
-The standard tests in `tests/openvad_adapter_openvad/adapter.py` need the pinned weights and skip without them, so `just check-adapters` fails for this adapter until a checkpoint is pinned.
+The standard tests in `tests/openvad_adapter_openvad/adapter.py` need the pinned weights and skip without them; `just check-adapters` does not require them while the pin is zeros.
 The other tests make their own seeded random weights.
 
-`just bench-verify openvad` runs the driver's end-sample test (chunk sizes 512, 320 and 97) with the real weights.
+`just bench-verify openvad-pytorch` runs the driver's end-sample test (chunk sizes 512, 320 and 97) with the real weights.
 
 ## Measured
 
-Peak resident memory on 2026-12-22 (`measure_rss.sh openvad openvad 512 320`, streaming `predict` on 10 files with the lengths of `librivad-small` files, synthetic audio and seeded random weights): 253.2 MB at chunk 512, 239.9 MB at chunk 320.
+Peak resident memory on 2026-12-22 (`measure_rss.sh openvad openvad-pytorch 512 320`, streaming `predict` on 10 files with the lengths of `librivad-small` files, synthetic audio and seeded random weights): 253.2 MB at chunk 512, 239.9 MB at chunk 320.
 `peak_rss_mb` is 310 MB; measure again with the first trained checkpoint.
 Both values were taken while a benchmark campaign loaded the machine; this affects time, not memory.
 

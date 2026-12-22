@@ -72,6 +72,11 @@ def test_reset_starts_the_next_file_fresh(model):
     assert stream_file(detector, noise(), RATE, 512, True) == first
 
 
+def test_a_chunk_that_is_not_float32_is_refused(model):
+    with pytest.raises(TypeError, match="float32, not float64"):
+        OpenVadDetector(model, "ab" * 32).push(np.zeros(320))
+
+
 def test_another_sample_rate_is_refused(model):
     with pytest.raises(ValueError, match="16000"):
         OpenVadDetector(model, "ab" * 32).reset(8_000)

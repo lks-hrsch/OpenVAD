@@ -29,6 +29,8 @@ class OpenVadDetector:
         self._consumed = 0
 
     def push(self, chunk: np.ndarray) -> list[tuple[int, float]]:
+        if chunk.dtype != np.float32:
+            raise TypeError(f"a chunk is float32, not {chunk.dtype}")
         self._buffer = np.concatenate([self._buffer, chunk])  # a copy: the chunk is read-only
         pairs = []
         while len(self._buffer) >= STRIDE:
@@ -44,7 +46,7 @@ class OpenVadDetector:
 
     def meta(self) -> dict:
         return {
-            "system": "openvad",
+            "system": "openvad-pytorch",
             "version": VERSION,
             "weights_sha256": self._weights_sha256,
             "runtime": f"openvad {metadata.version('openvad')}, torch {torch.__version__}",

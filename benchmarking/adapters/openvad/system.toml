@@ -16,5 +16,5 @@ module = "openvad_adapter_openvad"
 model_source = "../../../inferencing/openvad"
 
 [[row]]
-name = "openvad"
+name = "openvad-pytorch"
 variant = {}
