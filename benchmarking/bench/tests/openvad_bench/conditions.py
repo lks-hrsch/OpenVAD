@@ -148,7 +148,7 @@ def test_tel5_takes_the_law_of_tel(monkeypatch, setting):
 @pytest.mark.parametrize("setting", ["A", "mu", None])
 def test_tel5_without_loss_is_tel_bit_for_bit(monkeypatch, setting):
     monkeypatch.setattr(conditions, "TEL_LAW", setting)
-    x = np.tile(audio(), 10)[:-1]  # 2 s, an odd length
+    x = np.tile(audio(), 50)[:-1]  # an odd length; 10 s, because 9 % of the files of 2 s lose nothing
     for file_id in ("f/1", "f/2"):
         assert render(x, "tel5", file_id).tobytes() != render(x, "tel", file_id).tobytes()
     monkeypatch.setattr(packet_loss, "draw_mean_burst", lambda rate, rng: 1.4)  # 0.0 has no fit
