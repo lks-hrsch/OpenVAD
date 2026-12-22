@@ -5,17 +5,22 @@
 
 import pickle
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
 import pytest
 from torch.utils.data import DataLoader
 
-from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
+from openvad_train.dataset.conceal import silent_frames
+from openvad_train.dataset.narrowband import apply_narrowband, eval_seed, label_shift_samples
+from openvad_train.dataset.packet_loss import apply_channel, draw_loss
 from openvad_train.train.data import SEGMENT, STRIDE, EpochBatches, SmallSegments, frame_targets
+from openvad_train.train.line import apply_line
 
 
 FRAMES = 250
+LINE: dict[str, Any] = {"gain_db": (-8, 0), "line_noise": (-66, -54), "low_pass": (3300, 3500)}
 
 
 def write_cache(folder: Path, split: str, rows: list[tuple[str, str, np.ndarray, np.ndarray]]) -> Path:
@@ -127,6 +132,120 @@ def test_a_train_sample_draws_only_from_seed_epoch_and_index(tmp_path: Path) -> 
     assert processed_crops > 0  # otherwise the order of the draws would not show
 
 
+def test_packet_loss_changes_only_the_lost_packets_and_masks_their_silence(tmp_path: Path) -> None:
+    bands = ("wide", "narrow_leg", "narrow_native")
+    labels = [np.random.default_rng(i).integers(0, 2, 600).astype(np.uint8) for i in range(len(bands))]
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), labels[i]) for i, b in enumerate(bands)])
+    plain = SmallSegments(cache, "train", seed=7)
+    lossy = SmallSegments(cache, "train", seed=7, packet_loss=True)
+    reach = 64 + label_shift_samples()  # the 4 ms cross-fade after a gap, and the lag of the narrowband step
+    centres = (np.arange(FRAMES) * STRIDE + STRIDE // 2) // 160  # the 10 ms frame that gives a target
+    seen, masked, kept = set(), set(), set()
+    for key in range(60 * len(bands)):
+        epoch, index = divmod(key, len(bands))
+        rng = np.random.default_rng([7, epoch, index])
+        rng.integers(200 + 1)  # the crop
+        rng.random(2)  # the narrowband decision and the law
+        lost = draw_loss(200, rng) & (bands[index] != "narrow_native")
+        (audio, targets), (expected, expected_targets) = lossy[key], plain[key]
+        silent = silent_frames(lost)[centres]
+        assert targets.tolist() == np.where(silent, 2, expected_targets).tolist()
+        masked |= {bands[index]} if silent.any() else set()
+        kept |= {bands[index]} if (lost[centres // 2] & ~silent).any() else set()
+        # Equal audio everywhere else means the same crop, narrowband decision and law; no loss means the same bytes.
+        reached = np.convolve(np.repeat(lost, 320), np.ones(reach + 1))[:SEGMENT] > 0
+        assert audio.numpy()[~reached].tobytes() == expected.numpy()[~reached].tobytes()
+        assert bool((audio != expected).any()) == bool(lost.any())
+        seen.add((bands[index], bool(lost.any())))
+    assert len(seen) == 5  # with and without a loss in both bands that can have one, and never in real calls
+    assert masked == kept == {"wide", "narrow_leg"}
+
+
+def test_packet_loss_in_a_short_row_keeps_its_padding_masked(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "train", [("a", "narrow_leg", noisy(30_000), ones(30_000))])
+    plain = SmallSegments(cache, "train", seed=0)
+    lossy = SmallSegments(cache, "train", seed=0, packet_loss=True)
+    masked = 0
+    for epoch in range(60):
+        targets, expected = lossy[epoch][1].numpy(), plain[epoch][1].numpy()
+        assert expected.tolist() == [1] * 117 + [2] * 133  # the centre of frame 117 is sample 30 080
+        assert set(targets[targets != expected]) <= {2}
+        masked += int((targets != expected).sum())
+    assert masked > 0
+
+
+@pytest.mark.parametrize("packet_loss", [False, True])
+def test_the_line_settings_draw_nothing_from_the_stream_of_a_sample(tmp_path: Path, packet_loss: bool) -> None:
+    bands = ("wide", "narrow_leg", "narrow_native")
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
+    plain = SmallSegments(cache, "train", seed=7, packet_loss=packet_loss)
+    # A gain of 0 dB and a noise far below the last bit change no sample, so any other draw would show.
+    silent = SmallSegments(cache, "train", 7, packet_loss=packet_loss, gain_db=(0, 0), line_noise=(-400, -400))
+    line = SmallSegments(cache, "train", seed=7, packet_loss=packet_loss, **LINE)
+    channel = apply_channel if packet_loss else apply_narrowband
+    narrowed = set()
+    for key in range(24 * len(bands)):
+        epoch, index = divmod(key, len(bands))
+        assert silent[key][0].numpy().tobytes() == plain[key][0].numpy().tobytes()
+        rng = np.random.default_rng([7, epoch, index])
+        start = 160 * int(rng.integers(200 + 1))
+        audio = as_float(noisy(96_000, index)[start : start + SEGMENT])
+        if bands[index] != "narrow_native":
+            same = np.random.default_rng([7, epoch, index])
+            same.integers(200 + 1)
+            narrow = apply_narrowband(audio, bands[index], same) is not audio  # the channel's own decision
+            audio = apply_line(audio, narrow, np.random.default_rng([7, epoch, index, 1]), **LINE)
+            narrowed.add((bands[index], narrow))
+        expected = channel(audio, bands[index], rng)
+        expected = expected[0] if isinstance(expected, tuple) else expected  # `apply_channel` adds the silent frames
+        assert line[key][0].numpy().tobytes() == expected.tobytes()
+        assert line[key][1].tolist() == plain[key][1].tolist()
+    assert len(narrowed) == 3
+
+
+def test_without_the_phone_line_every_sample_is_the_raw_crop_of_the_same_key(tmp_path: Path) -> None:
+    bands = ("wide", "narrow_leg", "narrow_native")
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
+    plain, bare = SmallSegments(cache, "train", seed=7), SmallSegments(cache, "train", seed=7, phone_line=False)
+    changed = set()
+    for key in range(8 * len(bands)):
+        epoch, index = divmod(key, len(bands))
+        start = 160 * int(np.random.default_rng([7, epoch, index]).integers(200 + 1))
+        crop = as_float(noisy(96_000, index)[start : start + SEGMENT])
+        assert bare[key][0].numpy().tobytes() == crop.tobytes()
+        assert bare[key][1].tolist() == plain[key][1].tolist()
+        if plain[key][0].numpy().tobytes() != crop.tobytes():
+            changed.add(bands[index])
+    assert changed == {"wide", "narrow_leg"}  # otherwise the option would have had nothing to leave out
+
+
+@pytest.mark.parametrize("option", [{"packet_loss": True}, *({key: value} for key, value in LINE.items())])
+def test_what_needs_the_phone_line_is_refused_without_it(tmp_path: Path, option: dict) -> None:
+    cache = write_cache(tmp_path, "train", [("a", "wide", noisy(1600), ones(1600))])
+    with pytest.raises(ValueError, match="need the phone line"):
+        SmallSegments(cache, "train", seed=0, phone_line=False, **option)
+
+
+def test_validation_keeps_its_phone_line(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "validation", [("a", "wide", noisy(1600), ones(1600))])
+    with pytest.raises(ValueError, match="validation keeps its phone line"):
+        SmallSegments(cache, "validation", seed=0, phone_line=False)
+
+
+def test_real_calls_keep_their_level_and_line(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "train", [("a", "narrow_native", noisy(96_000), ones(96_000))])
+    plain, line = SmallSegments(cache, "train", seed=7), SmallSegments(cache, "train", seed=7, **LINE)
+    for epoch in range(8):
+        assert line[epoch][0].numpy().tobytes() == plain[epoch][0].numpy().tobytes()
+
+
+@pytest.mark.parametrize("option", [{"packet_loss": True}, *({key: value} for key, value in LINE.items())])
+def test_validation_takes_no_packet_loss_and_no_line_setting(tmp_path: Path, option: dict) -> None:
+    cache = write_cache(tmp_path, "validation", [("a", "wide", noisy(1600), ones(1600))])
+    with pytest.raises(ValueError, match="train split only"):
+        SmallSegments(cache, "validation", seed=0, **option)
+
+
 def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path) -> None:
     pcm = noisy(80_000)
     ids = [f"v{i}" for i in range(12)]
@@ -143,10 +262,11 @@ def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path
     assert 0 < processed < len(ids)  # both kinds of draw were seen
 
 
-def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True}, LINE])
+def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path, options: dict) -> None:
     rows = [(f"s{i}", "wide" if i % 2 else "narrow_leg", noisy(70_000, i), ones(70_000)) for i in range(6)]
     cache = write_cache(tmp_path, "train", rows)
-    dataset = SmallSegments(cache, "train", seed=1)
+    dataset = SmallSegments(cache, "train", seed=1, **options)
     batches = EpochBatches(len(dataset), batch_size=3, seed=1, steps=4)
     expected = [[dataset[key] for key in keys] for keys in batches]  # opens the memmap before the dataset is pickled
     assert len(pickle.dumps(dataset)) < (cache / "train.pcm").stat().st_size  # the pickle does not carry the audio

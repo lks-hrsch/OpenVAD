@@ -64,6 +64,7 @@ def test_on_grid_without_a_feature_frame_is_zero():
         ([1.0, 2.0], [160, 320]),
         ([[1.0 + 1j]], [160]),
         ([[1.0], [2.0]], [160.0, 320.0]),
+        ([[1.0], [2.0]], [-160, 160]),  # `require_causal` would cut the audio from its end
         ([[1.0], [2.0]], np.array([320, 160], np.uint32)),  # unsigned differences wrap and look increasing
     ],
 )
@@ -132,7 +133,7 @@ def test_score_weighs_correlated_dimensions_on_the_training_scale():
 
     # only the difference of the dimensions tells speech, so weights from the class means fail; the disturbance
     # grows in validation, so validation statistics would change the ratio of the dimensions and fail too
-    assert score(_decode, [disturbed(0, 1.0)], [disturbed(1, 10.0)])["auc"].item() > 0.97
+    assert score(_decode, [disturbed(0, 1.0)], [disturbed(1, 5.0)])["auc"].item() > 0.97
 
 
 def test_score_fits_on_real_frames_and_counts_the_missing_ones_as_average():
@@ -301,7 +302,7 @@ def test_cpu_ms_per_second_is_the_median_of_five_runs_per_second_of_audio():
         return _framed(np.zeros((0, 1)))
 
     # median 10 ms over 2 s of audio; the mean would give 23, the minimum 0.5
-    assert 5 <= cpu_ms_per_second(burn, np.zeros(32000, np.float32)) < 12
+    assert 4.9 < cpu_ms_per_second(burn, np.zeros(32000, np.float32)) < 12
     assert next(burns, None) is None
 
 

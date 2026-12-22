@@ -922,7 +922,7 @@ def render_markdown(
         "Scored on the raw speech_prob at the threshold in the Threshold column; intervals are 95% bootstrap intervals "
         f"over units ({resamples:,} resamples, seed {bootstrap.SEED}).",
     ]
-    narrowband = DATASETS[dataset].condition in ("8k", "tel")  # the 2:1 resampler's delay only exists there
+    narrowband = DATASETS[dataset].condition in ("8k", "tel", "tel5")  # the 2:1 resampler's delay only exists there
     rate = DATASETS[dataset].rate  # what a chunk's samples are counted at
     lines += _frame_metric_table(overall, narrowband=narrowband, rate=rate)
     lines += ["", "## Onset and offset delays"]

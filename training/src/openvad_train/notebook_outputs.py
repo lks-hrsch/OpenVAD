@@ -12,19 +12,23 @@ import sys
 from pathlib import Path
 
 
-def _keeps_something(cell: dict) -> bool:
+def _cell_keeps_something(cell: dict) -> bool:
     return bool(cell.get("outputs") or cell.get("attachments")) or cell.get("execution_count") is not None
 
 
-def main(argv: list[str]) -> int:
+def _keeps_something(notebook: dict) -> bool:
     # ["cells"], not .get: a notebook of a format this cannot read must fail, not pass as clean.
-    found = [name for name in argv if any(map(_keeps_something, json.loads(Path(name).read_bytes())["cells"]))]
+    return any(map(_cell_keeps_something, notebook["cells"])) or "widgets" in notebook.get("metadata", {})
+
+
+def main(argv: list[str]) -> int:
+    found = [name for name in argv if _keeps_something(json.loads(Path(name).read_bytes()))]
     for name in found:
-        print(f"{name}: has outputs, execution counts or attachments")
+        print(f"{name}: has outputs, execution counts, attachments or widget state")
     if found:
         print(
             "clear with: uv run --group notebooks jupyter nbconvert --clear-output --inplace FILE"
-            " (remove attachments by hand)"
+            " (remove attachments and metadata.widgets by hand)"
         )
     return 1 if found else 0
 

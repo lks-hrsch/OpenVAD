@@ -13,6 +13,10 @@ Open weights alone do not make a VAD reproducible: Silero VAD and TEN VAD publis
 - OpenVAD is a fully reproducible VAD: public data with documented labels, documented architecture, open training code and published weights.
   OpenVAD's own weights are published; datasets and third-party weights are never redistributed ([0024](0024-training-data-licence-policy.md)) (owner, 2026-11-04).
 - Three research questions: (1) training data and labels, (2) model design and efficiency on CPU, (3) evaluation and generalisation against the reference VADs of [0003](0003-isolated-benchmark-adapters.md) on the benchmarks of [0020](0020-evaluation-benchmarks.md).
+- One hypothesis per research question, written before the first training result (owner, 2026-12-22):
+  1. Training with the simulated phone line (8 kHz, G.711 and packet loss) gives a higher F1 on the telephone benchmarks than training without it. It holds only if the real calls (Simsamu, the CallHome rows of the test set, and Fearless Steps once it is scored) and the simulated telephone conditions (`tel` and `tel5`) both improve: the mean difference over the benchmarks of each group has a 95 % interval above 0.
+  2. The engine needs less time per second of audio than Silero VAD 6.3 on ONNX Runtime, both on one thread, at an F1 within 0.02 of it.
+  3. From 16 kHz to telephone audio, OpenVAD loses less F1 than each causal reference VAD.
 - Causal, frame-wise streaming.
 - Training in PyTorch; inference hand-written in Rust (weights as safetensors, no ONNX Runtime, see [0001](0001-no-onnx-in-engine.md) and [0002](0002-safetensors-weights.md)), with parity tests against PyTorch and Python bindings via PyO3; no C API.
 - Optimisation, quantisation and a native 8 kHz model are optional extensions.

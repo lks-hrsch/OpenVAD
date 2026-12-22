@@ -26,7 +26,7 @@ from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME
 
 
 MASKED = 2
-L2 = 1e-4  # on the mean loss: small beside the data term, and keeps the weights of separable data finite
+L2 = 1e-2  # on the mean loss: at 1e-4 a representation with 514 dimensions over-fits the train clips, -0.05 AUC
 THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")
 
 
@@ -44,7 +44,7 @@ class Labelled(Protocol):
 @dataclass(frozen=True)
 class Features:
     values: np.ndarray  # (frames, dims), real and finite
-    ends: np.ndarray  # (frames,) signed int, increasing: samples needed before the frame exists, look-ahead included
+    ends: np.ndarray  # (frames,) signed int, positive, increasing: samples a frame needs, look-ahead included
 
     def __post_init__(self) -> None:
         if not (
@@ -52,10 +52,10 @@ class Features:
             and not np.iscomplexobj(self.values)
             and self.ends.shape == (len(self.values),)
             and np.issubdtype(self.ends.dtype, np.signedinteger)
-            and np.all(np.diff(self.ends) > 0)
+            and np.all(np.diff(self.ends, prepend=0) > 0)
             and np.isfinite(self.values).all()
         ):
-            raise ValueError("features need real, finite (frames, dims) values and an increasing signed int end each")
+            raise ValueError("features need real, finite (frames, dims) values with positive, increasing signed ends")
 
 
 Represent = Callable[[np.ndarray], Features]
@@ -151,7 +151,8 @@ def require_causal(represent: Represent, audio: np.ndarray) -> None:
     """Check what `ends` claims: replace the audio from sample t on, by loud noise and by silence, and the frames
     with `ends <= t` must stay as they were.
 
-    Raises `ValueError` naming the first frame that saw the future.
+    Raises `ValueError` naming the first frame that saw the future. The length of the clip stays the same, so a
+    representation that uses it, such as a frame's relative position, is not caught.
     """
     features = represent(audio.copy())
     inside = features.ends[features.ends < len(audio)]  # a later end claims the whole clip, which cannot be wrong

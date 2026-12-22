@@ -17,7 +17,7 @@ This record holds the channel chain.
 ### Chain per sample
 
 [0018](0018-datasets.md#sources-and-treatment) sets which sources pass through this chain: the augmented ones. As-is sources skip the stored chain.
-Everything stored is 16 kHz (owner, 2026-11-06); nothing is stored at 8 kHz. The narrowband step runs at train time.
+Everything stored is 16 kHz (owner, 2026-11-06); nothing is stored at 8 kHz. The narrowband step and packet loss run at train time.
 The probabilities and ranges below are placeholders the owner may correct at the checkpoint of the [dataset construction spec](../spec/dataset-construction.md).
 
 Stored chain:
@@ -57,6 +57,31 @@ Train-time narrowband (owner, 2026-11-06):
 - Validation and test draw with a seed derived from `sample_id`, so scoring is repeatable. The scoring conditions are in [0020](0020-evaluation-benchmarks.md).
 - Decimator and interpolator together delay 4.125 ms at 67 taps, which rounds to 0 on the 10 ms grid. The transform computes the shift from the coefficients, and a test asserts the result.
 
+A training can leave the narrowband step out for every sample (`--no-phone-line`, off by default) to be compared with one that has it (proposed). Rows with a stored codec leg keep it, and `narrow_leg` rows keep the narrow band of theirs, so the comparison is about the train-time step and not about every trace of a telephone. Validation keeps the step. Packet loss and the line settings below need it, so each of them is refused together with `--no-phone-line`.
+
+Train-time packet loss (proposed):
+
+- For a training with packet loss (`packet_loss=True`, off by default), the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
+- Packets are 20 ms. The loss pattern is a two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one. Each sample draws its rate and its mean burst length (owner, 2026-12-22):
+
+  | Number | Value | Basis |
+  | --- | --- | --- |
+  | Samples that draw no loss | 50% | measured: 49.5% of Skype calls lose at most 0.05% (Jiang et al. 2016), 44% of the video traces to homes lose nothing (Ellis et al. 2014) |
+  | Loss rates | 1, 3, 5, 10, 20% | design choice, covering the measured range |
+  | Their shares among the samples that draw a loss | 35, 25, 20, 12, 8% | chosen so that 20% of all samples draw a rate above 3% and 10% one above 8%, as published for the loss in Google Duo calls (2020), late packets included; the split between 1 and 3% and between 10 and 20% is a design choice |
+  | Short bursts | 1.4 packets on average | measured: 1.37 in the Teams clips without a burst above 120 ms (Diener et al. 2022), about 1.4 (Ellis et al. 2014), 1.1 to 1.8 (Jiang and Schulzrinne 2000) |
+  | Long bursts | 4.5 packets on average | measured in a selected subset: 4.55 in the Teams clips with a burst above 320 ms (Diener et al. 2022) |
+  | Short against long | 90 to 10% of the samples that draw a loss | design choice; that long bursts are rare is measured (99% of the bursts have at most 4 packets, Ellis et al. 2014) |
+
+  A 4 s sample has only 200 packets, so 56% of them lose nothing, 23% lose more than 3% and 9% more than 8%.
+  The sources are Internet calls, probes and video; no measurement of SIP trunks was found.
+- Loss sits on the last leg only: on the 8 kHz signal after G.711 and before interpolation for a sample on the narrowband path, on the 16 kHz signal for a `wide` sample that stays wideband. `narrow_native` samples are real calls and are not touched.
+- Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
+- Training, and only training, ignores the frames that concealment fills with silence, from 60 ms into a gap on and before the first received packet (owner, 2026-12-22). `apply_channel` returns them; every other concealed frame keeps its label ([0022](0022-frame-labels.md#channel-effects)).
+- Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)), whose rate of 5% is a design choice (proposed).
+
+Train-time line settings (proposed): a training can add a gain, line noise and a low-pass in front of the narrowband step (`apply_line` in `openvad_train.train.line`). All three are off by default, and none touches `narrow_native`, validation or test. The gain applies to every other sample, also to a `wide` one that skips the narrowband step; line noise and low-pass apply only on the narrowband path. A gain without line noise turns more of a quiet background into digital silence in G.711, so the two belong together.
+
 ### Tools
 
 - G.711 is a numpy lookup table in `training/`. The engine has no user for it, so it stays out of `openvad-core`, which ships in the wheel.
@@ -87,9 +112,16 @@ Train-time narrowband (owner, 2026-11-06):
 
 ## Deferred
 
-- Packet loss, with PLC, DTX and CNG (owner, 2026-11-06, for packet loss). DTX and CNG need per-frame flags from the codec bitstream that are unverified through ffmpeg (proposed). Its design, not part of v1:
-  - lossless in 50% of the samples, otherwise a loss rate drawn from {1, 3, 5, 10, 20}%, in bursts (Gilbert-Elliott model), decoded with each codec's own PLC;
-  - loss hits mainly the caller leg, the G.711 leg only a little;
-  - open there: who provides PLC for the G.711 leg while the ITU-T STL stays outside the repo, and whether ffmpeg exposes each codec's own PLC for AMR-NB, AMR-WB and G.722.
+- Packet loss on the caller leg (proposed): that leg's codec is part of the stored audio, so loss there needs a rebuild.
+- Each codec's own packet-loss concealment. Whether ffmpeg exposes it for AMR-NB, AMR-WB and G.722 is open.
+- DTX and CNG: they need per-frame flags from the codec bitstream that are unverified through ffmpeg (proposed).
 - A real-channel test set recorded through the production SIP path.
 - Echo of the bot's prompt for barge-in.
+
+## References
+
+- Jiang et al. 2016, VIA: Improving Internet Telephony Call Quality Using Predictive Relay Selection: <https://www.cs.cmu.edu/~junchenj/via.pdf>; the 49.5% is read from its Figure 2b
+- Ellis et al. 2014, A two-level Markov model for packet loss in UDP/IP-based real-time video applications targeting residential users: <https://eprints.gla.ac.uk/95639/1/95639.pdf>; the mean burst is estimated from its Figure 3
+- Google 2020, Improving Audio Quality in Duo with WaveNetEQ: <https://research.google/blog/improving-audio-quality-in-duo-with-waveneteq/>
+- Diener et al. 2022, INTERSPEECH 2022 Audio Deep Packet Loss Concealment Challenge (arXiv 2204.05222); the burst lengths are computed from the loss flags of its blind set, which is stratified and so biased towards long bursts
+- Jiang and Schulzrinne 2000, Modeling of Packet Loss and Delay and Their Effect on Real-Time Multimedia Service Quality: <https://www.cs.columbia.edu/~hgs/papers/Jian0006_Modeling.pdf>

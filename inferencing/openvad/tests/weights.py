@@ -12,8 +12,9 @@ from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from torch import Tensor
 
-from openvad.model import STRIDE, OpenVAD
-from openvad.weights import load_weights, save_weights
+from openvad import weights
+from openvad.model import BACKBONES, REPRESENTATIONS, OpenVAD
+from openvad.weights import load_weights, parameter_count, save_weights
 
 
 # The contract with the Rust engine, as in docs/project/spec/model-weights.md.
@@ -29,7 +30,14 @@ SHAPES = {
     "head.weight": (1, 64),
     "head.bias": (1,),
 }
-METADATA = {"format_version": "1", "window": "512", "stride": "256", "sample_rate": "16000"}
+METADATA = {
+    "format_version": "1",
+    "window": "512",
+    "stride": "256",
+    "sample_rate": "16000",
+    "representation": "stft",
+    "backbone": "gru",
+}
 
 
 def trained_model() -> OpenVAD:
@@ -53,20 +61,14 @@ def test_file_holds_the_documented_tensors_and_metadata(tmp_path: Path):
         assert file.metadata() == METADATA
 
 
-@torch.no_grad()
-def test_loaded_model_matches_the_unfolded_model(tmp_path: Path):
-    with torch.enable_grad():
-        model = trained_model()
-    save_weights(model, tmp_path / "w.safetensors")
-    loaded = load_weights(tmp_path / "w.safetensors")
+def test_loaded_model_matches_the_unfolded_model(exported, layers, assert_parity):
+    model = trained_model()
+    loaded = exported(model)
     assert not any(module.training for module in loaded.modules())
-    audio = 0.1 * torch.randn(3, 16_000)
-    expected = model.eval()(audio).sigmoid()
-    torch.testing.assert_close(loaded(audio).sigmoid(), expected, atol=1e-6, rtol=0)
-    state = loaded.initial_state(3)
-    for k in range(expected.shape[1]):
-        logits, state = loaded.step(audio[:, k * STRIDE : (k + 1) * STRIDE], state)
-        torch.testing.assert_close(logits.sigmoid(), expected[:, k], atol=1e-6, rtol=0)
+    audio = 0.1 * torch.randn(3, 16_000, generator=torch.Generator().manual_seed(1))
+    expected = layers(model.eval(), audio)
+    assert_parity(layers(loaded, audio), expected)
+    assert_parity(layers(loaded, audio, stream=True), expected)
 
 
 def test_each_folded_value_is_rounded_once(tmp_path: Path):
@@ -110,6 +112,13 @@ def test_a_folded_tensor_that_is_not_finite_is_not_saved(tmp_path: Path):
     assert not (tmp_path / "w.safetensors").exists()
 
 
+def test_a_header_that_outgrows_its_room_is_not_saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(weights.METADATA, "note", "\N{LATIN SMALL LETTER U WITH DIAERESIS}" * 8)  # JSON escapes it
+    with pytest.raises(ValueError, match="header"):
+        save_weights(OpenVAD(), tmp_path / "w.safetensors")
+    assert not (tmp_path / "w.safetensors").exists()
+
+
 def without_a_tensor(tensors: dict[str, Tensor], metadata: dict[str, str]):
     del tensors["conv2.conv.bias"]
 
@@ -138,6 +147,14 @@ def without_metadata(tensors: dict[str, Tensor], metadata: dict[str, str]):
     metadata.clear()
 
 
+def with_an_unknown_backbone(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    metadata["backbone"] = "mamba"
+
+
+def with_the_backbone_of_another_file(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    metadata["backbone"] = "lstm"
+
+
 @pytest.mark.parametrize(
     ("change", "error", "message"),
     [
@@ -145,9 +162,11 @@ def without_metadata(tensors: dict[str, Tensor], metadata: dict[str, str]):
         (with_another_tensor, RuntimeError, r"Unexpected key.*conv1\.norm\.weight"),
         (with_another_shape, RuntimeError, r"size mismatch for head\.weight"),
         (with_another_dtype, ValueError, r"head\.bias"),
-        (with_another_version, ValueError, "format_version"),
-        (with_another_stride, ValueError, "stride"),
-        (without_metadata, ValueError, "format_version"),
+        (with_another_version, ValueError, r"metadata is .*'format_version': '2'"),
+        (with_another_stride, ValueError, r"metadata is .*'stride': '128'"),
+        (without_metadata, ValueError, r"metadata is (None|\{\}),"),
+        (with_an_unknown_backbone, ValueError, r"backbone .*'mamba'"),
+        (with_the_backbone_of_another_file, RuntimeError, r"Missing key.*lstm\."),
     ],
 )
 def test_load_rejects_a_file_outside_the_format(
@@ -163,3 +182,68 @@ def test_load_rejects_a_file_outside_the_format(
     save_file(tensors, path, metadata)
     with pytest.raises(error, match=message):
         load_weights(path)
+
+
+@pytest.mark.parametrize("representation", REPRESENTATIONS)
+@pytest.mark.parametrize("backbone", BACKBONES)
+def test_every_variant_is_saved_and_loaded(tmp_path: Path, representation: str, backbone: str, layers, assert_parity):
+    torch.manual_seed(0)
+    model = OpenVAD(representation, backbone)
+    audio = 0.1 * torch.randn(2, 16_000)
+    with torch.no_grad():
+        model(audio)  # running statistics that are not the defaults
+    save_weights(model, tmp_path / "w.safetensors")
+    loaded = load_weights(tmp_path / "w.safetensors")
+    assert (loaded.representation, loaded.backbone) == (representation, backbone)
+    with safe_open(tmp_path / "w.safetensors", framework="pt") as file:
+        assert file.metadata() == {**METADATA, "representation": representation, "backbone": backbone}
+    # The output only: the unfolded model is no reference of the engine, and per layer the logarithms exceed the limit
+    # at the first convolution (ADR 0002, open question).
+    assert_parity({"head": layers(loaded, audio)["head"]}, {"head": layers(model.eval(), audio)["head"]})
+
+
+# Parameters and float32 state bytes of the three backbones on 257 bins, as counted by notebook 08.
+@pytest.mark.parametrize(
+    ("backbone", "parameters", "state_bytes"), [("conv", 86_529, 10_248), ("gru", 86_785, 3848), ("lstm", 95_105, 4104)]
+)
+def test_each_backbone_has_the_counts_of_notebook_08(tmp_path: Path, backbone: str, parameters: int, state_bytes: int):
+    save_weights(OpenVAD(backbone=backbone), tmp_path / "w.safetensors")
+    model = load_weights(tmp_path / "w.safetensors")
+    assert sum(p.numel() for p in model.parameters()) == parameters
+    assert parameter_count(OpenVAD(backbone=backbone)) == parameters
+    assert sum(t.nbytes for t in model.initial_state(1)) == state_bytes
+
+
+@pytest.mark.parametrize(
+    ("backbone", "shapes"),
+    [
+        (
+            "conv",
+            {f"conv{i}.conv.weight": (64, 257 if i == 1 else 64, 3) for i in range(1, 5)}
+            | {f"conv{i}.conv.bias": (64,) for i in range(1, 5)}
+            | {"head.weight": (1, 64), "head.bias": (1,)},
+        ),
+        (
+            "lstm",
+            {name: shape for name, shape in SHAPES.items() if not name.startswith("gru.")}
+            | {"lstm.weight_ih_l0": (256, 64), "lstm.weight_hh_l0": (256, 64)}
+            | {"lstm.bias_ih_l0": (256,), "lstm.bias_hh_l0": (256,)},
+        ),
+    ],
+)
+def test_file_of_another_backbone_holds_the_documented_tensors(tmp_path: Path, backbone: str, shapes: dict):
+    save_weights(OpenVAD(backbone=backbone), tmp_path / "w.safetensors")
+    assert {name: tuple(t.shape) for name, t in load_file(tmp_path / "w.safetensors").items()} == shapes
+
+
+def test_file_of_pcen_holds_its_four_parameters_per_band(tmp_path: Path):
+    model = OpenVAD("pcen")
+    with torch.no_grad():
+        model.pcen.log_delta.copy_(torch.linspace(-1, 1, 40))
+    save_weights(model, tmp_path / "w.safetensors")
+    tensors = load_file(tmp_path / "w.safetensors")
+    assert {name: tuple(t.shape) for name, t in tensors.items() if name.startswith("pcen.")} == {
+        f"pcen.log_{name}": (40,) for name in ("s", "alpha", "delta", "root")
+    }
+    assert torch.equal(load_weights(tmp_path / "w.safetensors").pcen.log_delta, model.pcen.log_delta)
+    assert parameter_count(model) == parameter_count(OpenVAD("log_mel")) + 4 * 40
