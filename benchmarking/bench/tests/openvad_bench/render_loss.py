@@ -88,6 +88,13 @@ def test_non_finite_audio_is_an_error_short_or_long(n, bad):
         render_loss.render(x, "A", np.zeros(-(-n // PACKET), bool))
 
 
+@pytest.mark.parametrize("n", [40, SECOND])
+@pytest.mark.parametrize("law", ["none", "a", ""])
+def test_an_unknown_law_is_an_error_short_or_long(n, law):
+    with pytest.raises(ValueError, match="unknown law"):
+        render_loss.render(voiced(n), law, np.zeros(-(-n // PACKET), bool))
+
+
 def test_the_input_is_not_modified():
     x = voiced()
     before = x.copy()

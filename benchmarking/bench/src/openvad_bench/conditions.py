@@ -62,16 +62,16 @@ def law_of(condition: str, file_id: str) -> str:
     return TEL_LAW
 
 
-def render(audio: np.ndarray, condition: str, file_id: str) -> np.ndarray:
+def render(audio: np.ndarray, condition: str, file_id: str, lost: np.ndarray | None = None) -> np.ndarray:
     """The `condition` render of `audio`, aligned to it: a new float32 array of the input's length.
 
     `law_of` runs first, so an unknown condition or law setting is an error for short audio too. The rule is
-    `render.render`, for `tel5` `render_loss.render` with the file's own loss pattern.
+    `render.render`, for `tel5` `render_loss.render` with the loss pattern `lost`, which no other condition takes.
     """
     law = law_of(condition, file_id)
-    if condition == "tel5":
-        return render_loss.render(audio, law, render_loss.lost_packets(file_id, len(audio)))
-    return render_rule.render(audio, law)
+    if (lost is not None) != (condition == "tel5"):
+        raise ValueError(f"{file_id}: a loss pattern is wanted exactly for tel5, the condition is {condition}")
+    return render_rule.render(audio, law) if lost is None else render_loss.render(audio, law, lost)
 
 
 def openvad_rs_version() -> str:
@@ -95,7 +95,7 @@ def condition_digest(base: str, condition: str) -> str:
     ignores the law setting, which has no meaning for that render.
     """
     # law_of validates the condition and the fixed law; `base` is a dummy file id, the per-file mix is handled here
-    law = f"mix{narrowband._P_ALAW}" if condition != "8k" and TEL_LAW is None else law_of(condition, base)
+    law = f"mix{narrowband._P_ALAW}" if condition in ("tel", "tel5") and TEL_LAW is None else law_of(condition, base)
     manifest = prepared_dir(base) / "manifest.parquet"
     if not manifest.is_file():
         raise FileNotFoundError(f"{manifest} is missing: run `just bench-prepare {base}` first")
@@ -137,9 +137,11 @@ def _render_item(job: tuple[str, str, dict]) -> Built:
         raise ValueError(f"{path}: the base audio differs from the manifest; run: just bench-prepare {base}")
     file_id = row["file_id"]
     record = {k: v for k, v in row.items() if k not in FILLED} | {"law": law_of(condition, file_id)}
+    lost = None
     if condition == "tel5":
-        record["lost_share"] = float(render_loss.lost_packets(file_id, len(audio)).mean())
-    return Built(audio=render(audio, condition, file_id), record=record)  # the labels are copied, not made
+        lost = render_loss.lost_packets(file_id, len(audio))  # drawn once: the column is about the audio's own pattern
+        record["lost_share"] = float(lost.mean()) if lost.size else 0.0
+    return Built(audio=render(audio, condition, file_id, lost), record=record)  # the labels are copied, not made
 
 
 def prepare(dataset: str, workers: int) -> None:

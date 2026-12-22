@@ -25,16 +25,21 @@ _ROUNDTRIP = {"A": alaw_roundtrip, "mu": mulaw_roundtrip}
 def lost_packets(file_id: str, n_samples: int) -> np.ndarray:
     """Which 20 ms packets of a file of `n_samples` at 16 kHz are lost, one bool each, a last partial packet included.
 
-    Seeded by `file_id` so scoring repeats, in a domain of its own, apart from the law draw of `render.mix_law`.
+    Seeded by `file_id` so scoring repeats, in a domain of its own, apart from the law draw of `render.mix_law`. A file
+    that `render` returns as silence loses nothing.
     """
-    rng = np.random.default_rng(_blake2_64("packet-loss-eval", file_id))
     n_packets = -(-n_samples // (16 * packet_loss.PACKET_MS))
+    if n_samples <= narrowband.label_shift_samples():
+        return np.zeros(n_packets, bool)
+    rng = np.random.default_rng(_blake2_64("packet-loss-eval", file_id))
     return packet_loss.burst_loss(n_packets, LOSS_RATE, rng, packet_loss._MEAN_BURST)
 
 
 def render(audio: np.ndarray, law: str, lost: np.ndarray) -> np.ndarray:
     """`render.render` of `audio` through `law` ("A" or "mu") with the packets `lost` concealed: the same alignment,
     length and silence for short audio, and bitwise the same result when nothing is lost."""
+    if law not in _ROUNDTRIP:
+        raise ValueError(f"unknown law {law!r}, expected one of {tuple(_ROUNDTRIP)}")
     require_finite(audio)  # before the short-audio return, which skips the filter's own check
     lag = narrowband.label_shift_samples()
     if len(audio) <= lag:

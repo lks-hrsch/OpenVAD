@@ -19,7 +19,7 @@ from adapters_support import write_manifest_stub
 from openvad_bench import __main__ as cli
 from openvad_bench import conditions, render_loss
 from openvad_bench import render as render_rule
-from openvad_bench.conditions import CONDITIONS, condition_digest, render
+from openvad_bench.conditions import CONDITIONS, condition_digest
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import DIGEST_KEY, _read_cached, _write_cached, cache_relpath, missing_cache
@@ -42,6 +42,12 @@ from prepared_support import librivad_files, openvad_files, write_audio, write_p
 def audio() -> np.ndarray:
     """Finite audio well past the lag: the wrapper tests compare renders, so its content is the rule's concern."""
     return (np.random.default_rng(0).standard_normal(3200) * 0.1).astype(np.float32)
+
+
+def render(x: np.ndarray, condition: str, file_id: str) -> np.ndarray:
+    """`conditions.render` with the file's own loss pattern for `tel5`, as `prepare` calls it."""
+    lost = render_loss.lost_packets(file_id, len(x)) if condition == "tel5" else None
+    return conditions.render(x, condition, file_id, lost)
 
 
 @pytest.mark.parametrize(("condition", "law"), [("8k", "none"), ("tel", "A")])
@@ -148,6 +154,14 @@ def test_tel5_without_loss_is_tel_bit_for_bit(monkeypatch, setting):
     monkeypatch.setattr(render_loss, "LOSS_RATE", 0.0)
     for file_id in ("f/1", "f/2"):
         assert render(x, "tel5", file_id).tobytes() == render(x, "tel", file_id).tobytes()
+
+
+def test_a_loss_pattern_is_wanted_exactly_for_tel5():
+    x = audio()
+    lost = render_loss.lost_packets("f/1", len(x))
+    for condition, pattern in (("tel5", None), ("tel", lost), ("8k", lost)):
+        with pytest.raises(ValueError, match="loss pattern"):
+            conditions.render(x, condition, "f/1", pattern)
 
 
 def test_tel5_repeats_per_file_id_and_differs_between_files():
@@ -396,7 +410,12 @@ def test_a_missing_base_manifest_points_at_bench_prepare(monkeypatch, tmp_path):
         condition_digest("other", "8k")
 
 
-def test_digest_of_an_unknown_condition_is_an_error_even_without_a_manifest():
+@pytest.mark.parametrize("setting", ["A", None])
+@pytest.mark.parametrize("manifest", [False, True])
+def test_digest_of_an_unknown_condition_is_an_error_with_and_without_a_manifest(monkeypatch, setting, manifest):
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    if manifest:
+        write_manifest_stub("base")
     for name in ("16k", "8k-native", "band"):
         with pytest.raises(ValueError, match="condition"):
             condition_digest("base", name)
@@ -496,6 +515,34 @@ def test_the_tel5_manifest_holds_the_share_of_lost_packets_of_each_file(monkeypa
         assert len(lost) == 20
         assert row["lost_share"] == lost.sum() / 20
     assert built["lost_share"].n_unique() > 1
+
+
+def test_the_share_of_lost_packets_is_that_of_the_pattern_in_the_audio(monkeypatch):
+    base = prepare_base()
+    patterns = []
+
+    def another_pattern_at_every_call(file_id: str, n_samples: int) -> np.ndarray:
+        patterns.append(np.arange(n_samples // 320) >= 19 - len(patterns))  # one lost packet more each time
+        return patterns[-1]
+
+    monkeypatch.setattr(render_loss, "lost_packets", another_pattern_at_every_call)
+    conditions.prepare("openvad-medium-tel5", 1)
+    built = manifest_of("openvad-medium-tel5")
+    assert built["lost_share"].to_list() == [n / 20 for n in range(1, 11)]
+    for row, base_path, lost in zip(built.iter_rows(named=True), base["path"], patterns, strict=True):
+        assert np.array_equal(cached(row["path"]), render_loss.render(cached(base_path), "A", lost))
+
+
+@pytest.mark.parametrize("n_samples", [0, 1, 66])
+def test_a_file_that_renders_as_silence_has_lost_nothing(monkeypatch, n_samples):
+    monkeypatch.setattr(render_loss, "LOSS_RATE", 0.6)
+    x = np.full(n_samples, 0.3, np.float32)
+    _write_cached(cache_dir() / "short.wav", x, 16_000)
+    for i in range(20):
+        row = {"file_id": f"f/{i}", "path": "short.wav", "sha256": samples_sha256(x)}
+        built = conditions._render_item(("base", "tel5", row))
+        assert built.record["lost_share"] == 0.0
+        assert np.array_equal(built.audio, np.zeros(n_samples, np.float32))
 
 
 def test_a_base_manifest_out_of_order_is_built_in_file_id_order():
