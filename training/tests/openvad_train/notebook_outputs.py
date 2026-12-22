@@ -45,6 +45,13 @@ def test_a_cell_that_keeps_something_is_reported(tmp_path, capsys, cell):
     assert "attachments" in hint
 
 
+def test_saved_widget_state_is_reported(tmp_path, capsys):
+    path = tmp_path / "a.ipynb"
+    path.write_text(json.dumps({"cells": [CLEAN], "metadata": {"widgets": {}}, "nbformat": 4, "nbformat_minor": 5}))
+    assert notebook_outputs.main([str(path)]) == 1
+    assert "metadata.widgets" in capsys.readouterr().out
+
+
 def test_every_offending_file_gets_one_line(tmp_path, capsys):
     ran = CLEAN | {"execution_count": 1}
     first = notebook(tmp_path / "a.ipynb", ran, ran)
