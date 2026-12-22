@@ -24,7 +24,11 @@ SAMPLES = 20_100  # 78 strides and a tail of 132 samples
 def model(tmp_path_factory) -> OpenVAD:
     torch.manual_seed(0)
     path = tmp_path_factory.mktemp("weights") / "model.safetensors"
-    save_weights(OpenVAD(), path)
+    model = OpenVAD()
+    with torch.no_grad():
+        for _ in range(20):  # batch-normalisation statistics of such audio, or the output hardly moves
+            model(torch.from_numpy(noise().copy())[None])
+    save_weights(model, path)
     return load_weights(path)
 
 
@@ -50,6 +54,18 @@ def test_every_chunk_size_gives_the_offline_probabilities(model, chunk):
     assert list(ends) == [256 * (k + 1) for k in range(SAMPLES // 256)]  # the tail shorter than a stride gives none
     np.testing.assert_allclose(probs, offline, rtol=0, atol=1e-6)
     assert offline.std() > 1e-3  # a constant output would pass the comparison whatever the state did
+
+
+def test_a_weights_file_of_another_representation_and_backbone_streams_too(tmp_path):
+    torch.manual_seed(0)
+    save_weights(OpenVAD("log_mel", "lstm"), tmp_path / "model.safetensors")
+    model, audio = load_weights(tmp_path / "model.safetensors"), noise()
+    with torch.inference_mode():
+        offline = torch.sigmoid(model(torch.from_numpy(audio.copy())[None]))[0].numpy()
+
+    probs = [prob for _, prob in pairs(model, audio, 320)]
+
+    np.testing.assert_allclose(probs, offline, rtol=0, atol=1e-6)
 
 
 def test_no_pair_depends_on_audio_after_its_end_sample(model):
