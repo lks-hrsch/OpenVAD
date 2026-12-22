@@ -40,16 +40,33 @@ def test_streaming_equals_offline(batch: int, samples: int):
     torch.testing.assert_close(torch.stack(streamed, 1).sigmoid(), model(audio).sigmoid(), atol=1e-6, rtol=0)
 
 
-@pytest.mark.parametrize("t", [1, 4095, 4096, 4097, 15_000])
-@torch.no_grad()
-def test_output_depends_only_on_audio_before_its_end(t: int):
-    model, audio = eval_model(), noise(2, 16_000)
+def change_from(audio: Tensor, t: int) -> Tensor:
     changed = audio.clone()
     changed[:, t:] = 1 - changed[:, t:]
-    before, after = model(audio), model(changed)
-    unchanged = t // STRIDE  # output k ends at sample (k + 1) * STRIDE
-    assert torch.equal(before[:, :unchanged], after[:, :unchanged])
-    assert (before[:, unchanged] != after[:, unchanged]).all()
+    return changed
+
+
+# Output k ends at sample (k + 1) * STRIDE, so output t // STRIDE is the first one that sees sample t.
+@pytest.mark.parametrize("t", [3968, 4095, 4096, 4097, 15_000])
+@torch.no_grad()
+def test_output_ignores_audio_after_its_end(t: int):
+    model, audio = eval_model(), noise(2, 16_000)
+    before, after = model(audio), model(change_from(audio, t))
+    assert torch.equal(before[:, : t // STRIDE], after[:, : t // STRIDE])
+
+
+# Not at 4095: the window weighs the last sample of a stride with 4e-5, too little for a safe float32 difference.
+@pytest.mark.parametrize("t", [1, 3968, 4096, 4097, 15_000])
+@torch.no_grad()
+def test_output_uses_the_audio_of_its_stride(t: int):
+    model, audio = eval_model(), noise(2, 16_000)
+    before, after = model(audio), model(change_from(audio, t))
+    assert (before[:, t // STRIDE] != after[:, t // STRIDE]).all()
+
+
+@torch.no_grad()
+def test_a_stream_starts_from_zeros():
+    assert all((t == 0).all() for t in eval_model().initial_state(2))
 
 
 @pytest.mark.parametrize(("samples", "outputs"), [(0, 0), (255, 0), (256, 1), (257, 1), (16_000, 62)])
@@ -67,7 +84,7 @@ def test_front_end_is_the_magnitude_under_a_periodic_hann_window():
     windowed = audio[0].double() * (0.5 - 0.5 * torch.cos(2 * math.pi * n / WINDOW))
     angles = 2 * math.pi * torch.outer(torch.arange(257, dtype=torch.float64), n) / WINDOW
     expected = torch.hypot(torch.cos(angles) @ windowed, torch.sin(angles) @ windowed)
-    torch.testing.assert_close(state.conv1[0, :, -1].double(), expected, atol=1e-5, rtol=0)
+    torch.testing.assert_close(state.conv1[0, :, -1].double(), expected, atol=1e-6, rtol=0)
 
 
 @torch.no_grad()

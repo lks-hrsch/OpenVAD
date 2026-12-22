@@ -88,4 +88,5 @@ class OpenVAD(nn.Module):
         x, conv1 = self.conv1(spectrum.abs(), state.conv1)
         x, conv2 = self.conv2(x, state.conv2)
         x, gru = self.gru(x.transpose(1, 2), state.gru)
+        # Audio with a tail gives a misaligned `State.audio`: only `forward` passes one, and it drops the state.
         return self.head(x).squeeze(2), State(audio[:, STRIDE - WINDOW :], conv1, conv2, gru)
