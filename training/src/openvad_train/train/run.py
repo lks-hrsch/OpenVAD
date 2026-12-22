@@ -43,6 +43,7 @@ LOG_EVERY = 100  # steps
 CHECK_EVERY = 500  # steps between two checkpoints, each followed by a validation
 WORKERS = 4
 REPO = Path(__file__).parent
+AUDIO_OPTIONS = ("no_phone_line", "packet_loss", "gain", "line_noise", "low_pass")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -103,7 +104,8 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
         raise SystemExit("the code is not committed, so nobody could repeat this run: commit it or pass --allow-dirty")
 
     line = {"gain_db": args.gain, "line_noise": args.line_noise, "low_pass": args.low_pass}
-    segments = SmallSegments(cache, "train", args.seed, packet_loss=args.packet_loss, **line)
+    channel = {"phone_line": not args.no_phone_line, "packet_loss": args.packet_loss, **line}
+    segments = SmallSegments(cache, "train", args.seed, **channel)
     validation = SmallSegments(cache, "validation", args.seed)
     rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
     # A row without an SNR is clean, has a competing talker or is used as it is: three groups, not one.
@@ -117,7 +119,7 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             "representation": args.representation,
             "backbone": args.backbone,
             # Only when on: runs from before these options stay resumable.
-            **{key: vars(args)[key] for key in ("packet_loss", "gain", "line_noise", "low_pass") if vars(args)[key]},
+            **{key: vars(args)[key] for key in AUDIO_OPTIONS if vars(args)[key]},
         },
         "cache": {
             split: {
@@ -268,6 +270,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--representation", choices=REPRESENTATIONS, default="stft", help="the input of the model")
     parser.add_argument("--backbone", choices=BACKBONES, default="gru", help="what follows the first convolutions")
+    parser.add_argument("--no-phone-line", action="store_true", help="leave out the 8 kHz and G.711 step in training")
     parser.add_argument("--packet-loss", action="store_true", help="add lost and concealed packets to the train audio")
     # Lists, as `config.json` gives them back. The ranges bring the simulated calls close to CallHome. That of the noise
     # holds in front of the narrowband step, which takes 3 dB off white noise with the upper half of the band.

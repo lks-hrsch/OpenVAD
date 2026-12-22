@@ -57,6 +57,8 @@ Train-time narrowband (owner, 2026-11-06):
 - Validation and test draw with a seed derived from `sample_id`, so scoring is repeatable. The scoring conditions are in [0020](0020-evaluation-benchmarks.md).
 - Decimator and interpolator together delay 4.125 ms at 67 taps, which rounds to 0 on the 10 ms grid. The transform computes the shift from the coefficients, and a test asserts the result.
 
+A training can leave the narrowband step out for every sample (`--no-phone-line`, off by default) to be compared with one that has it (proposed). Rows with a stored codec leg keep it, and `narrow_leg` rows keep the narrow band of theirs, so the comparison is about the train-time step and not about every trace of a telephone. Validation keeps the step.
+
 Train-time packet loss (proposed):
 
 - For a training with packet loss (`packet_loss=True`, off by default), the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
