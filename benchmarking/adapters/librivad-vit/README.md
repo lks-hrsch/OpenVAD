@@ -135,9 +135,10 @@ of `librivad-vit`.
 
 Memory grows with file length, because the features of the whole file are computed in one piece: 252 MB after loading the
 model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise).
-The budget rests on the baseline runs above, which cover `librivad-medium` and `openvad-medium` only. By the growth
-figures a 900 s clip of `ava` needs about 2 GB (252 MB + 900 s * 2 MB per second, extrapolated, not measured), more than
-the budget, and the scheduler admits jobs by the budget alone.
+The features alone peak at 346 MB for 60 s, 771 MB for 300 s and 1,900 MB for 900 s, about 1.9 MB per second (measured on
+2026-12-22). The budget rests on the baseline runs above, which cover `librivad-medium` and `openvad-medium` only, so the
+scheduler adds 1.9 MB per second of the dataset's longest file (`GROWTH_MB_PER_S` in the front's `schedule.py`) and leaves
+both rows out of `picovoice`, whose one file lasts 19.9 h.
 
 ## Notes
 

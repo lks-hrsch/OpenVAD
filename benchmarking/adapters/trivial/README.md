@@ -28,7 +28,8 @@ shorter than 10 ms is dropped; the causal hold carries the last value over it.
   window at the start of a file), `L = 20 * log10(max(rms, EPS))` in dBFS, mapped to `clip((L - FLOOR_DB) / SPAN_DB, 0, 1)`.
   The constants live in `_rms.py`: `WINDOW = 320`, `HOP = 160`, `FLOOR_DB = -60.0` (mapped to 0.0), `SPAN_DB = 40.0` (so
   -20 dBFS and louder are 1.0) and `EPS = 1e-9` (the floor of the RMS before the logarithm). The mean square is taken in
-  float64. The mapping is monotone, so the threshold-free metrics ignore it; only the default threshold depends on it.
+  float64. The mapping is monotone but clips: levels below -60 dBFS tie at 0 and levels above -20 dBFS at 1, so the
+  threshold-free metrics depend on the two ends of the range too.
 
 Both rows are causal, so `--speed` times them at both chunk sizes like every causal row. They cost almost nothing and
 give a floor beside the driver's empty detector.

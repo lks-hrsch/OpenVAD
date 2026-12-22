@@ -29,7 +29,7 @@ Reference systems:
 
 OpenVAD itself (PyTorch and the Rust engine) runs through the same adapter interface.
 
-TEN VAD has extra non-OSI conditions (Agora non-compete). Its adapter stays isolated and documents its licence.
+TEN VAD has extra non-OSI conditions (Agora non-compete). Its adapter stays isolated and documents its licence, and its numbers are published (owner, 2026-12-22).
 
 Datasets and third-party weights are never redistributed; see [0024](0024-training-data-licence-policy.md).
 

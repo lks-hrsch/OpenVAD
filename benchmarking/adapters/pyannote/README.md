@@ -125,7 +125,8 @@ Peak resident memory on 2026-12-09 (`measure_rss.sh pyannote pyannote none`, who
 `Inference` runs 10 s windows in batches of 8, so memory grows only slowly with the file (the waveform, the aggregation
 arrays and the output): on synthetic noise, one thread, the peak was 542 MB for 40 s, 584 MB for 5 min and 656 MB for
 15 min, against 429 MB after loading the model. The 557.0 MB figure is the small-file measurement; the baseline runs on
-the medium datasets peaked higher.
+the medium datasets peaked higher. The scheduler adds 0.14 MB per second of the dataset's longest file (`GROWTH_MB_PER_S` in
+the front's `schedule.py`; 780 MB for 30 min, measured on 2026-12-22), which makes about 11 GB for the 19.9 h of `picovoice`.
 
 ## Notes
 

@@ -39,8 +39,7 @@ The licence is Apache-2.0 plus the following conditions, quoted from the `LICENS
 The wheel's `NOTICES` names code derived from LPCNet: `lpcnet_enc.c` (BSD-2-Clause) and LPCNet (BSD-3-Clause).
 
 This benchmark runs the wheel on the owner's own machines to measure it and does not redistribute it.
-TEN VAD is benchmarked and its adapter is part of the harness. Whether TEN numbers are published is not decided
-yet; the owner decides it later.
+TEN VAD is benchmarked, its adapter is part of the harness and its numbers are published (owner, 2026-12-22).
 Re-read the `LICENSE` of the pinned release before any change here.
 
 ## What a pair means

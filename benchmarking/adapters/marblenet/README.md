@@ -109,7 +109,10 @@ A non-causal system gets no speed figure, so there is no timing for this row.
 
 Upstream's script splits files longer than `prepare_manifest.split_duration` (400 s in the yaml); the adapter never
 splits. Memory grows with file length, and `peak_rss_mb` comes from the first baseline runs on `librivad-medium` and
-`openvad-medium`, so check both the split rule and `peak_rss_mb` before running a dataset with longer files.
+`openvad-medium`. On longer files the adapter alone peaks at 754 MB for 300 s, 1,164 MB for 900 s and 1,792 MB for 1,800 s,
+about 0.7 MB per second (measured on 2026-12-22): the scheduler adds that for the dataset's longest file
+(`GROWTH_MB_PER_S` in the front's `schedule.py`) and leaves the row out of `picovoice`, whose one file lasts 19.9 h. Check
+the split rule before running a dataset with files longer than 400 s.
 
 The model card lists LibriSpeech among both its training and its testing data without naming the splits;
 `librivad-small` is built from LibriSpeech test-clean.
