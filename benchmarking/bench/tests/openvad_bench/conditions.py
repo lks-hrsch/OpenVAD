@@ -3,9 +3,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import hashlib
 import importlib.util
 import re
 import shutil
+from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
 
@@ -15,9 +17,9 @@ import pytest
 
 from adapters_support import write_manifest_stub
 from openvad_bench import __main__ as cli
-from openvad_bench import conditions
+from openvad_bench import conditions, render_loss
 from openvad_bench import render as render_rule
-from openvad_bench.conditions import CONDITIONS, condition_digest, render
+from openvad_bench.conditions import CONDITIONS, condition_digest
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir
 from openvad_bench.prepare import DIGEST_KEY, _read_cached, _write_cached, cache_relpath, missing_cache
@@ -32,13 +34,20 @@ from openvad_bench.score import (
     strata,
 )
 from openvad_bench_driver import samples_sha256
-from openvad_train.dataset import g711, narrowband
+from openvad_rs import half_band_taps
+from openvad_train.dataset import conceal, g711, narrowband, packet_loss
 from prepared_support import librivad_files, openvad_files, write_audio, write_prepared
 
 
 def audio() -> np.ndarray:
     """Finite audio well past the lag: the wrapper tests compare renders, so its content is the rule's concern."""
     return (np.random.default_rng(0).standard_normal(3200) * 0.1).astype(np.float32)
+
+
+def render(x: np.ndarray, condition: str, file_id: str) -> np.ndarray:
+    """`conditions.render` with the file's own loss pattern for `tel5`, as `prepare` calls it."""
+    lost = render_loss.lost_packets(file_id, len(x)) if condition == "tel5" else None
+    return conditions.render(x, condition, file_id, lost)
 
 
 @pytest.mark.parametrize(("condition", "law"), [("8k", "none"), ("tel", "A")])
@@ -129,6 +138,38 @@ def test_law_of_an_unknown_condition_is_an_error():
         conditions.law_of("16k", "f/1")
 
 
+@pytest.mark.parametrize("setting", ["A", "mu", None])
+def test_tel5_takes_the_law_of_tel(monkeypatch, setting):
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    laws = [conditions.law_of("tel5", f"f/{i}") for i in range(100)]
+    assert laws == [conditions.law_of("tel", f"f/{i}") for i in range(100)]
+
+
+@pytest.mark.parametrize("setting", ["A", "mu", None])
+def test_tel5_without_loss_is_tel_bit_for_bit(monkeypatch, setting):
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    x = np.tile(audio(), 10)[:-1]  # 2 s, an odd length
+    for file_id in ("f/1", "f/2"):
+        assert render(x, "tel5", file_id).tobytes() != render(x, "tel", file_id).tobytes()
+    monkeypatch.setattr(render_loss, "LOSS_RATE", 0.0)
+    for file_id in ("f/1", "f/2"):
+        assert render(x, "tel5", file_id).tobytes() == render(x, "tel", file_id).tobytes()
+
+
+def test_a_loss_pattern_is_wanted_exactly_for_tel5():
+    x = audio()
+    lost = render_loss.lost_packets("f/1", len(x))
+    for condition, pattern in (("tel5", None), ("tel", lost), ("8k", lost)):
+        with pytest.raises(ValueError, match="loss pattern"):
+            conditions.render(x, condition, "f/1", pattern)
+
+
+def test_tel5_repeats_per_file_id_and_differs_between_files():
+    x = np.tile(audio(), 10)
+    assert np.array_equal(render(x, "tel5", "f/1"), render(x, "tel5", "f/1"))
+    assert not np.array_equal(render(x, "tel5", "f/1"), render(x, "tel5", "f/2"))
+
+
 def pin_other_inputs(monkeypatch, tmp_path):
     """Stub manifest of dataset `base` and three temporary transform files; the version and the taps hash are fixed."""
     write_manifest_stub("base")
@@ -185,7 +226,7 @@ def test_conditions_py_is_not_hashed():
     assert Path(conditions.__file__) not in conditions.TRANSFORM_FILES
 
 
-def test_an_edit_of_conditions_py_moves_neither_digest(tmp_path):
+def test_an_edit_of_conditions_py_moves_no_digest(tmp_path):
     write_manifest_stub("base")
     edited = load_edited(tmp_path, "conditions_edited", suffix="\n# an edit that changes no behaviour\n")
     assert (tmp_path / "conditions_edited.py").read_bytes() != Path(conditions.__file__).read_bytes()
@@ -212,6 +253,77 @@ def test_digest_changes_with_a_byte_of_each_real_transform_file(monkeypatch, tmp
         assert condition_digest("base", condition) != real[condition]
 
 
+LOSS_SOURCES = {
+    "render_loss.py": render_loss.__file__,
+    "packet_loss.py": packet_loss.__file__,
+    "conceal.py": conceal.__file__,
+}
+
+
+def sha256_of(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def pinned_lines(condition: str, law: str) -> list[str]:
+    """The digest lines of `8k` and `tel`, written out: datasets are prepared with them, so they must never change."""
+    return [
+        f"base_manifest={sha256_of(prepared_dir('base') / 'manifest.parquet')}",
+        f"condition={condition}",
+        f"law={law}",
+        f"transform=narrowband.py:{sha256_of(narrowband.__file__)}",
+        f"transform=g711.py:{sha256_of(g711.__file__)}",
+        f"transform=render.py:{sha256_of(render_rule.__file__)}",
+        f"openvad_rs={version('openvad-rs')}",
+        f"taps={hashlib.sha256(half_band_taps().tobytes()).hexdigest()}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("condition", "setting", "law"), [("8k", "A", "none"), ("tel", "A", "A"), ("tel", None, "mix0.9")], ids=str
+)
+def test_the_digests_of_8k_and_tel_are_those_of_the_pinned_lines(monkeypatch, condition, setting, law):
+    write_manifest_stub("base")
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    expected = hashlib.sha256("\n".join(pinned_lines(condition, law)).encode()).hexdigest()
+    assert condition_digest("base", condition) == expected
+
+
+def test_the_tel5_digest_adds_the_loss_files_and_the_rate():
+    write_manifest_stub("base")
+    lines = [
+        *pinned_lines("tel5", "A"),
+        *(f"loss={name}:{sha256_of(path)}" for name, path in LOSS_SOURCES.items()),
+        "loss_rate=0.05",
+    ]
+    assert condition_digest("base", "tel5") == hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def _edit_loss_file(name):
+    def change(monkeypatch, tmp_path):
+        copy = tmp_path / name
+        copy.write_bytes(Path(LOSS_SOURCES[name]).read_bytes() + b"\n")
+        files = tuple(copy if path.name == name else path for path in conditions.LOSS_FILES)
+        assert copy in files
+        monkeypatch.setattr(conditions, "LOSS_FILES", files)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        *(pytest.param(_edit_loss_file(name), id=name) for name in LOSS_SOURCES),
+        pytest.param(lambda mp, tp: mp.setattr(render_loss, "LOSS_RATE", 0.1), id="rate"),
+    ],
+)
+def test_a_change_of_the_loss_moves_the_tel5_digest_only(monkeypatch, tmp_path, change):
+    write_manifest_stub("base")
+    before = {condition: condition_digest("base", condition) for condition in CONDITIONS}
+    change(monkeypatch, tmp_path)
+    moved = {condition for condition in CONDITIONS if condition_digest("base", condition) != before[condition]}
+    assert moved == {"tel5"}
+
+
 def test_the_8k_digest_ignores_the_law_setting_and_the_tel_digest_follows_it(law_modules):
     write_manifest_stub("base")
     eight = {key: module.condition_digest("base", "8k") for key, module in law_modules.items()}
@@ -226,7 +338,8 @@ def test_the_mix_share_enters_the_tel_digest_only_with_the_mix_option(monkeypatc
     before = {(key, c): module.condition_digest("base", c) for key, module in law_modules.items() for c in CONDITIONS}
     monkeypatch.setattr(narrowband, "_P_ALAW", 0.8)
     for key, module in law_modules.items():
-        assert (module.condition_digest("base", "tel") != before[key, "tel"]) == (key == "mix")
+        for telephone in ("tel", "tel5"):
+            assert (module.condition_digest("base", telephone) != before[key, telephone]) == (key == "mix")
         assert module.condition_digest("base", "8k") == before[key, "8k"]
 
 
@@ -286,7 +399,7 @@ def test_digest_changes_with_a_byte_of_each_transform_file(monkeypatch, tmp_path
 
 def test_digest_changes_with_the_condition(monkeypatch, tmp_path):
     pin_other_inputs(monkeypatch, tmp_path)
-    assert condition_digest("base", "8k") != condition_digest("base", "tel")
+    assert len({condition_digest("base", condition) for condition in CONDITIONS}) == len(CONDITIONS)
 
 
 def test_a_missing_base_manifest_points_at_bench_prepare(monkeypatch, tmp_path):
@@ -295,7 +408,12 @@ def test_a_missing_base_manifest_points_at_bench_prepare(monkeypatch, tmp_path):
         condition_digest("other", "8k")
 
 
-def test_digest_of_an_unknown_condition_is_an_error_even_without_a_manifest():
+@pytest.mark.parametrize("setting", ["A", None])
+@pytest.mark.parametrize("manifest", [False, True])
+def test_digest_of_an_unknown_condition_is_an_error_with_and_without_a_manifest(monkeypatch, setting, manifest):
+    monkeypatch.setattr(conditions, "TEL_LAW", setting)
+    if manifest:
+        write_manifest_stub("base")
     for name in ("16k", "8k-native", "band"):
         with pytest.raises(ValueError, match="condition"):
             condition_digest("base", name)
@@ -340,7 +458,9 @@ def test_prepare_renders_every_file_and_keeps_the_labels(base, condition):
     conditions.prepare(dataset, 1)
     built = manifest_of(dataset)
     assert built["file_id"].to_list() == base_manifest["file_id"].to_list() == sorted(base_manifest["file_id"])
-    assert built.drop("path", "sha256", "law").equals(base_manifest.drop("path", "sha256"))  # unit, n_frames, strata
+    new = {"law", "lost_share"} if condition == "tel5" else {"law"}
+    assert set(built.columns) - set(base_manifest.columns) == new
+    assert built.drop("path", "sha256", *new).equals(base_manifest.drop("path", "sha256"))  # unit, n_frames, strata
     labels, base_labels = (prepared_dir(name) / "labels.parquet" for name in (dataset, base))
     assert labels.read_bytes() == base_labels.read_bytes()
     for row, base_path in zip(built.iter_rows(named=True), base_manifest["path"], strict=True):
@@ -351,7 +471,9 @@ def test_prepare_renders_every_file_and_keeps_the_labels(base, condition):
 
 
 @pytest.mark.parametrize(
-    ("condition", "setting", "law"), [("8k", "A", "none"), ("tel", "A", "A"), ("tel", "mu", "mu")], ids=str
+    ("condition", "setting", "law"),
+    [("8k", "A", "none"), ("tel", "A", "A"), ("tel", "mu", "mu"), ("tel5", "mu", "mu")],
+    ids=str,
 )
 def test_the_manifest_records_law_upsampling_and_delay(monkeypatch, condition, setting, law):
     monkeypatch.setattr(conditions, "TEL_LAW", setting)
@@ -378,6 +500,47 @@ def test_the_law_mix_is_drawn_per_file_id_by_prepare(monkeypatch):
     for row, base_path in zip(built.iter_rows(named=True), base["path"], strict=True):
         assert row["law"] == conditions.law_of("tel", row["file_id"])
         assert np.array_equal(cached(row["path"]), render(cached(base_path), "tel", row["file_id"]))
+
+
+def test_the_tel5_manifest_holds_the_share_of_lost_packets_of_each_file(monkeypatch):
+    monkeypatch.setattr(render_loss, "LOSS_RATE", 0.4)  # the files are 20 packets long: at 5 % most lose nothing
+    prepare_base()
+    conditions.prepare("openvad-medium-tel5", 1)
+    built = manifest_of("openvad-medium-tel5")
+    assert built.schema["lost_share"] == pl.Float64
+    for row in built.iter_rows(named=True):
+        lost = render_loss.lost_packets(row["file_id"], row["n_samples"])
+        assert len(lost) == 20
+        assert row["lost_share"] == lost.sum() / 20
+    assert built["lost_share"].n_unique() > 1
+
+
+def test_the_share_of_lost_packets_is_that_of_the_pattern_in_the_audio(monkeypatch):
+    base = prepare_base()
+    patterns = []
+
+    def another_pattern_at_every_call(file_id: str, n_samples: int) -> np.ndarray:
+        patterns.append(np.arange(n_samples // 320) >= 19 - len(patterns))  # one lost packet more each time
+        return patterns[-1]
+
+    monkeypatch.setattr(render_loss, "lost_packets", another_pattern_at_every_call)
+    conditions.prepare("openvad-medium-tel5", 1)
+    built = manifest_of("openvad-medium-tel5")
+    assert built["lost_share"].to_list() == [n / 20 for n in range(1, 11)]
+    for row, base_path, lost in zip(built.iter_rows(named=True), base["path"], patterns, strict=True):
+        assert np.array_equal(cached(row["path"]), render_loss.render(cached(base_path), "A", lost))
+
+
+@pytest.mark.parametrize("n_samples", [0, 1, 66])
+def test_a_file_that_renders_as_silence_has_lost_nothing(monkeypatch, n_samples):
+    monkeypatch.setattr(render_loss, "LOSS_RATE", 0.6)
+    x = np.full(n_samples, 0.3, np.float32)
+    _write_cached(cache_dir() / "short.wav", x, 16_000)
+    for i in range(20):
+        row = {"file_id": f"f/{i}", "path": "short.wav", "sha256": samples_sha256(x)}
+        built = conditions._render_item(("base", "tel5", row))
+        assert built.record["lost_share"] == 0.0
+        assert np.array_equal(built.audio, np.zeros(n_samples, np.float32))
 
 
 def test_a_base_manifest_out_of_order_is_built_in_file_id_order():
@@ -448,6 +611,7 @@ def test_a_two_worker_build_equals_a_one_worker_build(monkeypatch, tmp_path):
         ("openvad-medium-8k", ("openvad-medium", "8k")),
         ("librivad-medium-8k", ("librivad-medium", "8k")),
         ("librivad-small-tel", ("librivad-small", "tel")),
+        ("openvad-medium-tel5", ("openvad-medium", "tel5")),
     ],
 )
 def test_split_parses_the_suffix(name, expected):
@@ -465,9 +629,9 @@ def test_prepare_refuses_no_workers():
         conditions.prepare("openvad-medium-8k", 0)
 
 
-# the four registered condition datasets
+# the six registered condition datasets
 
-CONDITION_DATASETS = {"librivad-medium-8k", "librivad-medium-tel", "openvad-medium-8k", "openvad-medium-tel"}
+CONDITION_DATASETS = {f"{base}-{condition}" for base in BASES for condition in ("8k", "tel", "tel5")}
 
 
 def result_row(dataset: str, kind: str = "all", stratum: str = "all", **extra) -> dict:
@@ -482,8 +646,8 @@ def result_row(dataset: str, kind: str = "all", stratum: str = "all", **extra) -
 def test_registered_condition_datasets_match_their_names():
     found = set()
     for name, entry in DATASETS.items():
-        # the loop is filtered on the two families and the two conditions: other lanes' datasets are not counted
-        if entry.family not in {"librivad-medium", "openvad-medium"} or entry.condition not in ("8k", "tel"):
+        # the loop is filtered on the two families and the three conditions: other lanes' datasets are not counted
+        if entry.family not in {"librivad-medium", "openvad-medium"} or entry.condition not in ("8k", "tel", "tel5"):
             continue
         found.add(name)
         assert name == f"{entry.family}-{entry.condition}"
