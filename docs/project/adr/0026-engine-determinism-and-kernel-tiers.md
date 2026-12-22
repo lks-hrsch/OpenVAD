@@ -38,6 +38,17 @@ In implementation order:
 4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`).
 5. `avx512vnni`: optional INT8 extension ([0016](0016-int8-ptq-optional-pruning-cut.md)).
 
+What is written by hand, and what the compiler does (owner, 2026-12-22):
+
+- The engine gets a second build of its plain code with AVX2 and FMA allowed, chosen at run time. On the generic x86-64 baseline every `mul_add` is a function call, which keeps the compiler from vectorising.
+- Kernels are written by hand only for the FFT and the matrix products.
+- A speed test notices when a compiler update loses the speed of the second build. The bitwise tests cannot: slow code gives the same bits.
+- The rule on bits stays: the second build is bitwise identical to `scalar`, like every tier, and test 1 covers it.
+
+None of this is built yet. The measurements behind it are in [notebook 09](../../../training/notebooks/09_speed.ipynb).
+
+Rules for all tiers:
+
 - Tiers are selected at runtime by feature detection, never by `target-cpu` at compile time. Release artefacts (wheels) target the generic baselines.
 - `target-cpu` is never committed. Local `target-cpu` experiments are fine, but must be stated with any reported number.
 - `OPENVAD_KERNEL` forces a tier (for example `scalar`, `neon`, `avx2`, `avx512` or `auto`). An unsupported tier is an error, not a fallback. The selected tier is exposed via the API and logged, so every benchmark reports it.
@@ -54,6 +65,9 @@ In implementation order:
 
 - Pure-Rust `libm` per lane, or one shared polynomial for the transcendentals? The notes allow either; accuracy of a polynomial is checked against `libm`.
 - Which CPU model(s) does the company cluster have, and are the nodes homogeneous? This decides which tiers matter.
+- When is the FFT kernel due? By hand the FFT gains only about 2x over the compiler's code with AVX2 and FMA (notebook 09, Zen 4, provisional), against 2x to 6x for the matrix products, so the matrix product comes first.
+- Is the second build part of the `avx2` tier or a tier of its own, with its own name for `OPENVAD_KERNEL`?
+- What does the speed test compare, and where does it run? Times on a loaded machine vary too much for a fixed limit.
 - Does bitwise identity apply to W8A32 ([0016](0016-int8-ptq-optional-pruning-cut.md))?
 
 ## References
