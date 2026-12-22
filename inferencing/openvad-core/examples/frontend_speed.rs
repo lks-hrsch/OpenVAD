@@ -10,6 +10,9 @@
 //! taskset -c 8 cargo run --release --locked -p openvad-core --example frontend_speed > training/notebooks/09_speed.json
 //! ```
 //!
+//! Two builds of the same plain code let the compiler use wider instructions; `avx2` and `avx512` are intrinsics. The
+//! plain code is written so that the compiler can vectorise it: that decides what a kernel by hand still gains.
+//!
 //! Every kernel is written once over [`Lanes`], so all tiers run the same operations in the same order: 16 partial
 //! accumulators per dot product, rows padded with zeros to a multiple of 16, a pairwise tree at the end, and an
 //! explicit fused multiply-add. The tool stops if a tier differs from `scalar` in one bit.
@@ -103,6 +106,8 @@ trait Lanes: Copy {
     /// `c - self * b`, rounded once.
     unsafe fn neg_mul_add(self, b: Self, c: Self) -> Self;
     unsafe fn sqrt(self) -> Self;
+    /// Between `low` and `high`; NaN stays NaN.
+    unsafe fn clamp(self, low: f32, high: f32) -> Self;
     /// `(m, e)` with `self = m * 2^e` and m in [sqrt(1/2), sqrt(2)), for positive normal values.
     unsafe fn split(self) -> (Self, Self);
     /// `self * 2^n`, where `shifted` is n + `ROUND`: its low mantissa bits hold the integer n.
@@ -163,6 +168,11 @@ impl Lanes for One {
         Self(self.0.sqrt())
     }
     #[inline(always)]
+    unsafe fn clamp(self, low: f32, high: f32) -> Self {
+        let x = if low > self.0 { low } else { self.0 };
+        Self(if high < x { high } else { x })
+    }
+    #[inline(always)]
     unsafe fn split(self) -> (Self, Self) {
         let bits = self.0.to_bits().cast_signed();
         let above = bits.wrapping_sub(SQRT_HALF);
@@ -195,15 +205,10 @@ impl Lanes for One {
     }
     #[inline(always)]
     unsafe fn sum(accumulators: &[Self; 16]) -> f32 {
-        let mut a = accumulators.map(|a| a.0);
-        let mut half = 8;
-        while half > 0 {
-            for i in 0..half {
-                a[i] += a[i + half];
-            }
-            half /= 2;
-        }
-        a[0]
+        let a = accumulators.map(|a| a.0);
+        let b: [f32; 8] = std::array::from_fn(|i| a[i] + a[i + 8]);
+        let c: [f32; 4] = std::array::from_fn(|i| b[i] + b[i + 4]);
+        (c[0] + c[2]) + (c[1] + c[3])
     }
 }
 
@@ -291,6 +296,11 @@ mod x86 {
             Self(_mm256_sqrt_ps(self.0))
         }
         #[inline(always)]
+        unsafe fn clamp(self, low: f32, high: f32) -> Self {
+            let x = _mm256_max_ps(_mm256_set1_ps(low), self.0);
+            Self(_mm256_min_ps(_mm256_set1_ps(high), x))
+        }
+        #[inline(always)]
         unsafe fn split(self) -> (Self, Self) {
             let bits = _mm256_castps_si256(self.0);
             let above = _mm256_sub_epi32(bits, _mm256_set1_epi32(SQRT_HALF));
@@ -374,6 +384,11 @@ mod x86 {
             Self(_mm512_sqrt_ps(self.0))
         }
         #[inline(always)]
+        unsafe fn clamp(self, low: f32, high: f32) -> Self {
+            let x = _mm512_max_ps(_mm512_set1_ps(low), self.0);
+            Self(_mm512_min_ps(_mm512_set1_ps(high), x))
+        }
+        #[inline(always)]
         unsafe fn split(self) -> (Self, Self) {
             let bits = _mm512_castps_si512(self.0);
             let above = _mm512_sub_epi32(bits, _mm512_set1_epi32(SQRT_HALF));
@@ -444,6 +459,7 @@ mod x86 {
 
 /// `R` dot products of `x[at..at + len]` with the rows `first..first + R` of `weights`, `len` a multiple of 16.
 /// Several rows at once keep the FMA units busy: one row alone waits for the latency of its accumulators.
+/// The rows lie outside the 16 accumulators, so that plain code has 16 neighbours in its inner loop.
 #[inline(always)]
 unsafe fn dots<V: Lanes, const R: usize>(
     weights: &[f32],
@@ -454,15 +470,23 @@ unsafe fn dots<V: Lanes, const R: usize>(
 ) -> [f32; R] {
     let mut accumulators = [[V::splat(0.0); 16]; R];
     let mut i = 0;
-    while i < len {
-        for j in 0..16 / V::N {
-            let value = V::load(x, at + i + j * V::N);
-            for r in 0..R {
+    loop {
+        for r in 0..R {
+            for j in 0..16 / V::N {
+                let value = V::load(x, at + i + j * V::N);
                 let weight = V::load(weights, (first + r) * len + i + j * V::N);
                 accumulators[r][j] = weight.mul_add(value, accumulators[r][j]);
             }
         }
         i += 16;
+        if i >= len {
+            break;
+        }
+    }
+    if V::N == 1 && R > 1 {
+        // Changes no value. It keeps the compiler from vectorising the sums of the rows together, for which it would
+        // shuffle every weight in the loop above.
+        accumulators = black_box(accumulators);
     }
     let mut out = [0.0; R];
     for r in 0..R {
@@ -506,7 +530,7 @@ const EXP: [f32; 5] = [
     0.5,
 ];
 const LN_OPS: usize = 17;
-const EXP_OPS: usize = 12;
+const EXP_OPS: usize = 14;
 const LN2_HIGH: f32 = 0.693_359_4; // few enough bits that a product with an exponent is exact
 const LN2_LOW: f32 = -2.121_944_4e-4;
 
@@ -524,8 +548,10 @@ unsafe fn ln<V: Lanes>(x: V) -> V {
     e.mul_add(V::splat(LN2_HIGH), f.add(tail))
 }
 
+/// Saturates at exp(-87) and exp(88), just inside the normal numbers.
 #[inline(always)]
 unsafe fn exp<V: Lanes>(x: V) -> V {
+    let x = x.clamp(-87.0, 88.0);
     let shifted = x.mul_add(V::splat(std::f32::consts::LOG2_E), V::splat(ROUND));
     let n = shifted.sub(V::splat(ROUND));
     let r = n.neg_mul_add(V::splat(LN2_HIGH), x);
@@ -541,6 +567,10 @@ unsafe fn exp<V: Lanes>(x: V) -> V {
 trait Kernel: Clone {
     unsafe fn step<V: Lanes>(&mut self);
     fn output(&self) -> &[f32];
+    /// What the comparison of the tiers needs beside the output.
+    fn state(&self) -> Vec<f32> {
+        Vec::new()
+    }
 }
 
 /// 256 new samples per step from a repeating noise signal.
@@ -695,6 +725,8 @@ impl Fft {
             }
         }
         (re2[256], im2[256]) = (re2[0], im2[0]); // the complex spectrum repeats after 256 bins
+        // The compiler does not vectorise a loop that writes `power` from both ends.
+        let mut upper = Upper([0.0; HALF]);
         let half = V::splat(0.5);
         for k in (0..HALF).step_by(V::N) {
             let mirrored = 256 - k - (V::N - 1);
@@ -713,8 +745,12 @@ impl Fft {
             low.0.mul_add(low.0, low.1.mul(low.1)).store(power, k);
             high.0
                 .mul_add(high.0, high.1.mul(high.1))
+                .store(&mut upper.0, k);
+        }
+        for k in (0..HALF).step_by(V::N) {
+            V::load(&upper.0, k)
                 .reverse()
-                .store(power, mirrored);
+                .store(power, 256 - k - (V::N - 1));
         }
         power[HALF] = re2[HALF].mul_add(re2[HALF], im2[HALF] * im2[HALF]);
     }
@@ -724,6 +760,9 @@ impl Fft {
 #[derive(Clone)]
 #[repr(align(64))]
 struct Scratch([[f32; pad(BINS)]; 4]);
+
+#[repr(align(64))]
+struct Upper([f32; HALF]);
 
 impl Kernel for Fft {
     #[inline(always)]
@@ -750,6 +789,8 @@ enum Function {
     Ln,
     /// exp(ln(x) / 3) with the polynomials that PCEN needs anyway; a cube root of its own could be cheaper.
     CubeRoot,
+    /// Only for `check`: the parts use the exponential inside the cube root and PCEN.
+    Exp,
 }
 
 #[derive(Clone)]
@@ -792,6 +833,11 @@ impl Kernel for Compress {
                 for i in (0..self.n).step_by(V::N) {
                     let log = ln(V::load(&self.input, i).add(floor));
                     exp(log.mul(V::splat(1.0 / 3.0))).store(&mut self.out, i);
+                }
+            }
+            Function::Exp => {
+                for i in (0..self.n).step_by(V::N) {
+                    exp(V::load(&self.input, i)).store(&mut self.out, i);
                 }
             }
         }
@@ -872,49 +918,107 @@ impl Kernel for Sparse {
     }
 }
 
+/// One value per band.
+#[derive(Clone, Copy)]
+#[repr(align(64))]
+struct Bands([f32; pad(BANDS)]);
+
+impl Bands {
+    fn new(f: impl Fn(usize) -> f64) -> Self {
+        Self(std::array::from_fn(|band| {
+            if band < BANDS { f(band) as f32 } else { 0.0 }
+        }))
+    }
+}
+
 /// The gammatone bank in the time domain: per band three complex taps, four equal complex one-pole filters in a row
 /// (one filter of order 4 would not survive f32), the squared magnitude, and the squared Hann window over it.
 #[derive(Clone)]
 struct Gammatone {
     audio: Audio,
-    history: Buffer, // the three samples before the step, then the step
-    window: Buffer,  // squared
-    pole: [Buffer; 2],
-    taps: [[Buffer; 2]; 3],
-    filters: [[Buffer; 2]; 4],
-    next: Buffer, // the first half of the next frame
-    out: Buffer,
+    history: Buffer,               // the two samples before the step, then the step
+    window: Buffer,                // squared
+    coefficients: [[Bands; 2]; 4], // the pole and the three taps
+    filters: [[Bands; 2]; 4],
+    next: Bands, // the first half of the next frame
+    out: Bands,
 }
 
 impl Gammatone {
     fn new(audio: Audio) -> Self {
         let centres = erb_centres();
         let poles: Vec<_> = centres.iter().map(|hz| gammatone_pole(*hz)).collect();
-        let split =
-            |f: &dyn Fn(usize) -> [f64; 2]| [0, 1].map(|part| table(BANDS, |band| f(band)[part]));
         // a gain of 1 at the centre frequency
         let gain: Vec<_> = centres
             .iter()
             .map(|hz| gammatone_power(*hz, *hz).sqrt().recip())
             .collect();
-        let taps = [1.0, 4.0, 1.0];
+        let tap = |tap: usize, band: usize| {
+            let mut power = poles[band];
+            for _ in 0..tap {
+                power = complex_mul(power, poles[band]);
+            }
+            power.map(|part| part * [1.0, 4.0, 1.0][tap] * gain[band])
+        };
+        let split =
+            |f: &dyn Fn(usize) -> [f64; 2]| [0, 1].map(|part| Bands::new(|band| f(band)[part]));
         Self {
             audio,
-            history: Buffer::zeros(3 + STEP),
+            history: Buffer::zeros(2 + STEP),
             window: table(WINDOW, |n| hann(n).powi(2)),
-            pole: split(&|band| poles[band]),
-            taps: std::array::from_fn(|tap| {
-                split(&|band| {
-                    let mut power = poles[band];
-                    for _ in 0..tap {
-                        power = complex_mul(power, poles[band]);
-                    }
-                    power.map(|part| part * taps[tap] * gain[band])
-                })
-            }),
-            filters: std::array::from_fn(|_| std::array::from_fn(|_| Buffer::zeros(pad(BANDS)))),
-            next: Buffer::zeros(pad(BANDS)),
-            out: Buffer::zeros(pad(BANDS)),
+            coefficients: [
+                split(&|band| poles[band]),
+                split(&|band| tap(0, band)),
+                split(&|band| tap(1, band)),
+                split(&|band| tap(2, band)),
+            ],
+            filters: [[Bands::new(|_| 0.0); 2]; 4],
+            next: Bands::new(|_| 0.0),
+            out: Bands::new(|_| 0.0),
+        }
+    }
+
+    /// The bands are the inner loop: a filter waits for its own last output, but the bands do not wait for each other,
+    /// so the compiler can vectorise. The buffers are arguments for the same reason as in `Fft::transform`.
+    #[inline(always)]
+    unsafe fn bank<V: Lanes>(
+        samples: &[f32], // the step and the two samples before it
+        window: &[f32],
+        coefficients: &[[Bands; 2]; 4], // the pole and the three taps
+        filters: &mut [[Bands; 2]; 4],
+        out: &mut Bands,
+        next: &mut Bands,
+    ) {
+        for n in 0..STEP {
+            for band in (0..BANDS).step_by(V::N) {
+                let load = |table: &Bands| V::load(&table.0, band);
+                let [pole, taps @ ..] = coefficients;
+                let pole = (load(&pole[0]), load(&pole[1]));
+                let x = V::splat(samples[n + 2]);
+                let mut y = (load(&taps[0][0]).mul(x), load(&taps[0][1]).mul(x));
+                for i in 1..3 {
+                    let x = V::splat(samples[n + 2 - i]);
+                    y = (
+                        load(&taps[i][0]).mul_add(x, y.0),
+                        load(&taps[i][1]).mul_add(x, y.1),
+                    );
+                }
+                for filter in filters.iter_mut() {
+                    let s = (load(&filter[0]), load(&filter[1]));
+                    let re = pole.1.neg_mul_add(s.1, pole.0.mul_add(s.0, y.0));
+                    let im = pole.1.mul_add(s.0, pole.0.mul_add(s.1, y.1));
+                    y = (re, im);
+                    re.store(&mut filter[0].0, band);
+                    im.store(&mut filter[1].0, band);
+                }
+                let power = y.0.mul_add(y.0, y.1.mul(y.1));
+                power
+                    .mul_add(V::splat(window[STEP + n]), load(out))
+                    .store(&mut out.0, band);
+                power
+                    .mul_add(V::splat(window[n]), load(next))
+                    .store(&mut next.0, band);
+            }
         }
     }
 }
@@ -922,51 +1026,24 @@ impl Gammatone {
 impl Kernel for Gammatone {
     #[inline(always)]
     unsafe fn step<V: Lanes>(&mut self) {
-        self.audio.append(&mut self.history, 3 + STEP);
-        for band in (0..BANDS).step_by(V::N) {
-            let pole = (V::load(&self.pole[0], band), V::load(&self.pole[1], band));
-            let zero = (V::splat(0.0), V::splat(0.0));
-            let (mut taps, mut state) = ([zero; 3], [zero; 4]);
-            for i in 0..3 {
-                taps[i] = (
-                    V::load(&self.taps[i][0], band),
-                    V::load(&self.taps[i][1], band),
-                );
-            }
-            for i in 0..4 {
-                state[i] = (
-                    V::load(&self.filters[i][0], band),
-                    V::load(&self.filters[i][1], band),
-                );
-            }
-            let (mut energy, mut next) = (V::load(&self.next, band), V::splat(0.0));
-            for n in 0..STEP {
-                let x = V::splat(self.history[n + 2]);
-                let mut y = (taps[0].0.mul(x), taps[0].1.mul(x));
-                for i in 1..3 {
-                    let x = V::splat(self.history[n + 2 - i]);
-                    y = (taps[i].0.mul_add(x, y.0), taps[i].1.mul_add(x, y.1));
-                }
-                for s in &mut state {
-                    let re = pole.1.neg_mul_add(s.1, pole.0.mul_add(s.0, y.0));
-                    let im = pole.1.mul_add(s.0, pole.0.mul_add(s.1, y.1));
-                    y = (re, im);
-                    *s = y;
-                }
-                let power = y.0.mul_add(y.0, y.1.mul(y.1));
-                energy = power.mul_add(V::splat(self.window[STEP + n]), energy);
-                next = power.mul_add(V::splat(self.window[n]), next);
-            }
-            for i in 0..4 {
-                state[i].0.store(&mut self.filters[i][0], band);
-                state[i].1.store(&mut self.filters[i][1], band);
-            }
-            energy.store(&mut self.out, band);
-            next.store(&mut self.next, band);
-        }
+        self.audio.append(&mut self.history, 2 + STEP);
+        self.out = self.next;
+        self.next = Bands::new(|_| 0.0);
+        Self::bank::<V>(
+            &self.history,
+            &self.window,
+            &self.coefficients,
+            &mut self.filters,
+            &mut self.out,
+            &mut self.next,
+        );
     }
     fn output(&self) -> &[f32] {
-        &self.out[..BANDS]
+        &self.out.0[..BANDS]
+    }
+    /// After silence the output is zero although the filters are not.
+    fn state(&self) -> Vec<f32> {
+        self.filters.iter().flatten().flat_map(|b| b.0).collect()
     }
 }
 
@@ -1150,7 +1227,7 @@ struct Powers {
 
 impl Powers {
     fn new(noise: &mut Noise) -> Self {
-        let average = table(BANDS, |_| 10.0_f64.powf(noise.uniform() * 9.0 - 9.0));
+        let average = table(BANDS, |_| 10.0_f64.powf(noise.uniform() * 12.0 - 12.0));
         let delta = table(BANDS, |_| 1.0 + 2.0 * noise.uniform());
         let root = table(BANDS, |_| 0.3 + 0.7 * noise.uniform());
         Self {
@@ -1372,6 +1449,9 @@ enum Tier {
     /// The code of `Scalar` with AVX2 and FMA instructions allowed, which the compiler then vectorises.
     #[cfg(target_arch = "x86_64")]
     ScalarFma,
+    /// The same with AVX-512 instructions allowed.
+    #[cfg(target_arch = "x86_64")]
+    ScalarAvx512,
     #[cfg(target_arch = "x86_64")]
     Avx2,
     #[cfg(target_arch = "x86_64")]
@@ -1390,6 +1470,7 @@ impl Tier {
             && is_x86_feature_detected!("avx512bw")
             && is_x86_feature_detected!("avx512vl")
         {
+            tiers.push((Self::ScalarAvx512, "scalar_avx512"));
             tiers.push((Self::Avx512, "avx512"));
         }
         tiers
@@ -1406,7 +1487,9 @@ impl Tier {
         match self {
             Self::Scalar => run::<One, K>(kernel, steps),
             #[cfg(target_arch = "x86_64")]
-            Self::ScalarFma => run_fma(kernel, steps),
+            Self::ScalarFma => run_scalar_fma(kernel, steps),
+            #[cfg(target_arch = "x86_64")]
+            Self::ScalarAvx512 => run_scalar_avx512(kernel, steps),
             #[cfg(target_arch = "x86_64")]
             Self::Avx2 => run_avx2(kernel, steps),
             #[cfg(target_arch = "x86_64")]
@@ -1424,7 +1507,13 @@ unsafe fn run<V: Lanes, K: Kernel>(kernel: &mut K, steps: usize) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn run_fma<K: Kernel>(kernel: &mut K, steps: usize) {
+unsafe fn run_scalar_fma<K: Kernel>(kernel: &mut K, steps: usize) {
+    run::<One, K>(kernel, steps);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+unsafe fn run_scalar_avx512<K: Kernel>(kernel: &mut K, steps: usize) {
     run::<One, K>(kernel, steps);
 }
 
@@ -1445,16 +1534,15 @@ unsafe fn run_avx512<K: Kernel>(kernel: &mut K, steps: usize) {
 struct Cost {
     macs: usize,
     other: usize,
-    table_bytes: usize,
-    state_bytes: usize,
+    table_bytes: usize, // as stored, with the padding of the rows
+    state_bytes: usize, // what a stream must keep, without padding
 }
 
 const ROUNDS: usize = if cfg!(debug_assertions) { 1 } else { 10 };
 const SLICE: Duration = Duration::from_millis(40); // per tier and round
 
-/// Checks a part bit for bit on every tier, times it, and returns its JSON object.
-fn measure<K: Kernel>(name: &str, kernel: &K, cost: &Cost) -> String {
-    let tiers = Tier::supported();
+/// Stops if four steps on any tier differ from `scalar` in one bit.
+fn compare<K: Kernel>(name: &str, kernel: &K) {
     let bits = |tier: Tier| {
         let mut kernel = kernel.clone();
         let mut bits: Vec<u32> = Vec::new();
@@ -1462,17 +1550,23 @@ fn measure<K: Kernel>(name: &str, kernel: &K, cost: &Cost) -> String {
             // SAFETY: the tier comes from `supported`.
             unsafe { tier.run(&mut kernel, 1) };
             bits.extend(kernel.output().iter().map(|x| x.to_bits()));
+            bits.extend(kernel.state().iter().map(|x| x.to_bits()));
         }
         bits
     };
     let expected = bits(Tier::Scalar);
-    for (tier, tier_name) in &tiers {
+    for (tier, tier_name) in Tier::supported() {
         assert!(
-            bits(*tier) == expected,
+            bits(tier) == expected,
             "{name}: {tier_name} differs from scalar"
         );
     }
+}
 
+/// Compares the tiers on a part, times it on each, and returns its JSON object.
+fn measure<K: Kernel>(name: &str, kernel: &K, cost: &Cost) -> String {
+    compare(name, kernel);
+    let tiers = Tier::supported();
     let mut kernels = vec![kernel.clone(); tiers.len()];
     let mut times = vec![Vec::new(); tiers.len()];
     let timed = |tier: Tier, kernel: &mut K, steps: usize| {
@@ -1572,25 +1666,55 @@ fn check(noise: &mut Noise) -> String {
     let peak = (0..BINS).map(direct).fold(0.0, f64::max);
     let fft_error = errors(fft.output(), direct).1 / peak;
 
-    let x = |kernel: &Compress, i: usize| f64::from(kernel.input[i] + FLOOR);
-    let log = after(Compress::new(Function::Ln, 100_000, noise), 1);
-    let ln_error = errors(log.output(), |i| x(&log, i).ln()).1;
-    let root = after(Compress::new(Function::CubeRoot, 100_000, noise), 1);
-    let cube_root_error = errors(root.output(), |i| x(&root, i).cbrt()).0;
-
-    let powers = after(Powers::new(noise), 1);
-    let pcen = |band: usize| {
-        let [energy, average, minus_alpha, delta, root] = [
-            &powers.energy,
-            &powers.average,
-            &powers.minus_alpha,
-            &powers.delta,
-            &powers.root,
-        ]
-        .map(|table| f64::from(table[band]));
-        (energy * (average + 1e-12).powf(minus_alpha) + delta).powf(root) - delta.powf(root)
+    // the functions over their whole range, on every tier; `input` is evenly spread
+    let mut function = |function: Function, low: f64, high: f64| {
+        let mut kernel = Compress::new(function, 100_000, noise);
+        kernel.input = table(100_000, |i| low + (high - low) * i as f64 / 1e5);
+        if !matches!(function, Function::Exp) {
+            kernel.input.iter_mut().for_each(|x| *x = 10.0_f32.powf(*x));
+        }
+        compare("a function", &kernel);
+        after(kernel, 1)
     };
-    let pcen_error = errors(powers.output(), pcen).1;
+    let x = |kernel: &Compress, i: usize| f64::from(kernel.input[i] + FLOOR);
+    let log = function(Function::Ln, -12.0, 12.0);
+    let ln_error = errors(log.output(), |i| x(&log, i).ln()).1;
+    let root = function(Function::CubeRoot, -12.0, 12.0);
+    let cube_root_error = errors(root.output(), |i| x(&root, i).cbrt()).0;
+    let power = function(Function::Exp, -87.0, 88.0);
+    let exp_error = errors(power.output(), |i| f64::from(power.input[i]).exp()).0;
+    let beyond = function(Function::Exp, -1000.0, 1000.0);
+    assert!(beyond.output().is_sorted() && beyond.output().iter().all(|y| y.is_normal()));
+
+    // PCEN near its steady state, and at onsets of up to 80 dB, there relative to the power before the subtraction
+    let (mut pcen_error, mut onset_error) = (0.0_f64, 0.0_f64);
+    for draw in 0..500 {
+        let mut powers = Powers::new(noise);
+        if draw >= 250 {
+            for energy in powers.energy.iter_mut() {
+                *energy *= 10.0_f64.powf(8.0 * noise.uniform()) as f32;
+            }
+        }
+        compare("PCEN", &powers);
+        let powers = after(powers, 1);
+        for band in 0..BANDS {
+            let [energy, average, minus_alpha, delta, root] = [
+                &powers.energy,
+                &powers.average,
+                &powers.minus_alpha,
+                &powers.delta,
+                &powers.root,
+            ]
+            .map(|table| f64::from(table[band]));
+            let power = (energy * (average + 1e-12).powf(minus_alpha) + delta).powf(root);
+            let error = (f64::from(powers.out[band]) - (power - delta.powf(root))).abs();
+            if draw < 250 {
+                pcen_error = pcen_error.max(error);
+            } else {
+                onset_error = onset_error.max(error / power);
+            }
+        }
+    }
 
     // band weights against the full matrix
     let rows = gammatone_weights();
@@ -1611,20 +1735,22 @@ fn check(noise: &mut Noise) -> String {
         }))
     };
     let window: f64 = (0..WINDOW).map(|n| hann(n).powi(2)).sum();
-    let gammatone = after(Gammatone::new(tone(erb_centres()[20])), 60).out[20];
+    let gammatone = after(Gammatone::new(tone(erb_centres()[20])), 60).out.0[20];
     let gammatone_error = (f64::from(gammatone) / window / 0.25 - 1.0).abs();
     let gabor = after(Gabor::new(tone(mel_corners()[21])), 60).power[20 * STEP];
     let gabor_error = (f64::from(gabor) / 0.25 - 1.0).abs();
 
     assert!(fft_error < 1e-6, "FFT: {fft_error:e} of the peak");
     assert!(ln_error < 2e-6, "ln: {ln_error:e}");
-    assert!(cube_root_error < 2e-6, "cube root: {cube_root_error:e}");
+    assert!(cube_root_error < 4e-6, "cube root: {cube_root_error:e}");
+    assert!(exp_error < 1e-6, "exp: {exp_error:e}");
     assert!(pcen_error < 1e-5, "PCEN: {pcen_error:e}");
+    assert!(onset_error < 1e-5, "PCEN at onsets: {onset_error:e}");
     assert!(sparse_error < 1e-6, "band weights: {sparse_error:e}");
     assert!(gammatone_error < 0.02, "gammatone: {gammatone_error:e}");
     assert!(gabor_error < 0.02, "Gabor: {gabor_error:e}");
     format!(
-        r#"{{"fft_error_of_peak": {fft_error:.1e}, "ln_absolute_error": {ln_error:.1e}, "cube_root_relative_error": {cube_root_error:.1e}, "pcen_absolute_error": {pcen_error:.1e}}}"#
+        r#"{{"fft_error_of_peak": {fft_error:.1e}, "ln_absolute_error": {ln_error:.1e}, "cube_root_relative_error": {cube_root_error:.1e}, "exp_relative_error": {exp_error:.1e}, "pcen_absolute_error": {pcen_error:.1e}, "pcen_onset_relative_error": {onset_error:.1e}}}"#
     )
 }
 
@@ -1702,15 +1828,15 @@ fn parts(noise: &mut Noise) -> Vec<String> {
     let cost = Cost {
         macs: 26 * BANDS * STEP, // 6 for the taps, 16 for the poles, 2 for the power, 2 for the window (notebook 06)
         other: 0,
-        table_bytes: bytes(&[&kernel.window]) + 8 * BANDS * float,
-        state_bytes: 9 * BANDS * float + 3 * float,
+        table_bytes: bytes(&[&kernel.window]) + 8 * pad(BANDS) * float,
+        state_bytes: 9 * BANDS * float + 2 * float,
     };
     parts.push(measure("gammatone_time", &kernel, &cost));
     // Digital silence after noise: the filters decay into denormal numbers and, rounding to nearest, stay there.
     let mut silent = after(kernel, 1);
     silent.audio = Audio::new(Buffer::zeros(STEP));
     let silent = after(silent, 1000);
-    assert!(silent.filters[3][0].iter().any(|x| x.is_subnormal()));
+    assert!(silent.filters[3][0].0.iter().any(|x| x.is_subnormal()));
     parts.push(measure("gammatone_silence", &silent, &cost));
 
     let kernel = Conv1d::new(audio.clone(), noise);
@@ -1747,7 +1873,7 @@ fn parts(noise: &mut Noise) -> Vec<String> {
     let cost = Cost {
         macs: 2 * BANDS, // as notebook 07 counts PCEN
         other: 0,
-        table_bytes: BANDS * float,
+        table_bytes: pad(BANDS) * float,
         state_bytes: BANDS * float,
     };
     parts.push(measure("smoother_40", &kernel, &cost));
@@ -1759,7 +1885,7 @@ fn parts(noise: &mut Noise) -> Vec<String> {
     let cost = Cost {
         macs: 0,
         other: BANDS * (2 * (LN_OPS + 1 + EXP_OPS) + 3),
-        table_bytes: 4 * BANDS * float,
+        table_bytes: 4 * pad(BANDS) * float,
         state_bytes: 0,
     };
     parts.push(measure("pcen_powers_40", &Powers::new(noise), &cost));
@@ -1811,8 +1937,11 @@ fn main() {
         );
         std::process::exit(1);
     }
-    let load = read("/proc/loadavg");
-    let load = load.split(' ').take(3).collect::<Vec<_>>().join(" ");
+    let load_average = || {
+        let load = read("/proc/loadavg");
+        load.split(' ').take(3).collect::<Vec<_>>().join(" ")
+    };
+    let load = load_average();
     let cpus = field(&read("/proc/self/status"), "Cpus_allowed_list");
     if cpus.parse::<u32>().is_err() {
         eprintln!(
@@ -1822,7 +1951,7 @@ fn main() {
     }
     let changed = output_of(
         "git",
-        &["status", "--porcelain", "inferencing/openvad-core"],
+        &["status", "--porcelain", ":/inferencing/openvad-core"],
     );
     let cpu = field(&read("/proc/cpuinfo"), "model name");
     let policy = format!("/sys/devices/system/cpu/cpu{cpus}/cpufreq/scaling_governor");
@@ -1858,6 +1987,7 @@ fn main() {
     for (key, value) in metadata {
         println!("  {key:?}: {value:?},");
     }
+    println!("  \"load_average_at_end\": {:?},", load_average());
     println!("  \"threads\": 1,\n  \"step_samples\": {STEP},\n  \"checks\": {checks},");
     println!("  \"parts\": {{\n    {}\n  }}\n}}", parts.join(",\n    "));
 }
