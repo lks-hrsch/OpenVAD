@@ -3,12 +3,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The difference between pairs of systems over a group of benchmarks, with a paired 95% bootstrap interval.
+"""The difference between pairs of systems over a group of benchmarks, with a paired 95% interval.
 
 The difference is the mean over the pairs (one per training seed) of the mean over the benchmarks, each benchmark
-counting the same. A resample draws the units of the whole group once, by name, so a unit is drawn for both systems
-and for every benchmark that holds it, and then draws the pairs. Drawing n pairs from n shows only (n - 1) / n of the
-variance between seeds, so with three seeds the interval is somewhat too narrow: read the difference of every pair too.
+counting the same. Its interval has two parts, added in quadrature (`interval`): a bootstrap over the units and a t
+interval over the pairs. A resample draws the units of the whole group once, by name, so a unit is drawn for both
+systems and for every benchmark that holds it. The pairs are not drawn: three drawn from three vary too little.
 """
 
 import argparse
@@ -26,6 +26,7 @@ from openvad_bench.systems import Row
 
 
 METRICS = ("F1 at the threshold", "F1 at 0.5", "AUC")
+T_95 = {2: 12.706, 3: 4.303, 4: 3.182, 5: 2.776}  # number of pairs: two-sided 95% point of Student's t, one degree less
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,24 @@ class Difference:
     low: float
     high: float
     per_pair: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class Level:
+    """The mean over the benchmarks of each of METRICS, and with `drop` that on their 16 kHz datasets."""
+
+    system: str
+    values: tuple[float, ...]
+    base: tuple[float, ...] | None
+
+
+def interval(per_pair: np.ndarray, drawn: np.ndarray) -> tuple[float, float]:
+    """95% bounds around the mean of `per_pair`, the difference of every pair; `drawn` is that mean on every resample
+    of the units. With one pair they cover the units only."""
+    point, n = per_pair.mean(), len(per_pair)
+    seeds = T_95[n] * per_pair.std(ddof=1) / math.sqrt(n) if n > 1 else 0.0
+    low, high = np.percentile(drawn, [2.5, 97.5])
+    return float(point - np.hypot(point - low, seeds)), float(point + np.hypot(high - point, seeds))
 
 
 def _resampled(
@@ -114,15 +133,26 @@ def compare(
     chunk_samples: int = 512,
     drop: bool = False,
     resamples: int = bootstrap.RESAMPLES,
-) -> list[Difference]:
-    """One difference (first minus second system of the pairs) per entry of METRICS, from the finished runs.
+) -> tuple[list[Difference], list[Level]]:
+    """One difference (first minus second system of the pairs) per entry of METRICS, from the finished runs, and the
+    level of every system.
 
     With `drop`, a system's value on a condition dataset is first reduced by its value on the dataset it was made from,
     so a positive difference means that the first system loses less.
     """
+    first, second = ([row.name for row in side] for side in zip(*pairs, strict=True))
+    if len(set(first)) < len(first) or 1 < len(set(second)) < len(second):
+        raise SystemExit("a system stands twice on one side of the pairs; only one reference may, as every second one")
+    if len(pairs) > max(T_95):
+        raise SystemExit(f"at most {max(T_95)} pairs, got {len(pairs)}")
     for benchmark in benchmarks if drop else ():
-        if family(benchmark.dataset) == benchmark.dataset:
+        base = family(benchmark.dataset)
+        if base == benchmark.dataset:
             raise SystemExit(f"{benchmark} is not a condition of another dataset, so nothing can be lost")
+        for row in (row for pair in pairs for row in pair):
+            at, at_base = (threshold_of(row, entries, dataset) for dataset in (benchmark.dataset, base))
+            if at != at_base:  # the change would mix the audio with the tuning
+                raise SystemExit(f"{row.name} has threshold {at:g} on {benchmark.dataset} and {at_base:g} on {base}")
     bases = {b: replace(b, dataset=family(b.dataset)) for b in benchmarks} if drop else {}
     needed = list(dict.fromkeys([*benchmarks, *bases.values()]))
     datasets = list(dict.fromkeys(benchmark.dataset for benchmark in needed))
@@ -149,7 +179,6 @@ def compare(
     rng = np.random.default_rng(bootstrap.SEED)
     n = len(units)
     multiplicity = np.stack([np.bincount(rng.integers(0, n, n), minlength=n) for _ in range(resamples)]).astype(float)
-    picked = rng.integers(0, len(pairs), (resamples, len(pairs)))
 
     values: dict[tuple[str, Benchmark], np.ndarray] = {}
     for dataset in datasets:
@@ -159,35 +188,55 @@ def compare(
         for name, row in rows.items():
             scores = score.read_scores(jobs[name, dataset].out_dir, prepared)
             for benchmark, where in frames.items():
-                values[name, benchmark] = _values(
+                found = _values(
                     scores[where], prepared.label[where], unit[prepared.frame_file[where]], multiplicity,
                     threshold_of(row, entries, dataset), binary=row.binary,
                 )  # fmt: skip
-    group = {
-        name: np.mean([values[name, b] - (values[name, bases[b]] if drop else 0.0) for b in benchmarks], axis=0)
-        for name in rows
-    }
+                for metric, drawn in zip(METRICS, found[:, 1:], strict=True):
+                    lost = np.count_nonzero(~np.isfinite(drawn))
+                    if lost and not (row.binary and metric == "AUC"):
+                        where = f"{name} on {benchmark}"
+                        raise SystemExit(f"{where}: no {metric} in {lost} of {resamples} resamples, too few units")
+                values[name, benchmark] = found
 
-    per_pair = np.stack([group[first.name] - group[second.name] for first, second in pairs])
-    found = []
-    for i, metric in enumerate(METRICS):
-        drawn = per_pair[picked, i, 1 + np.arange(resamples)[:, None]].mean(axis=1)
-        finite = drawn[np.isfinite(drawn)]
-        low, high = np.percentile(finite, [2.5, 97.5]) if finite.size else (np.nan, np.nan)
-        points = per_pair[:, i, 0]
-        found.append(Difference(metric, float(points.mean()), float(low), float(high), tuple(points.tolist())))
-    return found
+    def group(name: str, of: Sequence[Benchmark]) -> np.ndarray:
+        return np.mean([values[name, benchmark] for benchmark in of], axis=0)
 
-
-def render(differences: Sequence[Difference], pairs: Sequence[tuple[Row, Row]]) -> str:
-    def cell(value: float) -> str:
-        return f"{value:+.4f}" if math.isfinite(value) else "n/a"
-
-    lines = [
-        " | ".join(["| Metric | Difference | 95 % interval", *(f"{a.name} - {b.name}" for a, b in pairs)]) + " |",
-        "|---" * (3 + len(pairs)) + "|",
+    level = {name: group(name, benchmarks) for name in rows}
+    base_level = {name: group(name, [bases[b] for b in benchmarks]) for name in rows} if drop else {}
+    levels = [Level(name, tuple(level[name][:, 0]), tuple(base_level[name][:, 0]) if drop else None) for name in rows]
+    change = {name: level[name] - base_level[name] if drop else level[name] for name in rows}
+    per_pair = np.stack([change[a.name] - change[b.name] for a, b in pairs])  # pairs, metrics, 1 + resamples
+    differences = [
+        Difference(metric, float(of[:, 0].mean()), *interval(of[:, 0], of[:, 1:].mean(axis=0)), tuple(of[:, 0]))
+        for metric, of in zip(METRICS, per_pair.swapaxes(0, 1), strict=True)
     ]
-    for d in differences:
-        interval = f"[{cell(d.low)}, {cell(d.high)}]" if math.isfinite(d.low) else "n/a"
-        lines.append("| " + " | ".join([d.metric, cell(d.point), interval, *map(cell, d.per_pair)]) + " |")
-    return "\n".join(lines)
+    return differences, levels
+
+
+def render(differences: Sequence[Difference], levels: Sequence[Level], pairs: Sequence[tuple[Row, Row]]) -> str:
+    def cell(value: float, spec: str = "+.4f") -> str:
+        return format(value, spec) if math.isfinite(value) else "n/a"
+
+    def table(header: Sequence[str], body: Sequence[Sequence[str]]) -> list[str]:
+        return ["| " + " | ".join(line) + " |" for line in (header, ["---"] * len(header), *body)]
+
+    covers = "95 % interval (units only)" if len(pairs) == 1 else "95 % interval"
+    difference = [
+        [d.metric, cell(d.point), f"[{cell(d.low)}, {cell(d.high)}]" if math.isfinite(d.low) else "n/a"]
+        + [cell(value) for value in d.per_pair]
+        for d in differences
+    ]
+    level = []
+    for x in levels:
+        cells = [cell(value, ".4f") for value in x.values]
+        if x.base is not None:
+            cells = [f"{cell(base, '.4f')} to {value}" for base, value in zip(x.base, cells, strict=True)]
+        level.append([x.system, *cells])
+    return "\n".join(
+        [
+            *table(["Metric", "Difference", covers, *(f"{a.name} - {b.name}" for a, b in pairs)], difference),
+            "",
+            *table(["System", *METRICS], level),
+        ]
+    )

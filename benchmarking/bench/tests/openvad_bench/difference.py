@@ -10,10 +10,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from adapters_support import write_adapter
+from adapters_support import make_row, write_adapter
 from openvad_bench import __main__ as cli
 from openvad_bench import metrics, schedule, systems
-from openvad_bench.difference import Benchmark, Difference, compare, parse_benchmark
+from openvad_bench.difference import Benchmark, Difference, compare, interval, parse_benchmark
 from openvad_bench.paths import runs_dir
 from openvad_bench.thresholds import Entry
 from prepared_support import FakeFile, write_prepared, write_run
@@ -76,7 +76,7 @@ def two_datasets() -> dict[str, list[FakeFile]]:
 
 
 def of(rows: dict[str, systems.Row], pairs=PAIRS, benchmarks=(CLIPS, CALLS), **options) -> dict[str, Difference]:
-    found = compare([(rows[a], rows[b]) for a, b in pairs], benchmarks, **{"resamples": 60, **options})
+    found, _ = compare([(rows[a], rows[b]) for a, b in pairs], benchmarks, **{"resamples": 60, **options})
     return {difference.metric: difference for difference in found}
 
 
@@ -112,9 +112,8 @@ def test_the_interval_is_that_of_the_same_resamples_of_the_frames(scene):
     units = sorted({f.unit for files in chosen.values() for f in files})
     rng = np.random.default_rng(0)
     draws = [rng.integers(0, len(units), len(units)) for _ in range(resamples)]
-    seeds = rng.integers(0, len(PAIRS), (resamples, len(PAIRS)))
     f1, auc = [], []
-    for draw, picked in zip(draws, seeds, strict=True):
+    for draw in draws:
         values = {}
         for benchmark, files in chosen.items():
             drawn = [f for i in draw for f in files if f.unit == units[i]]
@@ -123,12 +122,12 @@ def test_the_interval_is_that_of_the_same_resamples_of_the_frames(scene):
                 confusion = metrics.confusion(scores, labels, 0.5)
                 values[system, benchmark] = np.array([metrics.f1(confusion), metrics.auc(scores, labels)])
         per_pair = [np.mean([values[a, x] - values[b, x] for x in chosen], axis=0) for a, b in PAIRS]
-        mean = np.mean([per_pair[i] for i in picked], axis=0)
+        mean = np.mean(per_pair, axis=0)
         f1.append(mean[0])
         auc.append(mean[1])
-    assert (found["F1 at 0.5"].low, found["F1 at 0.5"].high) == pytest.approx(np.percentile(f1, [2.5, 97.5]), abs=1e-12)
-    # the area comes from score bins
-    assert (found["AUC"].low, found["AUC"].high) == pytest.approx(np.percentile(auc, [2.5, 97.5]), abs=2e-3)
+    for metric, drawn, tolerance in (("F1 at 0.5", f1, 1e-12), ("AUC", auc, 2e-3)):  # the area comes from score bins
+        low, high = interval(np.array(found[metric].per_pair), np.array(drawn))
+        assert (found[metric].low, found[metric].high) == pytest.approx((low, high), abs=tolerance)
 
 
 def constant(rate: dict[tuple[str, str], float]) -> Callable[[str, str], Callable[[FakeFile], np.ndarray]]:
@@ -162,16 +161,33 @@ def test_a_unit_of_two_benchmarks_is_drawn_for_both(scene):
     assert (found["F1 at 0.5"].low, found["F1 at 0.5"].high) == pytest.approx((0, 0), abs=1e-12)
 
 
-def test_the_pairs_are_drawn_too(scene):
-    """Every unit gives the same difference, so only the draw of the pairs moves the mean."""
+def test_the_seeds_widen_the_interval_by_a_t_interval(scene):
+    """Every unit gives the same difference, so the interval is that of the pairs alone."""
     name = "openvad-medium-tel"
     rate = {(system, f"{name} mls:{u}"): r for system, r in (("b0", 0.1), ("b1", 0.4)) for u in "abcdef"}
     rows = scene({name: speech_files("abcdef")}, constant(rate))
     both = of(rows, PAIRS, [Benchmark(name)])["F1 at 0.5"]
-    assert (both.low, both.high) == pytest.approx(both.per_pair)
-    assert both.per_pair[0] < both.point < both.per_pair[1]
+    # t for one degree of freedom, times the standard deviation of two values over the root of 2
+    half = 12.706 * abs(both.per_pair[1] - both.per_pair[0]) / 2
+    assert half > 0.1
+    assert (both.low, both.high) == pytest.approx((both.point - half, both.point + half))
     one = of(rows, PAIRS[:1], [Benchmark(name)])["F1 at 0.5"]
     assert (one.low, one.high) == pytest.approx((one.point, one.point))
+
+
+@pytest.mark.parametrize("n_pairs", [2, 3, 4, 5])
+def test_the_interval_covers_the_truth_when_only_the_seeds_differ(n_pairs):
+    rng = np.random.default_rng(0)
+    worlds = rng.normal(0.0, 1.0, (4000, n_pairs))
+    covered = [low <= 0 <= high for low, high in (interval(w, np.full(10, w.mean())) for w in worlds)]
+    assert np.mean(covered) == pytest.approx(0.95, abs=0.015)
+
+
+def test_the_parts_of_the_units_and_the_seeds_add_in_quadrature():
+    per_pair = np.array([0.0, 1.0, 2.0])  # mean 1, standard deviation 1
+    drawn = np.linspace(-1.0, 5.0, 1001)  # 2.5 and 97.5 percentile: -0.85 and 4.85
+    seeds = 4.303 / np.sqrt(3)
+    assert interval(per_pair, drawn) == pytest.approx((1 - np.hypot(1.85, seeds), 1 + np.hypot(3.85, seeds)))
 
 
 def test_the_interval_of_the_area_is_moved_onto_the_exact_value(scene):
@@ -197,6 +213,23 @@ def test_drop_compares_what_each_system_loses_from_16_khz(scene):
         assert difference.low < difference.point < difference.high
 
 
+def test_drop_draws_a_unit_for_the_condition_and_its_16_khz_dataset(scene):
+    """`b0` misses as much of unit a at 16 kHz as in the condition: drawn together, it never changes."""
+    names = ("openvad-medium", "openvad-medium-tel")
+    rate = {("b0", f"{name} mls:a"): 0.6 for name in names}
+    rows = scene(dict.fromkeys(names, speech_files("abcdef")), constant(rate))
+    found = of(rows, PAIRS[:1], [Benchmark(names[1])], drop=True)["F1 at 0.5"]
+    assert (found.low, found.point, found.high) == pytest.approx((0, 0, 0), abs=1e-12)
+
+
+def test_drop_needs_one_threshold_for_both_datasets(scene):
+    rows = scene(two_datasets())
+    own = [Entry("b1", "1.0", 0.7, "openvad-medium-tel")]
+    with pytest.raises(SystemExit, match=r"b1 has threshold 0\.7 on openvad-medium-tel and 0\.5 on openvad-medium"):
+        of(rows, benchmarks=[CLIPS], entries=own, drop=True)
+    of(rows, benchmarks=[CLIPS], entries=own)
+
+
 def test_drop_needs_a_condition_dataset(scene):
     with pytest.raises(SystemExit, match="openvad-medium:callhome is not a condition of another dataset"):
         of(scene(two_datasets()), drop=True)
@@ -206,6 +239,33 @@ def test_a_binary_system_has_no_area(scene):
     found = of(scene(two_datasets(), binary=True))
     assert np.isnan([found["AUC"].point, found["AUC"].low, found["AUC"].high]).all()
     assert np.isfinite([found["F1 at 0.5"].low, found["F1 at 0.5"].high]).all()
+
+
+def test_a_resample_without_a_value_stops_the_comparison(scene):
+    """Only unit a has speech, so some resamples have none."""
+    name = "openvad-medium-tel"
+    files = [f if f.unit == "mls:a" else replace(f, labels=np.zeros(100, np.uint8)) for f in speech_files("abc")]
+    rows = scene({name: files}, constant({}))
+    with pytest.raises(SystemExit, match=r"a0 on openvad-medium-tel: no F1 at the threshold in \d+ of 60 resamples"):
+        of(rows, benchmarks=[Benchmark(name)])
+
+
+@pytest.mark.parametrize(
+    ("pairs", "message"),
+    [
+        ([("a0", "b0"), ("a0", "b1")], "a system stands twice"),
+        ([("a0", "b0"), ("a1", "b0"), ("b1", "a0")], "a system stands twice"),
+        ([(name, "b0") for name in ("a0", "a1", "b1", "a2", "a3", "a4")], "at most 5 pairs"),
+    ],
+)
+def test_pairs_that_are_not_one_per_seed_are_refused(pairs, message):
+    with pytest.raises(SystemExit, match=message):
+        compare([(make_row(a), make_row(b)) for a, b in pairs], [CLIPS])
+
+
+def test_one_reference_may_stand_against_every_seed(scene):
+    found = of(scene(two_datasets()), [("a0", "b0"), ("a1", "b0")])["F1 at 0.5"]
+    assert found.low < found.point < found.high
 
 
 def test_every_missing_run_is_named(scene):
@@ -254,7 +314,25 @@ def test_the_command_prints_the_differences_and_the_thresholds(scene, tmp_path, 
         f"{value:+.4f}" for value in found.per_pair
     )
     assert f"| F1 at the threshold | {cells} |" in out
+    assert "| System | F1 at the threshold | F1 at 0.5 | AUC |" in out
     assert sorted(runs_dir().rglob("*")) == before  # it only reads
+
+
+def test_the_command_prints_the_levels_and_says_when_the_seeds_are_not_covered(scene, capsys, monkeypatch):
+    datasets = two_datasets()
+    scene(datasets)
+    monkeypatch.setattr(cli, "RESAMPLES", 60)
+
+    def level(system: str, dataset: str) -> str:
+        files = [f for f in datasets[dataset] if f.source != "callhome"]
+        return f"{metrics.f1(metrics.confusion(*pooled(files, noisy(system, dataset)), 0.5)):.4f}"
+
+    assert cli.main(["difference", "--pair", "a0", "b0", "--benchmark", str(CLIPS), "--drop"]) == 0
+    out = capsys.readouterr().out
+    assert "| Metric | Difference | 95 % interval (units only) | a0 - b0 |" in out
+    for system in ("a0", "b0"):
+        cell = f"{level(system, 'openvad-medium')} to {level(system, 'openvad-medium-tel')}"
+        assert f"| {system} | {cell} | {cell} |" in out
 
 
 @pytest.mark.parametrize("missing", ["--pair", "--benchmark"])
