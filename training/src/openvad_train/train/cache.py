@@ -71,16 +71,15 @@ def _pointer_digest(rows: pl.DataFrame) -> str:
 
 
 def _is_current(parquet: Path, pcm: Path, pointers: Path, rows: pl.DataFrame) -> bool:
-    """Whether the pair holds `rows`; the size check is for a cleaner of `/tmp` that took the samples."""
-    if not (parquet.is_file() and pcm.is_file()):
+    """Whether the pair holds `rows`; the checks of file and size are for a cleaner of `/tmp` that took a part."""
+    if not (parquet.is_file() and pcm.is_file() and pointers.is_file()):
         return False
     cached = asyncio.run(read_parquet(parquet))
-    if not cached.select(COPIED).equals(rows.select(COPIED)) or pcm.stat().st_size != 2 * cached["samples"].sum():
-        return False
-    if not pointers.is_file():
-        print(f"{pointers} is missing, as for a pair from before it existed: taking the audio as current", flush=True)
-        write_text_atomic(pointers, _pointer_digest(rows))
-    return pointers.read_text() == _pointer_digest(rows)
+    return (
+        cached.select(COPIED).equals(rows.select(COPIED))
+        and pcm.stat().st_size == 2 * cached["samples"].sum()
+        and pointers.read_text() == _pointer_digest(rows)
+    )
 
 
 def _to_int16(row: dict, audio: np.ndarray) -> np.ndarray:

@@ -444,6 +444,8 @@ def test_a_missing_cache_names_the_command_that_builds_it(tmp_path: Path, cache:
 def test_a_signal_to_the_whole_process_group_ends_the_run_with_a_checkpoint(
     tmp_path: Path, number: signal.Signals
 ) -> None:
+    if signal.getsignal(number) == signal.SIG_IGN:
+        pytest.skip(f"{number.name} is ignored here (nohup), so the run ignores it too")
     options = ["--name", "a", "--steps", "100000", "--batch-size", "1", "--allow-dirty"]
     command = [sys.executable, "-m", "openvad_train.train.run", *options]
     folder = tmp_path / "data/runs/a"

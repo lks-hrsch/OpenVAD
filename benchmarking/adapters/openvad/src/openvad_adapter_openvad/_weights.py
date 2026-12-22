@@ -25,16 +25,15 @@ def load_pinned(path: Path, sha256: str) -> OpenVAD:
     if not path.is_file():
         raise FileNotFoundError(f"{path} is missing. {HOW_TO_MAKE}")
     data = path.read_bytes()  # one read: the bytes that are hashed are the bytes that are loaded
+    if (got := hashlib.sha256(data).hexdigest()) != sha256:
+        raise ValueError(
+            f"{path}: sha256 {got}, pinned {sha256}. To evaluate this file, write {got} into "
+            f"WEIGHTS_SHA256 (adapter.py) and weights_sha256 (system.toml). {HOW_TO_MAKE}"
+        )
     with tempfile.TemporaryDirectory() as folder:
         copy = Path(folder) / path.name
         copy.write_bytes(data)  # load_weights takes a path
         try:
-            model = load_weights(copy)  # safetensors, so reading an unverified file runs no code
+            return load_weights(copy)
         except (safetensors.SafetensorError, ValueError, RuntimeError) as error:
             raise ValueError(f"{path} is not an OpenVAD weights file ({error}). {HOW_TO_MAKE}") from error
-    if (got := hashlib.sha256(data).hexdigest()) != sha256:
-        raise ValueError(
-            f"{path}: sha256 {got}, pinned {sha256}. To evaluate this file, write {got} into "
-            "WEIGHTS_SHA256 (adapter.py) and weights_sha256 (system.toml)"
-        )
-    return model

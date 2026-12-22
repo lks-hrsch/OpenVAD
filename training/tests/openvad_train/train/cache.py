@@ -317,16 +317,14 @@ def test_a_cache_of_republished_audio_is_rebuilt(root, cache, five, capsys):
     np.testing.assert_array_equal(pcm[start : start + samples], louder)
 
 
-def test_a_pair_from_before_the_pointer_hash_is_kept_and_gets_one(root, cache, five, capsys):
+def test_a_pair_without_its_pointer_hash_is_rebuilt(root, cache, five, capsys):
+    """Nothing tells which audio it holds: a cleaner of `/tmp` can take the hash alone."""
     build_cache("train", root, cache)
     written = (cache / "train.pointers.sha256").read_text()
     (cache / "train.pointers.sha256").unlink()
-    (root / "a.tar").unlink()  # a rebuild would fail
     capsys.readouterr()
     build_cache("train", root, cache)
-    out = capsys.readouterr().out
-    assert "train.pointers.sha256" in out
-    assert "reusing" in out
+    assert "building" in capsys.readouterr().out
     assert (cache / "train.pointers.sha256").read_text() == written
 
 
