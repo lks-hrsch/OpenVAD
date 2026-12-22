@@ -8,6 +8,13 @@
 
 use openvad_core::{GROUP_DELAY_16K, HALF_BAND, decimate_2x, interpolate_2x};
 
+// The plain path is private: the test compiles its own copy of the module to reach it.
+#[path = "../src/resample.rs"]
+#[allow(dead_code, unused_imports)]
+mod resample;
+#[path = "../src/resample_coefficients.rs"]
+mod resample_coefficients;
+
 const INPUT: [f32; 80] = [
     0.27392337,
     -0.46042657,
@@ -245,4 +252,61 @@ fn centre_tap_and_zeros_make_interpolation_copy_delayed_input() {
 fn known_vector_is_bitwise_stable() {
     assert_eq!(bits(&decimate_2x(&INPUT)), DECIMATED);
     assert_eq!(bits(&interpolate_2x(&INPUT[..40])), INTERPOLATED_FIRST_40);
+}
+
+/// Uniform in [-1, 1) from a fixed xorshift, so the signals are the same everywhere.
+fn noise(len: usize) -> Vec<f32> {
+    let mut state = 0x9E37_79B9_u32;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            f32::from_bits(0x3f80_0000 | (state >> 9)).mul_add(2.0, -3.0)
+        })
+        .collect()
+}
+
+/// Lengths 0 to 200, silence of both signs, full scale, denormals, impulses and one long signal.
+fn signals() -> Vec<Vec<f32>> {
+    let long = noise(100_001);
+    let scaled = |scale: f32| long[..1001].iter().map(|v| v * scale).collect::<Vec<_>>();
+    let mut signals: Vec<Vec<f32>> = (0..=200).map(|n| long[..n].to_vec()).collect();
+    signals.push(vec![0.0; 1001]);
+    signals.push(vec![-0.0; 1001]);
+    signals.push(scaled(0.0)); // zeros of random sign
+    signals.push(long[..1001].iter().map(|v| v.signum()).collect());
+    signals.push(scaled(f32::MIN_POSITIVE)); // denormals
+    signals.push(scaled(1e-44)); // products with the small taps round to a signed zero
+    // among negative zeros, also the values that spread as NaN
+    for at in [0, 1, 100, 101] {
+        for value in [1.0, -1.0, f32::INFINITY, f32::NAN] {
+            let mut x = vec![-0.0; 301];
+            x[at] = value;
+            signals.push(x);
+        }
+    }
+    signals.push(long);
+    signals
+}
+
+/// The same bits, sign of zero included; a NaN where a NaN is, whatever its payload.
+fn assert_same_bits(fast: &[f32], plain: &[f32], what: &str) {
+    assert_eq!(fast.len(), plain.len(), "{what}");
+    for (i, (a, b)) in fast.iter().zip(plain).enumerate() {
+        assert!(
+            a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+            "{what}, output {i}: {a:e} against {b:e}"
+        );
+    }
+}
+
+/// On a CPU without AVX2 and FMA, and on other architectures, both sides are the plain path.
+#[test]
+fn fast_path_equals_the_plain_path_bit_for_bit() {
+    for (s, x) in signals().iter().enumerate() {
+        let what = format!("signal {s} of {} samples", x.len());
+        assert_same_bits(&decimate_2x(x), &resample::decimate_plain(x), &what);
+        assert_same_bits(&interpolate_2x(x), &resample::interpolate_plain(x), &what);
+    }
 }
