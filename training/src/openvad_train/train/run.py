@@ -12,6 +12,7 @@ validation ROC AUC. SIGTERM, SIGINT and SIGHUP finish the current step, write `l
 
 import argparse
 import asyncio
+import fcntl
 import json
 import math
 import os
@@ -34,7 +35,7 @@ from openvad.weights import parameter_count, save_weights
 from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
-from openvad_train.train.cache import train_cache_dir
+from openvad_train.train.cache import lock_cache, train_cache_dir
 from openvad_train.train.data import EpochBatches, SmallSegments
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
@@ -43,7 +44,7 @@ LOG_EVERY = 100  # steps
 CHECK_EVERY = 500  # steps between two checkpoints, each followed by a validation
 WORKERS = 4
 REPO = Path(__file__).parent
-AUDIO_OPTIONS = ("no_phone_line", "packet_loss", "gain", "line_noise", "low_pass")
+AUDIO_OPTIONS = ("no_phone_line", "packet_loss", "gain", "line_noise", "low_pass", "loudness")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -82,7 +83,8 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     cache_dir().mkdir(parents=True, exist_ok=True)
     lock = take_share_lock(f"run-{args.name}")
     try:
-        _run(args, stop)
+        with lock_cache(train_cache_dir(), fcntl.LOCK_SH):
+            _run(args, stop)
     finally:
         lock.unlink(missing_ok=True)
 
@@ -90,7 +92,7 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
 def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     cache = train_cache_dir()
     for split in ("train", "validation"):
-        if not (cache / f"{split}.parquet").exists():
+        if not all((cache / f"{split}.{kind}").is_file() for kind in ("parquet", "pcm")):
             raise SystemExit(f"no {split} cache in {cache}; build it with: just train-cache {split}")
     folder = data_dir() / "runs" / args.name
     last, metrics = folder / "last.pt", folder / "metrics.jsonl"
@@ -104,7 +106,7 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
         raise SystemExit("the code is not committed, so nobody could repeat this run: commit it or pass --allow-dirty")
 
     line = {"gain_db": args.gain, "line_noise": args.line_noise, "low_pass": args.low_pass}
-    channel = {"phone_line": not args.no_phone_line, "packet_loss": args.packet_loss, **line}
+    channel = {"phone_line": not args.no_phone_line, "packet_loss": args.packet_loss, "loudness": args.loudness, **line}
     segments = SmallSegments(cache, "train", args.seed, **channel)
     validation = SmallSegments(cache, "validation", args.seed)
     rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
@@ -140,13 +142,13 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     if args.resume:
         started = json.loads((folder / "config.json").read_text())
         for key, value in config.items():
-            if started[key] != value:
-                raise SystemExit(f"{folder} was started with other {key}: {started[key]}, now {value}")
-        if started["gpu"] and not environment["gpu"]:
+            if started.get(key) != value:
+                raise SystemExit(f"{folder} was started with other {key}: {started.get(key)}, now {value}")
+        if started.get("gpu") and not environment["gpu"]:
             raise SystemExit(f"{folder} was started on a {started['gpu']}, and there is no GPU now")
         for key, value in environment.items():
-            if started[key] != value:
-                print(f"warning: {key} was {started[key]} at the start of the run and is {value} now", flush=True)
+            if started.get(key) != value:
+                print(f"warning: {key} was {started.get(key)} at the start of the run and is {value} now", flush=True)
         if last.exists():
             step, _ = load_checkpoint(last, model, optimizer, scheduler)
         config = {**started, "resumed": [*started.get("resumed", []), {"step": step, "time": now, **environment}]}
@@ -293,6 +295,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     line.add_argument("--gain", action="store_const", const=[-8, 0], help="gain of -8 to 0 dB")
     line.add_argument("--line-noise", action="store_const", const=[-66, -54], help="white noise of -66 to -54 dBFS")
     line.add_argument("--low-pass", action="store_const", const=[3300, 3500], help="edge at 3.3 to 3.5 kHz, on half")
+    parser.add_argument(
+        "--loudness", action="store_const", const=[-30, 10], help="last step, on all train audio: gain of -30 to 10 dB"
+    )
     parser.add_argument("--resume", action="store_true", help="continue the run; repeat its other arguments")
     parser.add_argument("--allow-dirty", action="store_true", help="run uncommitted code and save its changes")
     return parser.parse_args(argv)

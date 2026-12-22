@@ -528,7 +528,7 @@ Stored codec leg:
 
 ### Train-time narrowband
 
-A training with packet loss (off by default) calls `apply_channel` (`dataset/packet_loss.py`), which is the step below with packet loss and concealment and also returns the frames that training ignores; validation, test and a training without it call the step below alone. A training can also put line settings in front of the step (`train/line.py`) or leave the step out (`--no-phone-line`) ([ADR 0021](../adr/0021-telephone-channel-simulation.md), proposed).
+A training with packet loss (off by default) calls `apply_channel` (`dataset/packet_loss.py`), which is the step below with packet loss and concealment and also returns the frames that training ignores; validation, test and a training without it call the step below alone. A training can also put line settings in front of the step (`train/line.py`), leave the step out (`--no-phone-line`) or draw a random loudness for every sample as the last step (`--loudness`) ([ADR 0021](../adr/0021-telephone-channel-simulation.md), proposed).
 
 `dataset/narrowband.py` provides `apply_narrowband(audio, band, rng, p_narrow=0.35) -> audio` (owner, 2026-11-06):
 

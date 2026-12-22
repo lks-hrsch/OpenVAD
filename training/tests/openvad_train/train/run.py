@@ -3,6 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import fcntl
 import json
 import os
 import signal
@@ -19,6 +20,7 @@ import torch
 
 from openvad.weights import load_weights
 from openvad_train.raw import file_hash, take_share_lock
+from openvad_train.train import cache as train_cache
 from openvad_train.train import run
 from openvad_train.train.data import SmallSegments
 
@@ -112,7 +114,7 @@ def metrics(folder: Path, split: str | None = None) -> list[dict]:
 def assert_same_run(a: Path, b: Path) -> None:
     assert metrics(a) == metrics(b)
     assert (a / "model.safetensors").read_bytes() == (b / "model.safetensors").read_bytes()
-    first, second = (torch.load(folder / "last.pt", weights_only=True) for folder in (a, b))
+    first, second = (torch.load(folder / "last.pt", "cpu", weights_only=True) for folder in (a, b))
     assert first["step"] == second["step"]
     assert first["scheduler"] == second["scheduler"]
     assert all(torch.equal(first["model"][name], second["model"][name]) for name in first["model"])
@@ -175,6 +177,22 @@ def test_a_resumed_run_equals_an_uninterrupted_one(tmp_path: Path, stop: StopAft
     resumed = json.loads((folder / "config.json").read_text())["resumed"]
     assert [entry["step"] for entry in resumed] == [stopped]
     assert "commit" in resumed[0]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("backbone", ["gru", "lstm"])
+def test_two_runs_on_the_gpu_give_the_same_weights(tmp_path: Path, cache: Path, backbone: str) -> None:
+    """ADR 0015: the cuDNN kernels repeat under the settings of `main`, which a new torch could change."""
+    write_split(cache, "train", 128)  # a full batch: small ones repeat without the settings too
+    options = ["--steps", "30", "--batch-size", "128", "--backbone", backbone, "--allow-dirty"]
+    command = [sys.executable, "-m", "openvad_train.train.run", *options, "--name"]
+    runs = [subprocess.Popen([*command, name]) for name in ("a", "b")]
+    try:
+        assert [process.wait(timeout=100) for process in runs] == [0, 0]
+    finally:
+        for process in runs:
+            process.kill()
+    assert_same_run(tmp_path / "data/runs/a", tmp_path / "data/runs/b")
 
 
 def test_a_run_that_died_before_its_first_checkpoint_starts_again(tmp_path: Path) -> None:
@@ -287,6 +305,12 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
         pcm.write(b"\x01\x02")
     with pytest.raises(SystemExit, match="other cache"):
         train(tmp_path, "a", "--resume")
+    config = tmp_path / "data/runs/a/config.json"
+    config.write_text(
+        json.dumps({key: value for key, value in json.loads(config.read_text()).items() if key != "cache"})
+    )
+    with pytest.raises(SystemExit, match="other cache: None"):
+        train(tmp_path, "a", "--resume")
 
 
 @pytest.mark.parametrize(("representation", "backbone"), [("log_mel", "conv"), ("pcen", "gru")])
@@ -333,6 +357,7 @@ OPTIONS = {
     "--gain": ("gain", [-8, 0]),
     "--line-noise": ("line_noise", [-66, -54]),
     "--low-pass": ("low_pass", [3300, 3500]),
+    "--loudness": ("loudness", [-30, 10]),
 }
 
 
@@ -433,11 +458,36 @@ def test_a_run_that_is_already_running_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("split", ["train", "validation"])
-def test_a_missing_cache_names_the_command_that_builds_it(tmp_path: Path, cache: Path, split: str) -> None:
-    (cache / f"{split}.parquet").unlink()
+@pytest.mark.parametrize("kind", ["parquet", "pcm"])
+def test_a_missing_cache_names_the_command_that_builds_it(tmp_path: Path, cache: Path, split: str, kind: str) -> None:
+    (cache / f"{split}.{kind}").unlink()
     with pytest.raises(SystemExit, match=f"just train-cache {split}"):
         train(tmp_path, "a")
     assert not (tmp_path / "data/runs").exists()
+
+
+def test_a_cache_is_not_built_under_a_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    built = []
+    monkeypatch.setattr(train_cache, "build_cache", built.append)
+
+    def stop() -> bool:
+        with pytest.raises(SystemExit, match="in use"):
+            train_cache.main(["train"])
+        return True
+
+    train(tmp_path, "a", stop=stop)
+    assert built == []
+    train_cache.main(["train"])
+    assert built == ["train"]
+    with (
+        train_cache.lock_cache(train_cache.train_cache_dir(), fcntl.LOCK_EX),
+        pytest.raises(SystemExit, match="in use"),
+    ):
+        train(tmp_path, "b")
+
+
+def test_two_runs_share_a_cache(tmp_path: Path) -> None:
+    train(tmp_path, "a", stop=lambda: train(tmp_path, "b", stop=StopAfter(1)).exists())
 
 
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])

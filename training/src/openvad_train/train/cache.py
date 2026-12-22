@@ -12,6 +12,7 @@ where it exists the pair is complete. `<split>.pointers.sha256` beside them tell
 
 import argparse
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ import time
 from collections import deque
 from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from itertools import batched, chain, groupby
 from operator import itemgetter
 from pathlib import Path
@@ -48,6 +49,25 @@ POINTER = ["audio_format", "audio_filepath", "row_in_file", "byte_offset", "byte
 
 def train_cache_dir() -> Path:
     return Path(os.environ.get("OPENVAD_TRAIN_CACHE") or "/tmp/openvad-train").absolute()
+
+
+@contextmanager
+def lock_cache(cache: Path, operation: int) -> Generator[None]:
+    """Hold `cache` for runs that read it (`fcntl.LOCK_SH`, any number of them) or for one build (`fcntl.LOCK_EX`).
+
+    A build deletes the old pair first, and the loader opens the samples again in every worker of every epoch.
+    The system releases the lock of a process that dies.
+    """
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / ".lock").open("a") as file:
+        try:
+            fcntl.flock(file, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(
+                f"{cache} is in use by a training run or a build: wait for it, or set OPENVAD_TRAIN_CACHE to another "
+                "local folder"
+            ) from None
+        yield
 
 
 def _published_rows(split: str, data_root: Path) -> pl.DataFrame:
@@ -174,8 +194,7 @@ def build_cache(split: str, data_root: Path | None = None, cache: Path | None = 
     The samples go to a second local file in reading order first and are then copied into rank order, so a build
     needs twice the room of its result. An old pair is deleted before a new one is built.
 
-    shortcut: two builds of one split at a time would write into each other's files; lock if anything but a person
-    ever starts one.
+    The caller holds `lock_cache`, as `main` does: two builds would write into each other's files.
     """
     if split not in SPLITS:
         raise ValueError(f"no training cache for split {split!r}, only for {' and '.join(SPLITS)}")
@@ -225,8 +244,10 @@ def build_cache(split: str, data_root: Path | None = None, cache: Path | None = 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("split", nargs="*", default=SPLITS, help="train or validation (default: both)")
-    for split in parser.parse_args(argv).split:
-        build_cache(split)
+    splits = parser.parse_args(argv).split
+    with lock_cache(train_cache_dir(), fcntl.LOCK_EX):
+        for split in splits:
+            build_cache(split)
 
 
 if __name__ == "__main__":
