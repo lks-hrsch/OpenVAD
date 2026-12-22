@@ -17,7 +17,7 @@ This record holds the channel chain.
 ### Chain per sample
 
 [0018](0018-datasets.md#sources-and-treatment) sets which sources pass through this chain: the augmented ones. As-is sources skip the stored chain.
-Everything stored is 16 kHz (owner, 2026-11-06); nothing is stored at 8 kHz. The narrowband step runs at train time.
+Everything stored is 16 kHz (owner, 2026-11-06); nothing is stored at 8 kHz. The narrowband step and packet loss run at train time.
 The probabilities and ranges below are placeholders the owner may correct at the checkpoint of the [dataset construction spec](../spec/dataset-construction.md).
 
 Stored chain:
@@ -57,6 +57,14 @@ Train-time narrowband (owner, 2026-11-06):
 - Validation and test draw with a seed derived from `sample_id`, so scoring is repeatable. The scoring conditions are in [0020](0020-evaluation-benchmarks.md).
 - Decimator and interpolator together delay 4.125 ms at 67 taps, which rounds to 0 on the 10 ms grid. The transform computes the shift from the coefficients, and a test asserts the result.
 
+Train-time packet loss (proposed):
+
+- The data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
+- Packets are 20 ms. Half of the samples lose nothing; the others draw a loss rate from {1, 3, 5, 10, 20}% and lose packets in bursts of 2 on average (two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one). The share, the rates and the mean burst are placeholders until gateway logs or published figures are in.
+- Loss sits on the last leg only: on the 8 kHz signal after G.711 and before interpolation for a sample on the narrowband path, on the 16 kHz signal for a `wide` sample that stays wideband. `narrow_native` samples are real calls and are not touched.
+- Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
+- The labels do not change ([0022](0022-frame-labels.md#channel-effects)).
+
 ### Tools
 
 - G.711 is a numpy lookup table in `training/`. The engine has no user for it, so it stays out of `openvad-core`, which ships in the wheel.
@@ -87,9 +95,8 @@ Train-time narrowband (owner, 2026-11-06):
 
 ## Deferred
 
-- Packet loss, with PLC, DTX and CNG (owner, 2026-11-06, for packet loss). DTX and CNG need per-frame flags from the codec bitstream that are unverified through ffmpeg (proposed). Its design, not part of v1:
-  - lossless in 50% of the samples, otherwise a loss rate drawn from {1, 3, 5, 10, 20}%, in bursts (Gilbert-Elliott model), decoded with each codec's own PLC;
-  - loss hits mainly the caller leg, the G.711 leg only a little;
-  - open there: who provides PLC for the G.711 leg while the ITU-T STL stays outside the repo, and whether ffmpeg exposes each codec's own PLC for AMR-NB, AMR-WB and G.722.
+- Packet loss on the caller leg (owner, 2026-11-06): that leg's codec is part of the stored audio, so loss there needs a rebuild.
+- Each codec's own packet-loss concealment. Whether ffmpeg exposes it for AMR-NB, AMR-WB and G.722 is open.
+- DTX and CNG: they need per-frame flags from the codec bitstream that are unverified through ffmpeg (proposed).
 - A real-channel test set recorded through the production SIP path.
 - Echo of the bot's prompt for barge-in.

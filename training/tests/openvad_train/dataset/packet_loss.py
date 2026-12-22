@@ -6,7 +6,11 @@
 import numpy as np
 import pytest
 
-from openvad_train.dataset.packet_loss import burst_loss, draw_loss
+from openvad_rs import decimate_2x, interpolate_2x
+from openvad_train.dataset.conceal import conceal
+from openvad_train.dataset.g711 import alaw_roundtrip, mulaw_roundtrip
+from openvad_train.dataset.narrowband import apply_narrowband, label_shift_samples
+from openvad_train.dataset.packet_loss import apply_channel, burst_loss, draw_loss
 
 
 RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
@@ -106,3 +110,102 @@ def test_mean_burst_below_one_raises(mean_burst):
 def test_rate_the_mean_burst_cannot_reach_raises(rate, mean_burst):
     with pytest.raises(ValueError, match="good to bad"):
         burst_loss(10, rate, rng(), mean_burst)
+
+
+BANDS = ("wide", "narrow_leg", "narrow_native")
+
+
+def noise(n: int) -> np.ndarray:
+    return rng().uniform(-0.5, 0.5, n).astype(np.float32)
+
+
+def draws(seed: int, n: int) -> tuple[float, np.ndarray]:
+    """The law draw and the lost packets `apply_channel` takes from `rng(seed)` for `n` samples at 16 kHz."""
+    g = rng(seed)
+    law = g.random(2)[1]
+    return law, draw_loss(-(-n // 320), g)
+
+
+@pytest.mark.parametrize("band", BANDS)
+@pytest.mark.parametrize("p_narrow", [(), (0.0,), (1.0,)])
+def test_without_a_loss_apply_channel_is_apply_narrowband(band, p_narrow):
+    x = noise(1601)
+    lossless = [seed for seed in range(80) if not draws(seed, len(x))[1].any()]
+    assert {bool(draws(seed, len(x))[0] < 0.9) for seed in lossless} == {False, True}  # both G.711 laws
+    for seed in lossless:
+        out = apply_channel(x, band, rng(seed), *p_narrow)
+        expected = apply_narrowband(x, band, rng(seed), *p_narrow)
+        assert (out is x) == (expected is x)
+        assert out.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize(("band", "p_narrow"), [("wide", 1.0), ("narrow_leg", 0.0)])
+def test_on_the_narrowband_path_the_loss_is_concealed_at_8_khz_after_g711(band, p_narrow):
+    x = noise(16001)
+    before = x.copy()
+    seen = set()
+    for seed in range(100):
+        law, lost = draws(seed, len(x))
+        g711 = alaw_roundtrip if law < 0.9 else mulaw_roundtrip
+        expected = interpolate_2x(conceal(g711(decimate_2x(x)), lost, 8000))[: len(x)]
+        assert apply_channel(x, band, rng(seed), p_narrow).tobytes() == expected.tobytes()
+        seen.add((g711, bool(lost.any())))
+    assert len(seen) == 4  # both laws, with and without a loss
+    assert np.array_equal(x, before)
+
+
+def test_a_wide_sample_that_stays_wideband_is_concealed_at_16_khz():
+    x = noise(16001)
+    before = x.copy()
+    seen = set()
+    for seed in range(20):
+        lost = draws(seed, len(x))[1]
+        out = apply_channel(x, "wide", rng(seed), 0.0)
+        assert (out is x) == (not lost.any())
+        assert out.tobytes() == conceal(x, lost, 16000).tobytes()
+        seen.add(bool(lost.any()))
+    assert seen == {False, True}
+    assert np.array_equal(x, before)
+
+
+def test_real_calls_are_never_touched():
+    x = noise(16000)
+    assert any(draws(seed, len(x))[1].any() for seed in range(20))
+    assert all(apply_channel(x, "narrow_native", rng(seed), 1.0) is x for seed in range(20))
+
+
+@pytest.mark.parametrize("p_narrow", [0.0, 1.0])
+def test_the_fill_of_a_lost_packet_lands_in_its_frames(p_narrow):
+    x = noise(3200)
+    # A seed that loses one packet, neither the first nor the last.
+    seed = next(s for s in range(1000) if (lost := draws(s, len(x))[1]).sum() == 1 and lost[1:-1].any())
+    packet = int(np.argmax(draws(seed, len(x))[1]))
+    out = apply_channel(x, "wide", rng(seed), p_narrow)
+    clean = apply_narrowband(x, "wide", rng(seed), p_narrow)
+    delay = label_shift_samples() if p_narrow else 0
+    begin, end = 320 * packet, 320 * (packet + 1)
+    changed = np.flatnonzero(out != clean)
+    assert changed.min() >= begin
+    assert changed.max() < end + 64 + delay  # 64 samples: the 4 ms cross-fade into the next packet
+    assert np.mean(out[begin + delay : end] != clean[begin + delay : end]) > 0.95
+
+
+@pytest.mark.parametrize("band", BANDS)
+@pytest.mark.parametrize("p_narrow", [0.0, 1.0])
+@pytest.mark.parametrize("n", [0, 1, 321, 16000])
+def test_apply_channel_takes_the_same_draws_whatever_the_band_and_outcome(band, p_narrow, n):
+    for seed in range(8):
+        used, fresh = rng(seed), rng(seed)
+        assert len(apply_channel(noise(n), band, used, p_narrow)) == n
+        fresh.random(2)
+        draw_loss(-(-n // 320), fresh)
+        assert used.random() == fresh.random()
+
+
+@pytest.mark.parametrize(
+    ("band", "p_narrow", "match"),
+    [("Wide", 0.35, "unknown band"), ("wide", -0.1, "p_narrow"), ("wide", 1.1, "p_narrow")],
+)
+def test_apply_channel_rejects_what_apply_narrowband_rejects(band, p_narrow, match):
+    with pytest.raises(ValueError, match=match):
+        apply_channel(noise(320), band, rng(), p_narrow)
