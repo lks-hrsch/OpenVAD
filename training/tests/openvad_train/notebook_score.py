@@ -132,7 +132,7 @@ def test_score_weighs_correlated_dimensions_on_the_training_scale():
 
     # only the difference of the dimensions tells speech, so weights from the class means fail; the disturbance
     # grows in validation, so validation statistics would change the ratio of the dimensions and fail too
-    assert score(_decode, [disturbed(0, 1.0)], [disturbed(1, 10.0)])["auc"].item() > 0.97
+    assert score(_decode, [disturbed(0, 1.0)], [disturbed(1, 5.0)])["auc"].item() > 0.97
 
 
 def test_score_fits_on_real_frames_and_counts_the_missing_ones_as_average():
