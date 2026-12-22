@@ -59,7 +59,7 @@ Train-time narrowband (owner, 2026-11-06):
 
 Train-time packet loss (proposed):
 
-- For training, the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
+- For a training with packet loss (`packet_loss=True`, off by default), the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
 - Packets are 20 ms. Half of the samples lose nothing; the others draw a loss rate from {1, 3, 5, 10, 20}% and lose packets in bursts of 2 on average (two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one). The share, the rates and the mean burst are placeholders until gateway logs or published figures are in.
 - Loss sits on the last leg only: on the 8 kHz signal after G.711 and before interpolation for a sample on the narrowband path, on the 16 kHz signal for a `wide` sample that stays wideband. `narrow_native` samples are real calls and are not touched.
 - Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.

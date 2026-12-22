@@ -6,7 +6,8 @@
 """Training batches from the local cache: `<split>.pcm` (int16, 16 kHz) and `<split>.parquet`, one row per sample.
 
 A train key is `epoch * len(dataset) + index`, so a sample is a pure function of the seed and the key: the same in
-every worker process and after a resume. The labels ignore the 66-sample lag of the narrowband step.
+every worker process and after a resume. The labels ignore the 66-sample lag of the narrowband step, and a concealed
+packet keeps its label (ADR 0022).
 """
 
 import asyncio
@@ -20,6 +21,7 @@ from torch.utils.data import Dataset, Sampler
 from openvad.model import STRIDE
 from openvad_train.dataset.labels import SAMPLES_PER_FRAME
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
+from openvad_train.dataset.packet_loss import apply_channel
 from openvad_train.dataset.parquet_io import read_parquet
 
 
@@ -41,14 +43,20 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
 
     `train` takes the keys of `EpochBatches` and crops at random. `validation` takes the row index, starts at 0 and
     ignores `seed`.
+
+    `packet_loss` adds lost and concealed packets to `train`; crop, narrowband decision and G.711 law of a key stay the
+    same. `validation` never has any (ADR 0021), so asking for it raises `ValueError`.
     """
 
-    def __init__(self, cache: Path, split: str, seed: int) -> None:
+    def __init__(self, cache: Path, split: str, seed: int, *, packet_loss: bool = False) -> None:
         if split not in ("train", "validation"):
             raise ValueError(f"split must be train or validation, got {split!r}")
+        if packet_loss and split != "train":
+            raise ValueError("packet loss is for the train split only")
         rows = asyncio.run(read_parquet(cache / f"{split}.parquet"))
         self._train = split == "train"
         self._seed = seed
+        self._channel = apply_channel if packet_loss else apply_narrowband
         # NumPy and lists from here on: a forked DataLoader worker must not call into Polars' thread pool.
         self._ids = rows["sample_id"].to_list()
         self._bands = rows["band"].to_list()
@@ -85,7 +93,7 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         audio[:length] = self._pcm[first : first + length] / 32768
         targets = frame_targets(self._labels[index][start // SAMPLES_PER_FRAME :], _FRAMES)
         targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
-        audio = apply_narrowband(audio, self._bands[index], rng)
+        audio = self._channel(audio, self._bands[index], rng)
         return torch.from_numpy(audio), torch.from_numpy(targets)
 
 
