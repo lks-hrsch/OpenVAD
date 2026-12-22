@@ -1612,12 +1612,16 @@ def test_a_16k_table_has_no_resampler_column():
         render_markdown("not-registered", frame)
 
 
-def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
+def test_a_narrowband_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
     header = (
         "| System | Chunk (ms) | Threshold | AUC | AP | EER | minDCF | P_miss | P_FA | F1 | Prior | DetER "
         "| Latency (ms) |"
     )
-    for condition, dataset in (("8k", "librivad-medium-8k"), ("tel", "librivad-medium-tel")):
+    for condition, dataset in (
+        ("8k", "librivad-medium-8k"),
+        ("tel", "librivad-medium-tel"),
+        ("tel5", "librivad-medium-tel5"),
+    ):
         monkeypatch.setitem(DATASETS, dataset, Dataset(dataset, "librivad-medium", 16_000, condition, True, False))
         frame = results_frame(
             [

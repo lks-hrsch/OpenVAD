@@ -18,7 +18,7 @@ class Dataset:
     name: str
     family: str  # the base dataset whose strata, BG-FAR and notes it uses (its own name for a base)
     rate: int  # 16_000 or 8_000: the sample rate of the audio the systems are fed
-    condition: str  # "16k" | "8k" | "tel" | "8k-native"
+    condition: str  # "16k" | "8k" | "tel" | "tel5" | "8k-native"
     scored: bool  # has a labels.parquet; `run --dataset` accepts it
     accuracy: bool  # in the selection of a bare `just bench`
 
@@ -31,8 +31,10 @@ DATASETS: dict[str, Dataset] = {
         Dataset("librivad-small", "librivad-small", 16_000, "16k", True, False),
         Dataset("librivad-medium-8k", "librivad-medium", 16_000, "8k", True, False),
         Dataset("librivad-medium-tel", "librivad-medium", 16_000, "tel", True, False),
+        Dataset("librivad-medium-tel5", "librivad-medium", 16_000, "tel5", True, False),
         Dataset("openvad-medium-8k", "openvad-medium", 16_000, "8k", True, False),
         Dataset("openvad-medium-tel", "openvad-medium", 16_000, "tel", True, False),
+        Dataset("openvad-medium-tel5", "openvad-medium", 16_000, "tel5", True, False),
         Dataset("ava", "ava", 16_000, "16k", True, False),
         Dataset("simsamu", "simsamu", 16_000, "8k", True, False),  # native 8 kHz, upsampled by prepare
         Dataset("picovoice", "picovoice", 16_000, "16k", True, False),
@@ -47,8 +49,10 @@ ACCURACY_DATASETS = tuple(n for n, d in DATASETS.items() if d.accuracy)
 PREPARERS: dict[str, str] = {
     "librivad-medium-8k": "openvad_bench.conditions",
     "librivad-medium-tel": "openvad_bench.conditions",
+    "librivad-medium-tel5": "openvad_bench.conditions",
     "openvad-medium-8k": "openvad_bench.conditions",
     "openvad-medium-tel": "openvad_bench.conditions",
+    "openvad-medium-tel5": "openvad_bench.conditions",
     "ava": "openvad_bench.ava",
     "simsamu": "openvad_bench.simsamu",
     "picovoice": "openvad_bench.picovoice",

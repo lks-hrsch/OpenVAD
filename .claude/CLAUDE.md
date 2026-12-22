@@ -30,10 +30,11 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 ## Evaluation
 
 - Every system except the non-causal upper bounds runs causally through one common streaming interface. "Identical chunks" means the harness pushes the same fixed chunk into every adapter and each adapter buffers to its model's native call size. Outputs map onto the 10 ms grid by causal hold (the most recent probability already emitted, never a future one). Non-causal means needing the whole file; look-ahead is allowed and counts as algorithmic latency.
-- Three test conditions ([ADR 0020](../docs/project/adr/0020-evaluation-benchmarks.md#conditions)), the last two derived from the same test set with the one OpenVAD resampler:
+- Four test conditions ([ADR 0020](../docs/project/adr/0020-evaluation-benchmarks.md#conditions)), the last three derived from the same test set with the one OpenVAD resampler:
   - 16 kHz: the stored audio.
   - 8 kHz: decimate, interpolate; bandwidth is the only variable.
   - Telephone: decimate, G.711, interpolate; the codec changes as well.
+  - Telephone with 5 % packet loss (proposed): the telephone condition with lost packets concealed after G.711.
 - pyannote, LibriVAD ViT and NeMo MarbleNet are labelled non-causal upper bounds.
 - ONNX Runtime is allowed in `benchmarking/` only.
 - See `benchmarking/CLAUDE.md`, the [benchmark prediction spec](../docs/project/spec/benchmark-predictions.md) and the [benchmark harness spec](../docs/project/spec/benchmark-harness.md).
@@ -122,7 +123,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
 - `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
-- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k` and `<base>-tel` of the first two, rendered from their prepared base, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).
+- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k`, `<base>-tel` and `<base>-tel5` of the first two, rendered from their prepared base, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
 - `just bench-meta [flags]`: add `upstream`, `pin`, `runtime_versions` and `upsampling` to the `meta.json` of every current run that lacks them; refuses next to a bench command or a leftover driver.
