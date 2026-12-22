@@ -50,6 +50,10 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     `apply_line`, for every band but `narrow_native`, whose real calls have their own level and line. All are off by
     default; crop, narrowband decision, G.711 law and loss pattern of a key do not depend on them. `validation` never
     has any (ADR 0021), so asking for one raises `ValueError`.
+
+    With `phone_line=False`, `train` skips the narrowband step for every sample and gives the raw crop; the options
+    above need the line, so they raise `ValueError` with it. A codec leg that is stored in the audio (AMR-NB, AMR-WB,
+    Opus or G.722) stays, and `narrow_leg` samples keep the narrow band of theirs. `validation` keeps its channel.
     """
 
     def __init__(
@@ -58,6 +62,7 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         split: str,
         seed: int,
         *,
+        phone_line: bool = True,
         packet_loss: bool = False,
         gain_db: Range | None = None,
         line_noise: Range | None = None,
@@ -69,6 +74,11 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         self._line = {name: limits for name, limits in line.items() if limits is not None}
         if (packet_loss or self._line) and split != "train":
             raise ValueError("packet loss, gain, line noise and low-pass are for the train split only")
+        if not phone_line and split != "train":
+            raise ValueError("validation keeps its phone line, so that all runs are judged on the same audio")
+        if not phone_line and (packet_loss or self._line):
+            raise ValueError("packet loss, gain, line noise and low-pass need the phone line")
+        self._phone_line = phone_line
         rows = asyncio.run(read_parquet(cache / f"{split}.parquet"))
         self._train = split == "train"
         self._seed = seed
@@ -118,7 +128,8 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             # The 1 keeps this stream apart from `rng`. One more stream needs another number, but not 0: NumPy pads
             # short seeds with zeros, so that would be `rng` again.
             audio = apply_line(audio, narrow, np.random.default_rng([self._seed, epoch, index, 1]), **self._line)
-        audio = self._channel(audio, band, rng, _P_NARROW)
+        if self._phone_line:
+            audio = self._channel(audio, band, rng, _P_NARROW)
         return torch.from_numpy(audio), torch.from_numpy(targets)
 
 

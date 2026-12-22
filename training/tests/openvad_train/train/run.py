@@ -300,6 +300,7 @@ def test_a_run_trains_the_representation_and_backbone_it_is_given(tmp_path: Path
 
 
 OPTIONS = {
+    "--no-phone-line": ("no_phone_line", True),
     "--packet-loss": ("packet_loss", True),
     "--gain": ("gain", [-8, 0]),
     "--line-noise": ("line_noise", [-66, -54]),
@@ -314,6 +315,20 @@ def test_an_audio_option_changes_the_training_and_is_recorded_only_when_on(tmp_p
     started = [json.loads((folder / "config.json").read_text())["arguments"] for folder in (clean, other)]
     assert not started[0].keys() & {key for key, _ in OPTIONS.values()}
     assert started[1] == {**started[0], OPTIONS[flag][0]: OPTIONS[flag][1]}
+
+
+def test_validation_is_the_same_without_the_phone_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    heard = []
+
+    def evaluate(_model: object, segments: SmallSegments, *_: object) -> dict:
+        heard.append([segments[i][0].numpy().tobytes() for i in range(len(segments))])
+        return {"auc": 0.5}
+
+    monkeypatch.setattr(run, "evaluate", evaluate)
+    train(tmp_path, "with", "--steps", "1")
+    train(tmp_path, "without", "--steps", "1", "--no-phone-line")
+    assert len(heard) == 2
+    assert heard[0] == heard[1]
 
 
 @pytest.mark.parametrize(

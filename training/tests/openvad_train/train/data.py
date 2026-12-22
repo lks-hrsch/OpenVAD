@@ -181,6 +181,35 @@ def test_the_line_settings_draw_nothing_from_the_stream_of_a_sample(tmp_path: Pa
     assert len(narrowed) == 3
 
 
+def test_without_the_phone_line_every_sample_is_the_raw_crop_of_the_same_key(tmp_path: Path) -> None:
+    bands = ("wide", "narrow_leg", "narrow_native")
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
+    plain, bare = SmallSegments(cache, "train", seed=7), SmallSegments(cache, "train", seed=7, phone_line=False)
+    changed = set()
+    for key in range(8 * len(bands)):
+        epoch, index = divmod(key, len(bands))
+        start = 160 * int(np.random.default_rng([7, epoch, index]).integers(200 + 1))
+        crop = as_float(noisy(96_000, index)[start : start + SEGMENT])
+        assert bare[key][0].numpy().tobytes() == crop.tobytes()
+        assert bare[key][1].tolist() == plain[key][1].tolist()
+        if plain[key][0].numpy().tobytes() != crop.tobytes():
+            changed.add(bands[index])
+    assert changed == {"wide", "narrow_leg"}  # otherwise the option would have had nothing to leave out
+
+
+@pytest.mark.parametrize("option", [{"packet_loss": True}, *({key: value} for key, value in LINE.items())])
+def test_what_needs_the_phone_line_is_refused_without_it(tmp_path: Path, option: dict) -> None:
+    cache = write_cache(tmp_path, "train", [("a", "wide", noisy(1600), ones(1600))])
+    with pytest.raises(ValueError, match="need the phone line"):
+        SmallSegments(cache, "train", seed=0, phone_line=False, **option)
+
+
+def test_validation_keeps_its_phone_line(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "validation", [("a", "wide", noisy(1600), ones(1600))])
+    with pytest.raises(ValueError, match="validation keeps its phone line"):
+        SmallSegments(cache, "validation", seed=0, phone_line=False)
+
+
 def test_real_calls_keep_their_level_and_line(tmp_path: Path) -> None:
     cache = write_cache(tmp_path, "train", [("a", "narrow_native", noisy(96_000), ones(96_000))])
     plain, line = SmallSegments(cache, "train", seed=7), SmallSegments(cache, "train", seed=7, **LINE)
@@ -211,7 +240,7 @@ def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path
     assert 0 < processed < len(ids)  # both kinds of draw were seen
 
 
-@pytest.mark.parametrize("options", [{}, {"packet_loss": True}, LINE])
+@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True}, LINE])
 def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path, options: dict) -> None:
     rows = [(f"s{i}", "wide" if i % 2 else "narrow_leg", noisy(70_000, i), ones(70_000)) for i in range(6)]
     cache = write_cache(tmp_path, "train", rows)
