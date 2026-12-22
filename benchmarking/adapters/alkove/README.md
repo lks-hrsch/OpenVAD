@@ -1,7 +1,7 @@
 # alkove
 
 Alkove Cue 1, the voice activity head of Alkove's `alkove-cue-1` model, run through the `alkove` Python package on the
-raw input, one row `alkove`.
+raw input, in two rows: `alkove` is fed 16 kHz audio, `alkove-8k` 8 kHz audio that the package resamples itself.
 
 ## Upstream
 
@@ -31,6 +31,16 @@ the raw probability of the `vad` head, unrounded and with no state machine appli
 `[480 n, 480 n + 480)` and its probability comes out of step `n + 1`, so `end_sample` is `480 (n + 2)` and
 `lookahead_ms` is 30.0.
 
+`alkove-8k` passes its audio to `alkove.Processor(..., rate=8000)`, which resamples it to 16 kHz (`Resampler` in
+`crates/core/src/resample.rs`, a windowed sinc of 24 taps, run `aligned`: output `k` lies on input position `k / 2`, so
+no frame moves). Frame `n` covers samples `[240 n, 240 n + 240)` at 8 kHz. The last 16 kHz sample of step `n + 1` lies
+between the input samples `240 (n + 2) - 1` and `240 (n + 2)`, and the filter reads 12 samples past the first of them,
+so `end_sample` is `240 (n + 2) + 12`, `lookahead_ms` is 31.5 (30 ms and 1.5 ms of the resampler) and
+`native_window_samples` is 240. The resampler returns that sample only once one more input sample has arrived, which the
+driver counts as buffering (0.125 ms). `_placement.py` computes the positions of both rows, and its test checks them
+against the package. The model's features leave out the last 40 samples (2.5 ms) of a step, so a probability does not
+react to the very end of the audio before its `end_sample`, in either row; the declared figures count the whole step.
+
 Sources of the 30 ms: the model card's table ("probability that someone is speaking, 1 step (30 ms) late"),
 `alkove-cue-1.json` (`lag_steps` of the `vad` plan is 1, "steps of 30 ms after the audio") and `Cue::step` in
 `crates/core/src/cue.rs` of `alkove` 0.6.4, which returns the frame of the step before. It is look-ahead and not only
@@ -57,6 +67,8 @@ repository): the probabilities of the adapter's streaming path at the chunk size
 bit the first 59 of the 66 that `alkove.process(models, pcm, cue=True, trace=True)` gives for the whole recording; its
 last 7 rows come from the zeros that `process` appends at the end. Audio that has no power over 4 kHz (decimated to 8
 kHz and interpolated back with the package's own resampler) also gave the same probabilities at 512 and at 97 samples.
+The probabilities of `alkove-8k` are bit for bit those of `alkove` on `alkove.resample(audio, 8000, 16000)`, which
+`tests/openvad_adapter_alkove/_placement.py` pins.
 
 ## Setup and checks
 
@@ -74,7 +86,10 @@ uv run --project benchmarking/adapters/alkove ruff check benchmarking/adapters/a
 uv run --project benchmarking/adapters/alkove ruff format --check benchmarking/adapters/alkove
 ```
 
-`just bench-verify alkove` runs the driver's end-sample test (chunk sizes 512, 320 and 97) with the real weights.
+`just bench-verify alkove` runs the driver's end-sample test (chunk sizes 512, 320 and 97) with the real weights;
+`just bench-verify alkove-8k` runs it on `librivad-small-8k-native` (256, 160 and 97 samples at 8 kHz). Both rows use
+the one weights file. `alkove-8k` runs only on the native 8 kHz datasets (`<base>-8k-native`, `<base>-tel-native`), so
+`just bench --system alkove-8k` needs a `--dataset`.
 
 ## Measured
 
@@ -89,8 +104,9 @@ with 0.6.1 and 39.4 MB with 0.6.4.
 ## Notes
 
 - The row runs on the raw input, not behind Alkove's isolation model Focus. The card says Cue is made to run behind
-  `alkove-focus-1` and also reports raw-microphone numbers. In the 8 kHz and telephone conditions it gets the
-  interpolated 16 kHz audio like every other row at 16 kHz. Cue is 16 kHz only; `reset` refuses any other rate.
+  `alkove-focus-1` and also reports raw-microphone numbers. In the 8 kHz and telephone conditions `alkove` gets the
+  interpolated 16 kHz audio like every other row at 16 kHz, and `alkove-8k` the same signal before the interpolation.
+  `reset` refuses any rate but the row's.
 - Cue has an input stage of its own: `Cue::step` runs `Band::apply` (`crates/core/src/band.rs`) on every step. It keeps
   a running mean, over the frames of 256 samples whose mean square is above -65 dBFS, of the power over 4,625 Hz in dB
   of the total. It decides after 8 such frames (128 ms), and the mean covers at most about 62 frames (1 s). While the
@@ -98,12 +114,15 @@ with 0.6.1 and 39.4 MB with 0.6.4.
   the model's input, because the model "never heard a band empty over 4 kHz" and loses the voice there. The comment in
   `band.rs` puts a phone line brought to 16 kHz at -87 dB at most and wideband audio at -71 dB at least. The stage looks
   only at samples already received, so it adds no look-ahead, and its output is bit for bit the same at every chunk
-  size. It does not fire on the benchmark's own renders: on 2026-12-13 the shipped `Band` (the sdist's `band.rs` with a
-  test added in a scratch copy) ran over 10 files of `librivad-small` spread over the sorted manifest, as stored and as
-  rendered for the 8 kHz and for the telephone condition, and its flag was never set on a render. The mean ended between
-  -76.4 and -74.4 dB, 2 to 4 dB above the threshold, where the comment puts a phone line at -87 dB at most (the stored
-  audio ended between -36.6 and -12.6 dB). Audio with less power over 4.6 kHz than these renders would trip it; other
-  rendered audio, such as the native 8 kHz `simsamu`, was not measured.
+  size.
+- How often that stage is on depends on the resampler, which is why there are two rows. Audio from the OpenVAD
+  interpolator lies near the threshold. The shipped `Band` (the sdist's `band.rs` with a test added in a scratch copy)
+  never fired on 10 files of `librivad-small` rendered for the 8 kHz and the telephone condition (2026-12-13; the mean
+  ended between -76.4 and -74.4 dB). A numpy reimplementation of it (2026-12-22, checked with three cases modelled on
+  the tests of `band.rs`, not against the compiled code) was on at some point in 58 of the 61 `simsamu` recordings, for
+  a median of 2.1 % and at most 18.2 % of the sounding time, and on `speech.wav` and `enroll.wav` for 0 % and 16 to
+  28 %. Behind Alkove's own resampler, as in `alkove-8k`, the same two clips lie at -92 to -95 dB and it is on for 97 to
+  98 % of the sounding time.
 - Threads: the engine's pool defaults to one thread (`THREADS` in `crates/engine/src/pool.rs`) and the Python package
   has no call to change it, so every row runs on the calling thread, as the standard test requires.
 - Speed: the timed `push` includes the package's own work per call, which turns the result into Python objects (the

@@ -8,7 +8,7 @@ needs_weights = true
 causal = true
 binary = false
 lookahead_ms = 30.0
-lookahead_source = "model card, table of inputs and outputs: the `vad` output is the probability that someone is speaking, 1 step (30 ms) late; alkove-cue-1.json: steps of 480 samples, `lag_steps` of the vad plan 1, 'steps of 30 ms after the audio'; crates/core/src/cue.rs of alkove 0.6.4 (`Cue::step` returns the frame of the step before); measured: replacing the audio from the end of frame n changes probability n, and from 480 (n + 2) it does not"
+lookahead_source = "model card, table of inputs and outputs: the `vad` output is the probability that someone is speaking, 1 step (30 ms) late; alkove-cue-1.json: steps of 480 samples, `lag_steps` of the vad plan 1, 'steps of 30 ms after the audio'; crates/core/src/cue.rs of alkove 0.6.4 (`Cue::step` returns the frame of the step before); measured: replacing the audio from the end of frame n changes probability n, and from 480 (n + 2) it does not. The row alkove-8k adds the reach of the package's resampler, 12 samples at 8 kHz (1.5 ms): `Resampler` in crates/core/src/resample.rs has 24 taps and `Processor` runs it `aligned`, without a time shift"
 default_threshold = 0.7
 default_threshold_source = "model card, 'Suggested decision': speech starts when `speech` reaches 0.7; alkove 0.6.4 `SpeechParams.confidence` = 0.7 (crates/core/src/cue.rs, 'tuned behind Focus on the VAD bench's streams'). The exit rule (under 0.4 for 600 ms) is not applied"
 peak_rss_mb = 300
@@ -17,3 +17,8 @@ module = "openvad_adapter_alkove"
 [[row]]
 name = "alkove"
 variant = {}
+
+[[row]]
+name = "alkove-8k"
+variant = { rate = 8000 }
+lookahead_ms = 31.5
