@@ -26,11 +26,14 @@ _SHORT_BURST, _LONG_BURST = 1.4, 4.5  # mean lengths in packets
 _P_SHORT_BURST = 0.9
 
 
-def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst: float) -> np.ndarray:
+def burst_loss(
+    n_packets: int, rate: float, rng: np.random.Generator, mean_burst: float, longest: int | None = None
+) -> np.ndarray:
     """Two-state Gilbert model, True is lost: the stationary loss probability is `rate`, bursts average `mean_burst`.
 
     Takes `n_packets` draws from `rng`. A `rate` outside [0, 1), a `mean_burst` below 1 and a pair that would need a
-    good-to-bad probability above 1 raise `ValueError`.
+    good-to-bad probability above 1 raise `ValueError`. After `longest` lost packets in a row the next one is received.
+    That lowers the rate and the mean burst; at a mean of 10 packets and `longest` of 50 by less than 1 %.
     """
     if not 0.0 <= rate < 1.0:
         raise ValueError(f"rate must be in [0, 1), got {rate}")
@@ -41,9 +44,11 @@ def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst
         raise ValueError(f"rate {rate} with mean_burst {mean_burst} needs a good to bad probability of {enter} > 1")
     stay = 1.0 - 1.0 / mean_burst
     lost = np.empty(n_packets, bool)
+    run = 0
     threshold = rate  # the first state comes from the stationary distribution
     for i, u in enumerate(rng.random(n_packets).tolist()):
-        lost[i] = bad = u < threshold
+        lost[i] = bad = u < threshold and run != longest
+        run = run + 1 if bad else 0
         threshold = stay if bad else enter
     return lost
 

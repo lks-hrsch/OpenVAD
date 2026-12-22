@@ -57,6 +57,23 @@ def test_a_good_to_bad_probability_of_exactly_one_is_valid(rate, mean_burst):
     assert lost.mean() == pytest.approx(rate, rel=0.05)
 
 
+def test_a_cap_ends_a_burst_and_changes_nothing_before_it():
+    free, capped = burst_loss(200_000, 0.1, rng(), 10.0), burst_loss(200_000, 0.1, rng(), 10.0, longest=50)
+    assert burst_lengths(free).max() > 50
+    assert burst_lengths(capped).max() == 50
+    assert capped.mean() == pytest.approx(0.1, rel=0.1)
+    differs = int(np.argmax(free != capped))
+    assert free[differs - 50 : differs + 1].all()  # the first change is the packet after 50 lost ones
+    assert not capped[differs]
+
+
+def test_a_cap_takes_no_further_draws():
+    used, fresh = rng(), rng()
+    burst_loss(500, 0.2, used, 10.0, longest=3)
+    fresh.random(500)
+    assert used.random() == fresh.random()
+
+
 def test_zero_rate_loses_nothing():
     assert not burst_loss(10_000, 0.0, rng(), 2.0).any()
 
