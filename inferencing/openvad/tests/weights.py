@@ -66,9 +66,9 @@ def test_loaded_model_matches_the_unfolded_model(exported, layers, assert_parity
     loaded = exported(model)
     assert not any(module.training for module in loaded.modules())
     audio = 0.1 * torch.randn(3, 16_000, generator=torch.Generator().manual_seed(1))
-    expected = layers(model.eval(), audio)
-    assert_parity(layers(loaded, audio), expected)
-    assert_parity(layers(loaded, audio, stream=True), expected)
+    reference = layers(loaded, audio)  # ADR 0002: the exported model
+    assert_parity(layers(model.eval(), audio), reference)
+    assert_parity(layers(loaded, audio, stream=True), reference)
 
 
 def test_each_folded_value_is_rounded_once(tmp_path: Path):
