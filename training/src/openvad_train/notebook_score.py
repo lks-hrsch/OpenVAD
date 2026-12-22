@@ -27,7 +27,7 @@ from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME
 
 MASKED = 2
 L2 = 1e-2  # on the mean loss: at 1e-4 a representation with 514 dimensions over-fits the train clips, -0.05 AUC
-THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS")
+THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")  # the last for macOS
 
 
 class Labelled(Protocol):
@@ -151,8 +151,9 @@ def require_causal(represent: Represent, audio: np.ndarray) -> None:
     """Check what `ends` claims: replace the audio from sample t on, by loud noise and by silence, and the frames
     with `ends <= t` must stay as they were.
 
-    Raises `ValueError` naming the first frame that saw the future. The length of the clip stays the same, so a
-    representation that uses it, such as a frame's relative position, is not caught.
+    Raises `ValueError` naming the first frame that saw the future. Two things are not caught: use of the clip's
+    length, which stays the same, such as a frame's relative position; and a look-ahead confined to a short stretch
+    between the 16 points in time that are tried, spread evenly over the clip.
     """
     features = represent(audio.copy())
     inside = features.ends[features.ends < len(audio)]  # a later end claims the whole clip, which cannot be wrong
@@ -171,11 +172,11 @@ def cpu_ms_per_second(represent: Represent, audio: np.ndarray) -> float:
     """Median process time over 5 runs per second of 16 kHz audio, in ms.
 
     It compares Python implementations with each other and is not an RTF of the engine.
-    Process time counts every thread, spinning BLAS workers included, so it needs `OPENBLAS_NUM_THREADS` and
-    `OMP_NUM_THREADS` set to 1 before Python starts.
+    Process time counts every thread, spinning BLAS workers included, so it needs `THREAD_VARS` set to 1 before
+    Python starts.
     """
     if any(os.environ.get(name) != "1" for name in THREAD_VARS):
-        raise RuntimeError(f"set {' and '.join(THREAD_VARS)} to 1 before Python starts, as `just notebooks` does")
+        raise RuntimeError(f"set {', '.join(THREAD_VARS)} to 1 before Python starts, as `just notebooks` does")
     runs = []
     for _ in range(5):
         data = audio.copy()
