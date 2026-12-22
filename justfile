@@ -80,6 +80,10 @@ fetch dataset:
 dataset stage *args:
     uv run python -m openvad_train.dataset {{stage}} {{args}}
 
+# copy the Small tier's train and validation samples (or the named splits) to $OPENVAD_TRAIN_CACHE
+train-cache *splits:
+    uv run python -m openvad_train.train.cache {{splits}}
+
 # run the benchmark systems on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead (see docs/project/spec/benchmark-harness.md)
 bench *args:
     uv run python -m openvad_bench run {{args}}

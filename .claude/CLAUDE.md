@@ -47,7 +47,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 
 ## Environment
 
-- Data paths come from `OPENVAD_DATA_DIR` (default `./data`). `OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`) holds the benchmark harness's cached audio: temporary local copies, never on the share.
+- Data paths come from `OPENVAD_DATA_DIR` (default `./data`). `OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`) holds the benchmark harness's cached audio and `OPENVAD_TRAIN_CACHE` (default `/tmp/openvad-train`) the training cache: temporary local copies, never on the share.
 - Machines:
   - NixOS x86_64 with CUDA, Ryzen 9 7900X + RTX 4090 (main dev),
   - macOS aarch64 M3 Pro,
@@ -136,6 +136,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just watch <doc>`: rebuild a document on every save.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
 - `just dataset <stage>`: run one dataset construction stage (`python -m openvad_train.dataset`); every stage is listed in `data/README.md`.
+- `just train-cache [split ...]`: copy the published Small train and validation samples to the local training cache (`data/README.md`).
 - `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
 - `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
 - `just skills`: restore the Claude skills pinned in `skills-lock.json` (needs Node).

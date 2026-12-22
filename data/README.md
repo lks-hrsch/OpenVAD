@@ -165,6 +165,14 @@ A configuration can hold languages out (`held_out` in `config.py`, a language in
 Every third-party `external` row of `training/src/openvad_train/dataset/mfa_models.tsv` (the VoxCommunis models and lexicons on Hugging Face, and the HKCantonese ones on GitHub for Cantonese) is placed by hand: no fetcher downloads them, so place the files under `$OPENVAD_DATA_DIR/models/mfa/<kind>/<name>/<release>/` as the rows say (URL, size, checksum); train Catalan's self-trained `ca_openvad` acoustic model with `just dataset train-model --config full --language ca` and each `<language>_openvad` G2P model with `just dataset train-g2p --config <build> --language <language>`; `align` names every missing one before it starts.
 Everything built from training data stays on the share ([ADR 0024](../docs/project/adr/0024-training-data-licence-policy.md)).
 
+## The training cache
+
+Training reads no audio from the share: `just train-cache [split ...]` (`train`, `validation` or, by default, both) copies the published Small rows of a split to a local folder, `$OPENVAD_TRAIN_CACHE` (default `/tmp/openvad-train`), as one pair of files.
+`<split>.pcm` is the raw little-endian int16 audio at 16 kHz of all rows one after another, and `<split>.parquet` has one row per sample with its place in that file (`start`, `samples`) and its 10 ms `labels`.
+The pair takes about 11 GB for `train` and 1.3 GB for `validation`, and twice that while it is built.
+The Parquet file is written last, so where it exists the pair is complete; a cache that no longer matches the published rows is rebuilt.
+The cache is a temporary local copy in the sense of [ADR 0024](../docs/project/adr/0024-training-data-licence-policy.md): keep it off the share, and build it again after a reboot has wiped `/tmp`.
+
 ## Datasets and licences
 
 Licences are recorded, not filtered on ([ADR 0024](../docs/project/adr/0024-training-data-licence-policy.md)); the Use column says which of our splits a source feeds.
