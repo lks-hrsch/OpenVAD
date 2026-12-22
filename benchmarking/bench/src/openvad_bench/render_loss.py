@@ -43,6 +43,8 @@ def render(audio: np.ndarray, law: str, lost: np.ndarray) -> np.ndarray:
     require_finite(audio)  # before the short-audio return, which skips the filter's own check
     lag = narrowband.label_shift_samples()
     if len(audio) <= lag:
+        if len(lost) != min(len(audio), 1):  # `conceal` checks longer audio
+            raise ValueError(f"{len(audio)} samples need {min(len(audio), 1)} packets, but lost has {len(lost)}")
         return np.zeros(len(audio), np.float32)
     filtered = narrowband._through(audio, lambda narrow: conceal(_ROUNDTRIP[law](narrow), lost, 8000))
     return np.concatenate([filtered[lag:], np.zeros(lag, np.float32)])

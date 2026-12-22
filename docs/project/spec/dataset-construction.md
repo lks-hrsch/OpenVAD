@@ -552,8 +552,9 @@ Scoring conditions over validation and test (owner, 2026-11-06):
 | 16 kHz | stored audio | ADR 0020 |
 | 8 kHz | decimate, interpolate; no G.711 | ADR 0020: bandwidth is the only variable |
 | Telephone | decimate, G.711, interpolate | labelled third condition: the target domain |
+| Telephone with 5 % packet loss (proposed) | decimate, G.711, lose and conceal 20 ms packets, interpolate | ADR 0020: what packet loss costs |
 
-When the benchmark harness renders the 8 kHz and telephone condition datasets (`benchmarking/bench/src/openvad_bench/render.py`), it advances the output by the 66-sample (4.125 ms) round-trip lag and zero-pads the end so labels line up at 0-sample lag ([benchmark harness spec](benchmark-harness.md#condition-datasets)).
+When the benchmark harness renders the condition datasets (`render.py` and, for packet loss, `render_loss.py` in `benchmarking/bench/src/openvad_bench/`), it advances the output by the 66-sample (4.125 ms) round-trip lag and zero-pads the end so labels line up at 0-sample lag ([benchmark harness spec](benchmark-harness.md#condition-datasets)).
 
 `narrow_leg` and `narrow_native` samples stay in every condition (in pooled numbers for now; per-`band` breakdowns are deferred in the [benchmark harness spec](benchmark-harness.md#deferred)).
 `narrowband.py` therefore exposes a resample-only path as well as the G.711 path.

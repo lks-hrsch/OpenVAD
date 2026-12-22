@@ -100,3 +100,9 @@ def test_the_input_is_not_modified():
     before = x.copy()
     render_loss.render(x, "A", lost_packets("f/1", len(x)))
     assert np.array_equal(x, before)
+
+
+@pytest.mark.parametrize(("n", "packets"), [(0, 1), (40, 0), (40, 2), (321, 1)])
+def test_a_wrong_number_of_packets_is_an_error_short_or_long(n, packets):
+    with pytest.raises(ValueError, match=f"but lost has {packets}"):
+        render_loss.render(np.zeros(n, np.float32), "A", np.zeros(packets, bool))
