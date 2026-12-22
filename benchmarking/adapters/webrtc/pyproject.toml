@@ -8,7 +8,7 @@ dependencies = [
     "openvad-bench-driver",
     "webrtcvad==2.0.10",
     # webrtcvad imports pkg_resources at import time and setuptools 82 removed it; 80.10.2 is the last tested release with it
-    "setuptools==80.10.2",
+    "setuptools==84.1.0",
 ]
 
 [build-system]
