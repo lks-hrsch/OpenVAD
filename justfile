@@ -82,9 +82,9 @@ fetch dataset:
 dataset stage *args:
     uv run python -m openvad_train.dataset {{stage}} {{args}}
 
-# copy the Small tier's train and validation samples (or the named splits) to $OPENVAD_TRAIN_CACHE
-train-cache *splits:
-    uv run python -m openvad_train.train.cache {{splits}}
+# copy the Small tier's train and validation samples (or the named splits) to $OPENVAD_TRAIN_CACHE; `--tier medium` takes Medium's train samples
+train-cache *args:
+    uv run python -m openvad_train.train.cache {{args}}
 
 # train the model on the local cache into $OPENVAD_DATA_DIR/runs/<name>, e.g. `just train --name first`; `--resume` continues a stopped run
 train *args:

@@ -134,12 +134,15 @@ def test_a_run_writes_its_files(tmp_path: Path, cache: Path) -> None:
     }
     assert config["parameters"] == 86_785  # folded, as in the exported file and notebook 08
     assert config["cache"] == {
-        split: {
-            "rows": 8,
-            "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
-            "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
-        }
-        for split in ("train", "validation")
+        "tier": "small",
+        **{
+            split: {
+                "rows": 8,
+                "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
+                "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
+            }
+            for split in ("train", "validation")
+        },
     }
     assert {"commit", "dirty", "versions", "gpu", "host", "time"} <= config.keys()
     assert config["versions"].keys() == {"python", "torch", "numpy", "cuda", "cudnn"}
@@ -287,6 +290,23 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
         pcm.write(b"\x01\x02")
     with pytest.raises(SystemExit, match="other cache"):
         train(tmp_path, "a", "--resume")
+
+
+def test_a_run_names_the_tier_of_its_cache(tmp_path: Path, cache: Path) -> None:
+    index = cache / "train.parquet"
+    pl.read_parquet(index).with_columns(tier=pl.lit("medium")).write_parquet(index)
+    train(tmp_path, "a", stop=StopAfter(1))
+    folder = train(tmp_path, "a", "--resume")
+    assert json.loads((folder / "config.json").read_text())["cache"]["tier"] == "medium"
+
+
+def test_a_run_from_before_the_tiers_was_small_and_resumes(tmp_path: Path) -> None:
+    path = train(tmp_path, "a", stop=StopAfter(1)) / "config.json"
+    config = json.loads(path.read_text())
+    del config["cache"]["tier"]
+    path.write_text(json.dumps(config))
+    train(tmp_path, "a", "--resume")
+    assert json.loads(path.read_text())["cache"]["tier"] == "small"
 
 
 @pytest.mark.parametrize(("representation", "backbone"), [("log_mel", "conv"), ("pcen", "gru")])

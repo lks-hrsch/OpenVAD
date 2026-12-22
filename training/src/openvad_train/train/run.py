@@ -34,7 +34,7 @@ from openvad.weights import parameter_count, save_weights
 from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
-from openvad_train.train.cache import train_cache_dir
+from openvad_train.train.cache import cached_tier, train_cache_dir
 from openvad_train.train.data import EpochBatches, SmallSegments
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
@@ -122,12 +122,15 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             **{key: vars(args)[key] for key in AUDIO_OPTIONS if vars(args)[key]},
         },
         "cache": {
-            split: {
-                "rows": n,
-                "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
-                "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
-            }
-            for split, n in (("train", len(segments)), ("validation", len(validation)))
+            "tier": cached_tier(cache / "train.parquet"),
+            **{
+                split: {
+                    "rows": n,
+                    "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
+                    "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
+                }
+                for split, n in (("train", len(segments)), ("validation", len(validation)))
+            },
         },
     }
 
@@ -139,6 +142,7 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     step, now = 0, datetime.now(UTC).isoformat(timespec="seconds")
     if args.resume:
         started = json.loads((folder / "config.json").read_text())
+        started["cache"].setdefault("tier", "small")  # the only one before the entry
         for key, value in config.items():
             if started[key] != value:
                 raise SystemExit(f"{folder} was started with other {key}: {started[key]}, now {value}")
