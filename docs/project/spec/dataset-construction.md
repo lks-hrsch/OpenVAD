@@ -33,7 +33,7 @@ Most speech has transcripts without timings, so forced alignment is part of this
 - Test-grid and Test-unseen-noise (later configurations). Benchmark preparation and scoring live in `benchmarking/bench` ([benchmark harness spec](benchmark-harness.md)).
 - The full 500-clip Praat check of ADR 0025. Only its smaller hand check is in scope, see [Quality bar](#quality-bar). The word tables keep what the later check's sampling needs.
 - The training loop, model and DataLoader. Only the narrowband transform they call is in scope.
-- Packet loss, PLC, DTX and CNG (owner, 2026-11-06, for packet loss). See [Deferred](#deferred).
+- Packet loss, PLC, DTX and CNG in the stored audio (owner, 2026-11-06, for packet loss). Packet loss is a train-time step ([ADR 0021](../adr/0021-telephone-channel-simulation.md)). See [Deferred](#deferred).
 - Several mixtures per clip: at 2 mixtures the augmented train audio alone needs about 2.94 TB, twice the 1.47 TB in [Constraints](#constraints).
 
 ## Anti-goals
@@ -180,7 +180,7 @@ Working state sits next to it, under `datasets/processed/work/<name>/` with the 
 
 Metadata columns follow: `rank`, `source`, `language`, `speaker` (nullable), `licence`, `treatment` (`augmented`, `as_is`), `speech_ratio`, `condition`, `noise_source_ids`, `noise_offsets`, `snr_db` (nullable), `tir_db` (nullable), `baseline_snr_db` (nullable), `room`, `rir_id` (nullable), `handset`, `agc`, `clip_drive_db`, `suppression`, `codec`, `bitrate`, `codec_delay_ms`, `transients`, `gap_ms`, `dither_dbfs`, `segments`, `talker_spares`, `talker_used`, `aligner` (nullable), `seed`.
 
-The loss pattern is absent because v1 has no packet loss.
+There is no loss pattern column: the stored audio has no packet loss, which is a train-time step ([ADR 0021](../adr/0021-telephone-channel-simulation.md)).
 
 `noise_source_ids` holds paths relative to `$OPENVAD_DATA_DIR`, with `noise_offsets` the sample each is read from. A WHAM! file carries its channel as `#0` or `#1`. For babble the six paths are the talkers' files and for SSN the one the filter is fitted to. A competing talker has no noise file: `segments` holds `clip_id`, `start_n` and `end_n` (samples of the constructed sample), `rir_id`, `lowpass_hz`, and the talker's `source_path` and `source_offset_n`.
 
@@ -528,6 +528,8 @@ Stored codec leg:
 
 ### Train-time narrowband
 
+A training with packet loss (off by default) calls `apply_channel` (`dataset/packet_loss.py`), which is the step below with packet loss and concealment; validation, test and a training without it call the step below alone ([ADR 0021](../adr/0021-telephone-channel-simulation.md), proposed).
+
 `dataset/narrowband.py` provides `apply_narrowband(audio, band, rng, p_narrow=0.35) -> audio` (owner, 2026-11-06):
 
 | `band` | Behaviour |
@@ -679,7 +681,7 @@ Items marked `(owner, ...)` or called the owner's choice are decided. The others
 3. Stored codec shares, `p_narrow` and all chain probabilities are placeholders.
 4. CallHome stays at 16 kHz with its 8 kHz content, unchanged.
 5. The Common Voice baseline uses WADA-SNR alone (owner, 2026-12-01).
-6. DTX and CNG are deferred with packet loss, since they need per-frame flags from the bitstream that are unverified through ffmpeg.
+6. DTX and CNG are deferred, since they need per-frame flags from the bitstream that are unverified through ffmpeg.
 7. 5% of speakers are reserved, with a 50-speaker threshold (speakers of the language in its source) for borrowing babble from other languages.
 8. Synthetic transients leave out typing and handling noise; this one is the owner's choice.
 9. Babble is exactly 6 talkers and SSN uses 12th-order LPC, following the LibriVAD paper (arXiv 2512.17281).
@@ -700,7 +702,7 @@ Items marked `(owner, ...)` or called the owner's choice are decided. The others
 
 ## Deferred
 
-- Packet loss with PLC, DTX and CNG, and the labels they need.
+- Packet loss in the stored audio, each codec's own PLC, and DTX and CNG with the labels they need.
 - EVS and music.
 - Test-grid and Test-unseen-noise.
 - A re-plan of CallHome: `plan` writes `gap_ms` 0 for turn-based sources (ADR 0022) and the published rows store 200. The labels are the same at both values, because the mask around each turn boundary covers every gap the rule would close, but the changed column changes the published files and with them the run ids of the benchmark dataset `openvad-medium`.

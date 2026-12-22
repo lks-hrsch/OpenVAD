@@ -11,7 +11,8 @@ import polars as pl
 import pytest
 from torch.utils.data import DataLoader
 
-from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
+from openvad_train.dataset.narrowband import apply_narrowband, eval_seed, label_shift_samples
+from openvad_train.dataset.packet_loss import draw_loss
 from openvad_train.train.data import SEGMENT, STRIDE, EpochBatches, SmallSegments, frame_targets
 
 
@@ -127,6 +128,35 @@ def test_a_train_sample_draws_only_from_seed_epoch_and_index(tmp_path: Path) -> 
     assert processed_crops > 0  # otherwise the order of the draws would not show
 
 
+def test_packet_loss_changes_only_the_lost_packets(tmp_path: Path) -> None:
+    bands = ("wide", "narrow_leg", "narrow_native")
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
+    plain = SmallSegments(cache, "train", seed=7)
+    lossy = SmallSegments(cache, "train", seed=7, packet_loss=True)
+    reach = 64 + label_shift_samples()  # the 4 ms cross-fade after a gap, and the lag of the narrowband step
+    seen = set()
+    for key in range(24 * len(bands)):
+        epoch, index = divmod(key, len(bands))
+        rng = np.random.default_rng([7, epoch, index])
+        rng.integers(200 + 1)  # the crop
+        rng.random(2)  # the narrowband decision and the law
+        lost = draw_loss(200, rng) & (bands[index] != "narrow_native")
+        (audio, targets), (expected, expected_targets) = lossy[key], plain[key]
+        assert targets.tolist() == expected_targets.tolist()
+        # Equal audio everywhere else means the same crop, narrowband decision and law; no loss means the same bytes.
+        reached = np.convolve(np.repeat(lost, 320), np.ones(reach + 1))[:SEGMENT] > 0
+        assert audio.numpy()[~reached].tobytes() == expected.numpy()[~reached].tobytes()
+        assert bool((audio != expected).any()) == bool(lost.any())
+        seen.add((bands[index], bool(lost.any())))
+    assert len(seen) == 5  # with and without a loss in both bands that can have one, and never in real calls
+
+
+def test_validation_takes_no_packet_loss(tmp_path: Path) -> None:
+    cache = write_cache(tmp_path, "validation", [("a", "wide", noisy(1600), ones(1600))])
+    with pytest.raises(ValueError, match="packet loss"):
+        SmallSegments(cache, "validation", seed=0, packet_loss=True)
+
+
 def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path) -> None:
     pcm = noisy(80_000)
     ids = [f"v{i}" for i in range(12)]
@@ -143,10 +173,11 @@ def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path
     assert 0 < processed < len(ids)  # both kinds of draw were seen
 
 
-def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("packet_loss", [False, True])
+def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path, packet_loss: bool) -> None:
     rows = [(f"s{i}", "wide" if i % 2 else "narrow_leg", noisy(70_000, i), ones(70_000)) for i in range(6)]
     cache = write_cache(tmp_path, "train", rows)
-    dataset = SmallSegments(cache, "train", seed=1)
+    dataset = SmallSegments(cache, "train", seed=1, packet_loss=packet_loss)
     batches = EpochBatches(len(dataset), batch_size=3, seed=1, steps=4)
     expected = [[dataset[key] for key in keys] for keys in batches]  # opens the memmap before the dataset is pickled
     assert len(pickle.dumps(dataset)) < (cache / "train.pcm").stat().st_size  # the pickle does not carry the audio
