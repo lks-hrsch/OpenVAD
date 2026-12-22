@@ -14,7 +14,7 @@ from polars.testing import assert_frame_equal
 from scipy.optimize import minimize
 
 from openvad_train import notebook_score
-from openvad_train.notebook_score import Features, cpu_ms_per_second, on_grid, require_causal, score
+from openvad_train.notebook_score import THREAD_VARS, Features, cpu_ms_per_second, on_grid, require_causal, score
 
 
 @dataclass(frozen=True)
@@ -271,8 +271,8 @@ def test_require_causal_refuses_to_pass_with_nothing_to_check():
 
 @pytest.fixture
 def one_thread(monkeypatch):
-    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
-    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    for name in THREAD_VARS:
+        monkeypatch.setenv(name, "1")
 
 
 @pytest.mark.usefixtures("one_thread")
@@ -307,7 +307,9 @@ def test_cpu_ms_per_second_is_the_median_of_five_runs_per_second_of_audio():
 
 
 @pytest.mark.usefixtures("one_thread")
-@pytest.mark.parametrize(("name", "value"), [("OPENBLAS_NUM_THREADS", None), ("OMP_NUM_THREADS", "8")])
+@pytest.mark.parametrize(
+    ("name", "value"), [("OPENBLAS_NUM_THREADS", None), ("OMP_NUM_THREADS", "8"), ("VECLIB_MAXIMUM_THREADS", None)]
+)
 def test_cpu_ms_per_second_refuses_more_than_one_thread(monkeypatch, name, value):
     if value is None:
         monkeypatch.delenv(name)
