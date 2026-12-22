@@ -26,7 +26,7 @@ from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, 
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
 from openvad_train.dataset.labels import frame_count
-from prepared_support import librivad_files, perfect, write_g0_labels, write_run
+from prepared_support import librivad_files, openvad_files, perfect, write_g0_labels, write_run
 
 
 TWO_RATES = {
@@ -52,9 +52,9 @@ def test_run_scores_every_runnable_row_and_writes_the_results(monkeypatch, tmp_p
     lines = (results_dir() / "librivad-medium.md").read_text().splitlines()
     first_cells = [line.split(" | ")[0].removeprefix("| ") for line in lines if line.startswith("| ")]
     systems_in_order = [
-        cell for cell in dict.fromkeys(first_cells) if cell.startswith(("pyannote", "silero", "webrtc"))
+        cell for cell in dict.fromkeys(first_cells) if cell.startswith(("pyannote", "Silero", "webrtc"))
     ]
-    assert systems_in_order == ["pyannote (non-causal)", "silero", "webrtc-m0", "webrtc-m3"]  # adapter order
+    assert systems_in_order == ["pyannote (non-causal)", "Silero VAD 6.3", "webrtc-m0", "webrtc-m3"]  # adapter order
     out = capsys.readouterr().out
     assert "librivad-medium: scored 4 runs" in out
     assert "openvad-medium: scored 4 runs" in out
@@ -286,10 +286,11 @@ def test_jobs_limits_the_cpus_and_must_be_positive(monkeypatch, tmp_path, capsys
     assert "--jobs must be at least 1" in capsys.readouterr().err
 
 
-def test_run_and_speed_need_linux(monkeypatch):
+@pytest.mark.parametrize("command", ["run", "speed"])
+def test_run_and_speed_need_linux(monkeypatch, command):
     monkeypatch.setattr(sys, "platform", "darwin")
     with pytest.raises(SystemExit, match="needs Linux"):
-        cli.require_linux()
+        cli.main([command])
 
 
 def test_backfill_meta_needs_linux(monkeypatch):
@@ -555,7 +556,7 @@ def test_removing_the_g0_file_drops_the_g0_rows_and_rescores(monkeypatch, tmp_pa
     capsys.readouterr()
     assert cli.main(G0_ARGS) == 0
     assert (
-        "openvad-medium: dropped 1 runs scored against other labels or under an older results schema"
+        "openvad-medium: dropped 1 runs scored against other labels, by other scoring code or under an older"
         in capsys.readouterr().err
     )
     assert pl.read_parquet(path).equals(only_g200)  # the G = 200 rows stand: nothing to score
@@ -734,10 +735,54 @@ def test_a_results_file_of_the_old_schema_is_scored_again_without_a_new_run(monk
     assert cli.main(args) == 0
     assert (len(scene.launched), len(scene.scored)) == (1, 2)
     assert (
-        "librivad-medium: dropped 1 runs scored against other labels or under an older results schema"
+        "librivad-medium: dropped 1 runs scored against other labels, by other scoring code or under an older"
         in capsys.readouterr().err
     )
     assert {"collar_s", "threshold_source", "resampler_delay_ms"} <= set(pl.read_parquet(path).columns)
+
+
+def test_the_rows_of_a_superseded_run_go_even_when_the_new_run_fails(monkeypatch, tmp_path, capsys):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    path = prepared_dir("librivad-medium") / "manifest.parquet"
+    pl.read_parquet(path).with_columns(sha256=pl.lit("1" * 64)).write_parquet(path)  # other audio: other run ids
+    scene.codes = {"silero": 1}
+    capsys.readouterr()
+    assert cli.main([*args, "--system", "silero"]) == 1
+    captured = capsys.readouterr()
+    assert "librivad-medium: dropped 4 runs" in captured.err  # the selection does not matter
+    assert "Silero" not in captured.out
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet").height == 0
+
+
+def test_run_asks_for_the_memory_that_the_longest_file_needs(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    monkeypatch.setattr(schedule, "job_memory_mb", lambda job: 99_999)
+    with pytest.raises(SystemExit, match="needs 99999 MB"):
+        cli.main(["run", "--system", "silero"])
+    assert scene.launched == []
+
+
+def test_a_change_of_the_scoring_code_rescores_without_a_new_run(monkeypatch, tmp_path):
+    scene = make_scene(monkeypatch, tmp_path)
+    args = ["run", "--system", "silero", "--dataset", "librivad-medium", "--chunk-ms", "32"]
+    assert cli.main(args) == 0
+    path = results_dir() / "librivad-medium.parquet"
+    pl.read_parquet(path).with_columns(scorer_sha256=pl.lit("old")).write_parquet(path)
+    assert cli.main(args) == 0
+    assert (len(scene.launched), len(scene.scored)) == (1, 2)
+    assert set(pl.read_parquet(path)["scorer_sha256"]) == {score.SCORER_SHA256}
+
+
+def test_picovoice_writes_its_roc_and_leaves_out_the_rows_that_do_not_fit(monkeypatch, tmp_path, capsys):
+    adapters = {"marblenet": {"causal": False}, "pyannote": {"causal": False}, "silero": {}}
+    scene = make_scene(monkeypatch, tmp_path, adapters, {"picovoice": openvad_files()})
+    assert cli.main(["run", "--dataset", "picovoice", "--chunk-ms", "32"]) == 0
+    assert "skipping marblenet on picovoice: the recording does not fit in memory" in capsys.readouterr().err
+    assert {job.row.name for job, _ in scene.launched} == {"pyannote", "silero"}
+    points = pl.read_parquet(results_dir() / "picovoice-roc.parquet")
+    assert set(points["run_id"]) == {job.run_id for job, _ in scene.launched}
 
 
 def test_a_narrowed_rerun_after_a_labels_change_leaves_no_stale_row(monkeypatch, tmp_path, capsys):
@@ -826,6 +871,7 @@ schedule.sync_environments = lambda dirs: None
 schedule.driver_pids = lambda: []  # a real campaign on this machine must not refuse the test
 schedule.missing_cache = lambda dataset: []
 schedule.read_mem_available_mb = lambda: 14_000
+schedule.job_memory_mb = lambda job: 1  # the manifest is a stub
 schedule.driver_command = lambda row, verb, *args: [sys.executable, "-c", child, verb, *args]
 schedule.KILL_AFTER_SECONDS = 0.5
 argv = {
@@ -1008,7 +1054,7 @@ def test_speed_runs_the_campaign_and_prints_the_table(monkeypatch, tmp_path, cap
     assert scene.synced == [[scene.adapters / "silero", scene.adapters / "webrtc"]]
     out = capsys.readouterr().out
     assert "| System | Chunk (ms) | RTF (mean ± std) |" in out
-    assert "| silero | 32 | **0.0123** ± 0.0004 |" in out  # every row ties, so every row is bold
+    assert "| Silero VAD 6.3 | 32 | **0.0123** ± 0.0004 |" in out  # every row ties, so every row is bold
     assert "| webrtc-m3 | 20 | **0.0123** ± 0.0004 |" in out
     assert "pyannote" not in out
     assert (results_dir() / "speed.md").read_text().strip() in out
@@ -1036,7 +1082,7 @@ def test_the_speed_table_lists_no_row_that_runs_at_8_khz(monkeypatch, tmp_path, 
     (stray / "timing.json").write_text(json.dumps(raw_timing("silero-8k", 10)))
     assert cli.main(["speed", "--chunk-ms", "32"]) == 0
     out = capsys.readouterr().out
-    assert "| silero | 32 |" in out
+    assert "| Silero VAD 6.3 | 32 |" in out
     assert "silero-8k" not in out  # not even a file that is there: the table lists rows that were timed at 16 kHz
 
 
@@ -1052,7 +1098,21 @@ def test_a_second_speed_run_launches_nothing_and_prints_the_table(monkeypatch, t
     capsys.readouterr()
     assert cli.main(["speed"]) == 0
     assert len(campaign.started) == 6
-    assert "| silero | 32 |" in capsys.readouterr().out
+    assert "| Silero VAD 6.3 | 32 |" in capsys.readouterr().out
+
+
+def test_a_unit_timed_with_fewer_runs_is_kept_by_a_bare_campaign_and_timed_again_with_runs(
+    monkeypatch, tmp_path, capsys
+):
+    _, campaign = speed_scene(monkeypatch, tmp_path)
+    args = ["speed", "--system", "silero", "--chunk-ms", "32"]
+    assert cli.main([*args, "--runs", "3"]) == 0
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    assert "keeping silero@512, timed with fewer than 10 runs; --runs 10 times it again" in capsys.readouterr().err
+    assert cli.main([*args, "--runs", "10"]) == 0
+    assert cli.main([*args, "--runs", "3"]) == 0  # more runs than asked for are enough
+    assert [start.runs for start in campaign.started] == [3, 10]
 
 
 def test_speed_skips_rows_without_weights_and_rows_that_are_not_causal(monkeypatch, tmp_path, capsys):
@@ -1098,7 +1158,7 @@ def test_speed_exits_1_after_a_failed_unit_and_still_prints_the_table(monkeypatc
     assert "failed: silero" not in captured.err
     assert "1 of 3 units failed" in captured.err
     assert "| webrtc-m0 | 32 |" in captured.out
-    assert "| silero | 32 |" not in captured.out
+    assert "| Silero VAD 6.3 | 32 |" not in captured.out
 
 
 @pytest.mark.parametrize(
@@ -1135,8 +1195,8 @@ def test_a_stopped_campaign_still_writes_the_speed_table(monkeypatch, tmp_path):
     stop_on_the_third_sleep(monkeypatch)
     assert cli.main(["speed"]) == 130
     table = (results_dir() / "speed.md").read_text()
-    assert "| silero | 32 |" in table
-    assert "| silero | 20 |" in table
+    assert "| Silero VAD 6.3 | 32 |" in table
+    assert "| Silero VAD 6.3 | 20 |" in table
     assert "webrtc" not in table  # not finished when the stop came
 
 
@@ -1176,7 +1236,7 @@ def test_the_speed_table_counts_only_the_current_prediction_runs_for_peak_memory
         (runs_dir() / "silero" / run).mkdir(parents=True)
         (runs_dir() / "silero" / run / "meta.json").write_text(json.dumps({"chunk_samples": 512, "peak_rss_mb": peak}))
     assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
-    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| Silero VAD 6.3 | 32 |"))
     assert line.split(" | ")[6] == "410"
 
 
@@ -1186,7 +1246,7 @@ def test_speed_needs_no_accuracy_dataset_and_shows_no_peak_memory_without_one(mo
     monkeypatch.setattr(speed, "launch_unit", FakeCampaign())
     two_ccds(monkeypatch)
     assert cli.main(["speed", "--system", "silero", "--chunk-ms", "32"]) == 0
-    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| silero | 32 |"))
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("| Silero VAD 6.3 | 32 |"))
     assert line.split(" | ")[6] == "n/a"
 
 

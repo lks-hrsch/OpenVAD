@@ -4,7 +4,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import hashlib
-import shutil
 import types
 from pathlib import Path
 
@@ -13,6 +12,7 @@ import polars as pl
 import pytest
 import soundfile as sf
 
+from ffmpeg_support import needs_ffmpeg
 from openvad_bench import ava
 from openvad_bench.ava import channels_of, decode_16k_mono, frame_labels, read_segments
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
@@ -24,9 +24,6 @@ from openvad_train.raw import raw_dir
 
 CLEAN, MUSIC, NOISE, NONE = "CLEAN_SPEECH", "SPEECH_WITH_MUSIC", "SPEECH_WITH_NOISE", "NO_SPEECH"
 N_SAMPLES = 3200  # 20 frames, 0.2 s
-needs_ffmpeg = pytest.mark.skipif(
-    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg and ffprobe on PATH"
-)
 
 
 def ms(*spans: tuple[int, int, str]) -> list[tuple[int, int, str]]:

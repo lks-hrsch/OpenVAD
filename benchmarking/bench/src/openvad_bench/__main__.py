@@ -33,7 +33,7 @@ from openvad_bench_driver.machine import machine_record
 DEFAULT_WORKERS = 4  # the share is IOPS-bound (a build is slowed by more readers); raise it with --workers
 # the smallest prepared dataset of each rate; verify reads 10 files of it
 VERIFY_DATASETS = {16_000: "librivad-small", 8_000: "librivad-small-8k-native"}
-RESAMPLES = 1000  # bootstrap resamples per interval (04); the tests lower it
+RESAMPLES = 1000  # bootstrap resamples per interval; the tests lower it
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)  # children are in own sessions: Ctrl-\\ too
 
 
@@ -109,8 +109,10 @@ def _score(
     ran: set[Path],
     order: list[str],
     entries: Sequence[thresholds.Entry],
+    current_runs: set[str],
 ) -> int:
-    """Drop the results scored against other labels or under an older results schema, then score the finished runs
+    """Drop the results of superseded runs (not in `current_runs`, the selection or not) and those scored against other
+    labels, by other scoring code or under an older results schema, then score the finished runs
     that were produced now or are not yet in the results under their run id and thresholds (`entries` say which);
     write after each run, so that a stop keeps what is done. A run is scored against each labels file there is: G = 200
     at every setting, G = 0 (a file only some datasets have) at the first, `all` stratum only. Return how many."""
@@ -131,11 +133,12 @@ def _score(
         # the run id covers the manifest only; the G = 0 file is optional, and without it its rows go
         labels = {reference: file_sha256(file) for reference, file in files.items() if file.is_file()}
         references = tuple(labels)
-        dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES)
+        dropped = score.drop_stale_results(dataset, labels, order, resamples=RESAMPLES, current_runs=current_runs)
         if dropped:
             print(
-                f"{dataset}: dropped {dropped} runs scored against other labels or under an older results schema; "
-                "those not scored again now come back with the next run that selects them",
+                f"{dataset}: dropped {dropped} runs scored against other labels, by other scoring code or under an "
+                "older results schema, or superseded by a change of the dataset, the adapter or the driver; those not "
+                "scored again now come back with the next run that selects them",
                 file=sys.stderr,
             )
         run_ids = score.scored_run_ids(dataset)
@@ -165,6 +168,8 @@ def _score(
                 for reference in references
                 for s in (todo if reference == "g200" else todo[:1])
             ]  # fmt: skip
+            if dataset == "picovoice":  # first: a stop in between leaves the run due, so its points are written again
+                score.write_roc(dataset, job.out_dir, prepared["g200"], job.row)
             score.write_results(dataset, frames, order, resamples=RESAMPLES)  # one call: the key is system and chunk
         print(f"{dataset}: scored {len(due)} runs; {results_dir() / f'{dataset}.md'}")
         total += len(due)
@@ -196,14 +201,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         runnable, skipped = schedule.split_missing_weights(chosen)
         for message in skipped:
             print(message, file=sys.stderr)
+        for dataset, names in schedule.TOO_LONG.items():
+            if dataset in datasets and (left_out := [row.name for row in runnable if row.name in names]):
+                print(
+                    f"skipping {', '.join(left_out)} on {dataset}: the recording does not fit in memory",
+                    file=sys.stderr,
+                )
         jobs = schedule.plan_jobs(runnable, datasets, chunks)
+        # of every row and chunk size, before the jobs: a broken adapter must not stop the command after hours
+        current_runs = {job.run_id for job in schedule.plan_jobs(rows, datasets, list(schedule.CHUNK_SAMPLES.values()))}
         todo = schedule.pending_jobs(jobs, args.force)
         if todo:
-            schedule.check_cache(sorted({job.dataset for job in todo}))  # only datasets that need audio now (Q12)
+            schedule.check_cache(sorted({job.dataset for job in todo}))  # only datasets that need audio now
             schedule.sync_environments({job.row.adapter_dir for job in todo})
             results = schedule.run_jobs(
                 todo, _cpus(args.jobs), schedule.read_mem_available_mb(),
-                launch=launch, sleep=time.sleep,
+                memory_mb=schedule.job_memory_mb, launch=launch, sleep=time.sleep,
             )  # fmt: skip
             for result in results:
                 if result.returncode == 0:
@@ -213,7 +226,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     log = result.job.out_dir / "predict.log"
                     print(f"failed: {result.job.label} (exit {result.returncode}); log: {log}", file=sys.stderr)
         meta_extra.complete_runs(jobs)
-        scored = _score(datasets, jobs, ran, order, entries)  # after the jobs: never next to adapters
+        scored = _score(datasets, jobs, ran, order, entries, current_runs)  # after the jobs: never next to adapters
     for dataset in dict.fromkeys(datasets):  # also when nothing was due: the table is the result
         table = results_dir() / f"{dataset}.md"
         if table.is_file():
@@ -255,7 +268,14 @@ def cmd_speed(args: argparse.Namespace) -> int:
                 "no row to time: every selected row is not causal, runs at a rate other than 16 kHz or has no weights"
             )
         units = speed.plan_units(runnable, chunks)
-        pending = [unit for unit in units if not unit.finished]
+        # a bare campaign resumes: it keeps units that were timed with fewer runs
+        pending = [unit for unit in units if unit.due(args.runs or 0)]
+        for unit in units:
+            if unit not in pending and unit.due(runs):
+                print(
+                    f"keeping {unit.label}, timed with fewer than {runs} runs; --runs {runs} times it again",
+                    file=sys.stderr,
+                )
         if pending:
             schedule.check_cache([speed.TIMING_DATASET])
             schedule.sync_environments({unit.row.adapter_dir for unit in pending})
@@ -264,7 +284,7 @@ def cmd_speed(args: argparse.Namespace) -> int:
                 now = f"scaling governor is {', '.join(wrong)}, not performance"
                 print(f"warning: {now}; the units timed now record it and count as finished", file=sys.stderr)
             try:
-                results = speed.run_campaign(units, lane_cores, runs, launch=speed.launch_unit, sleep=time.sleep)
+                results = speed.run_campaign(pending, lane_cores, runs, launch=speed.launch_unit, sleep=time.sleep)
             except BaseException:  # a stop: the table shows what is finished; its own failure must not hide the stop
                 with suppress(Exception):
                     write_table()
@@ -311,7 +331,9 @@ def build_parser() -> argparse.ArgumentParser:
             choices=sorted(schedule.CHUNK_SAMPLES),
             help="default: 32 and 20; 10 is opt-in (for the latency comparison)",
         )
-        p.add_argument("--runs", type=int, help="timed runs per unit (with --speed; default 10)")
+        p.add_argument(
+            "--runs", type=int, help="timed runs per unit (with --speed; default 10); times units with fewer again"
+        )
 
     p = sub.add_parser("prepare", help="write the manifest, labels and audio cache of a dataset")
     p.add_argument("dataset", choices=tuple(DATASETS))

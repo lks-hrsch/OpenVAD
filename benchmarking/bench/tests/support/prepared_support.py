@@ -144,6 +144,15 @@ def write_g0_labels(dataset: str, frames: range = range(10, 14)) -> Path:
     return path
 
 
+def write_events(run_dir: Path, part: int, events: Sequence[tuple[str, int, int]]) -> None:
+    """One events part of (file_id, emit_sample, end_sample) in emission order."""
+    schema = {"file_id": pl.String, "emit_sample": pl.Int64, "end_sample": pl.Int64}
+    (run_dir / "events").mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(events, schema=schema, orient="row").with_columns(prob=pl.lit(0.5, pl.Float32)).write_parquet(
+        run_dir / "events" / f"part-{part:04d}.parquet"
+    )
+
+
 def write_run(
     run_dir: Path,
     files: Sequence[FakeFile],
@@ -157,10 +166,11 @@ def write_run(
     part_size: int = 2,
     manifest: Path | None = None,
 ) -> Path:
-    """A finished run as the driver leaves it: predictions in parts of `part_size` files, `meta.json` last, with the
-    `manifest_sha256` of `manifest` when given."""
+    """A finished run as the driver leaves it: predictions and events in parts of `part_size` files, `meta.json` last,
+    with the `manifest_sha256` of `manifest` when given. Every file has one event, `latency_ms` after its audio."""
     ordered = sorted(files, key=lambda f: f.file_id)
     (run_dir / "predictions").mkdir(parents=True, exist_ok=True)
+    (run_dir / "events").mkdir(exist_ok=True)
     for part, start in enumerate(range(0, len(ordered), part_size)):
         chunk = ordered[start : start + part_size]
         pl.DataFrame(
@@ -170,7 +180,10 @@ def write_run(
                 "speech_prob": pl.Series(np.concatenate([prob_of(f) for f in chunk]), dtype=pl.Float32),
             }
         ).write_parquet(run_dir / "predictions" / f"part-{part:04d}.parquet")
+        emit = 10 * (chunk_samples or 512)
+        write_events(run_dir, part, [(f.file_id, emit, emit - round(latency_ms * 16)) for f in chunk])
     meta = {"system": system, "chunk_samples": chunk_samples, "causal": causal, "algorithmic_latency_ms": latency_ms}
+    meta |= {"sample_rate": 16_000, "lookahead_ms": 0.0}
     meta["default_threshold"] = threshold
     if manifest is not None:
         meta["manifest_sha256"] = file_sha256(manifest)

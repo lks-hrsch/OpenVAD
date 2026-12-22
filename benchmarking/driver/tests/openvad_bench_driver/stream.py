@@ -66,7 +66,7 @@ def test_stream_resets_per_file():
 
 
 def test_short_file_emits_only_at_flush():
-    """Review Focus: a file shorter than the native window gives its only pair at flush."""
+    """A file shorter than the native window gives its only pair at flush."""
     detector = WindowDetector(window=512, flush_tail=True)
     events = stream_file(detector, np.full(100, 0.8, np.float32), SR, 160, causal=True)
     assert len(events) == 1

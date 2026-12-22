@@ -20,6 +20,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Protocol
 
+import polars as pl
+
 import openvad_bench_driver
 from openvad_bench.datasets import DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir, runs_dir
@@ -32,6 +34,10 @@ from openvad_bench_driver.digest import file_sha256
 SAMPLE_RATE = 16_000
 CHUNK_SAMPLES = {32: 512, 20: 320, 10: 160}  # chunk length in ms -> samples at 16 kHz
 DEFAULT_CHUNK_MS = (32, 20)  # what a bare run and speed use; 10 is opt-in (for the latency comparison)
+# whole-file rows: how their memory grows, in MB per second of audio, measured up to 900 s (ViT) and 1,800 s (others)
+GROWTH_MB_PER_S = {"librivad-vit": 1.9, "librivad-vit-concat": 1.9, "marblenet": 0.7, "pyannote": 0.14}
+# rows that cannot hold the one file of 19.9 h: over 100 GB (ViT) and about 50 GB
+TOO_LONG = {"picovoice": ("librivad-vit", "librivad-vit-concat", "marblenet")}
 PROC = Path("/proc")  # a test points it elsewhere
 KILL_AFTER_SECONDS = 10.0  # between SIGTERM and SIGKILL when a run is stopped
 DRIVER_ROOT = Path(openvad_bench_driver.__file__).resolve().parents[2]
@@ -114,13 +120,14 @@ class Job:
 
 
 def plan_jobs(rows: list[Row], datasets: list[str], chunks: Sequence[int]) -> list[Job]:
-    """A pair is planned only when the row's rate is the dataset's; `chunks` count samples at 16 kHz and are
-    converted to the dataset's rate (512 to 256 at 8 kHz) before the run id is built."""
+    """A pair is planned only when the row's rate is the dataset's and the dataset's files fit the row (TOO_LONG);
+    `chunks` count samples at 16 kHz and are converted to the dataset's rate (512 to 256 at 8 kHz) before the run id
+    is built."""
     jobs = []
     for row in rows:
         for dataset in dict.fromkeys(datasets):
             rate = DATASETS[dataset].rate
-            if row_rate(row) != rate:
+            if row_rate(row) != rate or row.name in TOO_LONG.get(dataset, ()):
                 continue
             for chunk in dict.fromkeys(c * rate // SAMPLE_RATE for c in chunks) if row.causal else [None]:
                 run = current_run_id(row, dataset, chunk)
@@ -282,6 +289,14 @@ def sync_environments(adapter_dirs: Iterable[Path]) -> None:
             )
 
 
+def job_memory_mb(job: Job) -> int:
+    """The declared peak of the row, which is measured on short files, plus what the dataset's longest file adds: the
+    two float32 copies the driver holds while it hashes, or the measured growth of the row where that is more."""
+    longest = pl.scan_parquet(job.manifest).select(pl.col("n_samples").max()).collect().item()
+    growth = GROWTH_MB_PER_S.get(job.row.name, 0.0) * longest / DATASETS[job.dataset].rate
+    return job.row.peak_rss_mb + int(max(2 * longest * 4 / 2**20, growth))
+
+
 @dataclass(frozen=True)
 class JobResult:
     job: Job
@@ -294,6 +309,7 @@ def run_jobs(
     mem_available_mb: int,
     margin_mb: int = 2048,
     *,
+    memory_mb: Callable[[Job], int] = lambda job: job.row.peak_rss_mb,
     launch: Callable[[Job, int], Proc] = launch_job,
     sleep: Callable[[float], None] = time.sleep,
     poll_seconds: float = 0.5,
@@ -303,38 +319,38 @@ def run_jobs(
     `mem_available_mb` is one snapshot taken at the start; it is not read again while jobs run.
     """
     budget = mem_available_mb - margin_mb
-    for job in jobs:  # strict FIFO would wait forever for a job that never fits
-        if job.row.peak_rss_mb > budget:
+    needs = [memory_mb(job) for job in jobs]
+    for job, need in zip(jobs, needs, strict=True):  # strict FIFO would wait forever for a job that never fits
+        if need > budget:
             raise SystemExit(
-                f"{job.label} needs {job.row.peak_rss_mb} MB but only {budget} MB are free "
-                f"after the {margin_mb} MB margin"
+                f"{job.label} needs {need} MB but only {budget} MB are free after the {margin_mb} MB margin"
             )
     if not cpus:
         raise ValueError("no cpus to run on")
-    pending = deque(jobs)
+    pending = deque(zip(jobs, needs, strict=True))
     free = sorted(set(cpus))
-    running: list[tuple[Job, int, Proc]] = []
+    running: list[tuple[Job, int, int, Proc]] = []
     results: list[JobResult] = []
     try:
         while pending or running:
             for entry in list(running):  # reap first, so a finished job frees its cpu and memory this round
-                job, cpu, proc = entry
+                job, _, cpu, proc = entry
                 code = proc.poll()
                 if code is None:
                     continue
                 running.remove(entry)
                 free = sorted([*free, cpu])
                 results.append(JobResult(job, code))
-            used = sum(job.row.peak_rss_mb for job, _, _ in running)
-            while pending and free and used + pending[0].row.peak_rss_mb <= budget:
-                job = pending.popleft()
+            used = sum(need for _, need, _, _ in running)
+            while pending and free and used + pending[0][1] <= budget:
+                job, need = pending.popleft()
                 cpu = free.pop(0)
-                running.append((job, cpu, launch(job, cpu)))
-                used += job.row.peak_rss_mb
+                running.append((job, need, cpu, launch(job, cpu)))
+                used += need
             if pending or running:
                 sleep(poll_seconds)
     except BaseException:  # Ctrl-C, a stop signal or an error
-        stop_children([proc for _, _, proc in running])
+        stop_children([proc for *_, proc in running])
         raise
     return results
 

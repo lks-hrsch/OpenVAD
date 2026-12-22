@@ -4,7 +4,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import hashlib
-import shutil
 import subprocess
 import types
 from pathlib import Path
@@ -14,6 +13,7 @@ import polars as pl
 import pytest
 import soundfile as sf
 
+from ffmpeg_support import needs_ffmpeg
 from openvad_bench import simsamu
 from openvad_bench.conditions import taps_sha256
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
@@ -35,7 +35,6 @@ from openvad_train.dataset.labels import frame_count
 from openvad_train.raw import raw_dir
 
 
-needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg on PATH")
 N8 = 8000  # one second at 8 kHz: 16000 samples and 100 frames at 16 kHz
 TURNS = {  # per recording: (start_s, duration_s, label) in the RTTM; recB has two callers, as `dj_2022_arme_2` does
     "recA": [(0.0, 0.3, "patient"), (0.4, 0.3, "medecin")],

@@ -13,9 +13,8 @@ them onto the harness labels: silence 0, voice 1, unknown masked (2).
 Measured on the real files: the wav is 16 kHz mono PCM_16 with 1,147,642,368 samples (19.9 h, 4.59 GB as float32, so
 the audio cache needs RF64). Every driver process loads the whole file as float32 (`load_audio_checked` in
 `driver/.../run.py`, for causal rows too) and hashing it copies it once more (`driver/.../digest.py:16`,
-`tobytes()`), so one job holds 4.59 GB,
-and about 9.2 GB while the samples are hashed. The scheduler admits jobs by the row's declared `peak_rss_mb` only, so
-run this dataset with `--jobs 1` and expect it to need a larger budget than any row declares. The label file has
+`tobytes()`), so one job holds 4.59 GB, and about 9.2 GB while the samples are hashed. The scheduler adds these copies
+to the row's declared peak (`schedule.job_memory_mb`) and leaves out the rows of `schedule.TOO_LONG`. The label file has
 2,241,489 lines, each an integer 0, 1 or 2 (1,717,383 / 226,403 / 297,703), and its line count times 512 equals the
 wav's sample count exactly. On the 10 ms grid that is 7,172,765 frames: 5,495,599 silence, 952,724 voice and 724,442
 masked (10.1 %); the first voice frame is frame 53.

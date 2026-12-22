@@ -8,7 +8,7 @@ import json
 import pytest
 
 from adapters_support import write_adapter, write_manifest_stub
-from campaign_support import FakeCampaign, make_units
+from campaign_support import FakeCampaign, make_units, raw_timing
 from fakes_support import no_sleep
 from openvad_bench import schedule
 from openvad_bench.datasets import ACCURACY_DATASETS
@@ -55,7 +55,7 @@ def test_plan_units_are_the_causal_rows_times_the_chunk_sizes_in_adapter_order(t
     assert first.timing == first.out_dir / "timing.json"
     assert first.manifest == prepared_dir(TIMING_DATASET) / "manifest.parquet"
     assert first.weights_dir == weights_dir(rows[1])
-    assert not first.finished
+    assert first.due()
 
 
 def test_a_repeated_chunk_size_plans_one_unit(tmp_path):
@@ -66,7 +66,7 @@ def test_a_repeated_chunk_size_plans_one_unit(tmp_path):
 
 
 def test_speed_skips_rows_that_run_at_8_khz(tmp_path):
-    adapters = tmp_path / "adapters"  # a native 8 kHz row has no speed figure (grill question G33, recommendation)
+    adapters = tmp_path / "adapters"  # a native 8 kHz row has no speed figure
     write_adapter(adapters, "silero", rows=[("silero", "{}"), ("silero-8k", "{ rate = 8000 }")])
     for dataset in (TIMING_DATASET, *ACCURACY_DATASETS):
         write_manifest_stub(dataset, dataset.encode())
@@ -113,24 +113,21 @@ def test_a_unit_that_starts_next_to_a_running_one_names_it(tmp_path):
     assert timing_of(units[2])["lane"] == 1  # c took the lane b freed
 
 
-def test_campaign_resumes_at_the_first_unit_without_timing(tmp_path):
-    units = make_units(tmp_path, ["a", "b", "c", "d"])
-    for unit in (units[0], units[2]):
-        unit.out_dir.mkdir(parents=True)
-        unit.timing.write_text("{}")
-    launcher = FakeCampaign()
-    results = campaign(units, launcher)
-    assert [start.label for start in launcher.started] == ["b@512", "d@512"]
-    assert [result.unit.label for result in results] == ["b@512", "d@512"]
+def test_a_unit_is_due_without_a_timing_file_or_with_fewer_runs(tmp_path):
+    unit = make_units(tmp_path, ["a"])[0]
+    assert unit.due()
+    unit.out_dir.mkdir(parents=True)
+    unit.timing.write_text(json.dumps(raw_timing("a", 5)))
+    assert [unit.due(runs) for runs in (0, 5, 6)] == [False, False, True]
 
 
 def test_a_failed_unit_does_not_stop_the_campaign_and_stays_unfinished(tmp_path):
     units = make_units(tmp_path, ["a", "b", "c"])
     results = campaign(units, FakeCampaign(codes={"b": 1}))
     assert {result.unit.label: result.returncode for result in results} == {"a@512": 0, "b@512": 1, "c@512": 0}
-    assert [unit.finished for unit in units] == [True, False, True]
+    assert [unit.due() for unit in units] == [False, True, False]
     retry = FakeCampaign()
-    campaign(units, retry)  # the next evening
+    campaign([unit for unit in units if unit.due()], retry)  # the next evening
     assert [start.label for start in retry.started] == ["b@512"]
 
 
@@ -138,7 +135,7 @@ def test_a_child_that_exits_zero_without_a_timing_file_fails(tmp_path):
     units = make_units(tmp_path, ["a"])
     [result] = campaign(units, FakeCampaign(write_raw=False))
     assert result.returncode == 1
-    assert not units[0].finished
+    assert units[0].due()
 
 
 def test_an_interrupt_terminates_both_children_and_finishes_nothing(tmp_path):
@@ -155,7 +152,7 @@ def test_an_interrupt_terminates_both_children_and_finishes_nothing(tmp_path):
         campaign(units, launcher, sleep=interrupt_on_second_sleep)
     assert [proc.terminated for proc in launcher.procs] == [True, True]  # c never started
     assert [proc.killed for proc in launcher.procs] == [True, True]  # the whole group goes, not only the leader
-    assert not any(unit.finished for unit in units)
+    assert all(unit.due() for unit in units)
 
 
 def test_the_first_unit_prints_its_wall_time_and_an_estimate(tmp_path):
@@ -249,7 +246,7 @@ def test_a_unit_that_exited_zero_when_the_stop_comes_is_finished_not_discarded(t
     launcher = FakeCampaign(polls={"a": 3, "b": 99})  # a ends on the poll the stop makes; b is still running
     with pytest.raises(KeyboardInterrupt):
         campaign(units, launcher, sleep=interrupt_on_third_sleep)
-    assert [unit.finished for unit in units] == [True, False]
+    assert [unit.due() for unit in units] == [False, True]
     assert timing_of(units[0])["co_running"] == "b@512"
     assert [proc.terminated for proc in launcher.procs] == [False, True]  # only the running child is stopped
     assert not (units[0].out_dir / RAW).exists()
@@ -259,4 +256,4 @@ def test_a_corrupt_raw_file_fails_its_unit_and_the_campaign_goes_on(tmp_path):
     units = make_units(tmp_path, ["a", "b", "c"])
     results = campaign(units, FakeCampaign(corrupt=["b"]))
     assert {result.unit.label: result.returncode for result in results} == {"a@512": 0, "b@512": 1, "c@512": 0}
-    assert [unit.finished for unit in units] == [True, False, True]
+    assert [unit.due() for unit in units] == [False, True, False]

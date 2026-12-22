@@ -69,7 +69,7 @@ def test_buffering_delay_is_the_largest_emit_minus_end():
 
 
 def test_hold_frame_count_follows_manifest():
-    """Review Focus: published labels are within one frame of round(n_samples / 160); frame ends clip at n_samples."""
+    """Published labels are within one frame of round(n_samples / 160); frame ends clip at n_samples."""
     events = [Event(1595, 1595, 0.7)]
     ten = hold(events, 1595, 10, causal=True)
     np.testing.assert_array_equal(ten, np.array([0] * 9 + [0.7], F32))

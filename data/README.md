@@ -143,7 +143,7 @@ $OPENVAD_DATA_DIR/
     runs/.bench.lock          held by every running bench command; names the holder
     runs/<system>/<run_id>/   predictions/part-NNNN.parquet, events/part-NNNN.parquet, predict.log, meta.json
     timing/<system>/<chunk_samples>/<run_id>/   timing.json, time.log, and timing.raw.json until the front has written timing.json
-    results/                  <dataset>.parquet and .md, speed.parquet and .md
+    results/                  <dataset>.parquet and .md, speed.parquet and .md, picovoice-roc.parquet
   cache/                      partial downloads, deletable
 ```
 

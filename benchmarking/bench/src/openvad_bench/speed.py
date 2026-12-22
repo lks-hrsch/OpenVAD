@@ -43,9 +43,9 @@ class Unit:
     def timing(self) -> Path:
         return self.out_dir / "timing.json"
 
-    @property
-    def finished(self) -> bool:
-        return self.timing.is_file()
+    def due(self, runs: int = 0) -> bool:
+        """Whether the unit has no `timing.json`, or one with fewer than `runs` timed runs."""
+        return not self.timing.is_file() or len(json.loads(self.timing.read_text())["runs"]) < runs
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,7 @@ def plan_units(rows: list[Row], chunks: Sequence[int]) -> list[Unit]:
     for row in rows:
         if not row.causal:  # a whole-file system has no speed figure (spec)
             continue
-        if schedule.row_rate(row) != schedule.SAMPLE_RATE:  # nor has a native 8 kHz row, until the owner answers G33
+        if schedule.row_rate(row) != schedule.SAMPLE_RATE:  # nor has a native 8 kHz row
             continue
         for chunk in dict.fromkeys(chunks):  # as plan_jobs: two units never share a directory
             run = schedule.current_run_id(row, TIMING_DATASET, chunk)
@@ -144,7 +144,7 @@ def run_campaign(
     load_average: Callable[[], Sequence[float]] = os.getloadavg,
     report: Callable[[str], None] = print,
 ) -> list[UnitResult]:
-    pending = deque(unit for unit in units if not unit.finished)  # resume: units with a timing.json are done
+    pending = deque(units)
     active: dict[int, _Active] = {}
     results: list[UnitResult] = []
     estimated = False

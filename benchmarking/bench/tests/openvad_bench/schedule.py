@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import polars as pl
 import pytest
 
 from adapters_support import make_row, write_adapter, write_manifest_stub
@@ -32,6 +33,7 @@ from openvad_bench.schedule import (
     discard_runs,
     driver_command,
     driver_pids,
+    job_memory_mb,
     launch_job,
     pending_jobs,
     plan_jobs,
@@ -388,6 +390,26 @@ def test_memory_bound_allows_exactly_two_jobs(tmp_path):
     assert [name for name, _, _ in launcher.launched] == [job.row.name for job in jobs]  # first in, first out
     assert sorted(result.job.row.name for result in results) == sorted(job.row.name for job in jobs)
     assert [result.returncode for result in results] == [0] * 6
+
+
+def test_a_job_needs_its_declared_peak_and_what_the_longest_file_adds(tmp_path):
+    adapters = tmp_path / "adapters"
+    write_adapter(adapters, "marblenet", causal=False)
+    write_adapter(adapters, "pyannote", causal=False)
+    write_adapter(adapters, "silero")
+    manifest = write_manifest_stub("librivad-medium")
+    pl.DataFrame({"n_samples": [100, 2**20]}).write_parquet(manifest)  # the longest: 65.5 s, 4 MB as float32
+    jobs = plan_jobs(load_rows(adapters), ["librivad-medium"], [512])
+    assert [job_memory_mb(job) - job.row.peak_rss_mb for job in jobs] == [45, 9, 8]
+
+
+def test_the_memory_of_a_job_is_what_the_caller_says_it_is(tmp_path):
+    launcher = FakeLauncher()
+    run_jobs(
+        make_jobs(4, 100, tmp_path), [0, 1, 2, 3], 14_000,
+        memory_mb=lambda job: 9_000, launch=launcher, sleep=no_sleep,
+    )  # fmt: skip
+    assert max(launcher.concurrent_at_start) == 1
 
 
 def test_cpu_bound_gives_every_running_job_its_own_cpu(tmp_path):

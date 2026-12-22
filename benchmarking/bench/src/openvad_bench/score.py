@@ -5,10 +5,11 @@
 
 """Scoring of finished prediction runs against the prepared labels, the results tables and the speed table."""
 
+import hashlib
 import json
 import math
 import os
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,14 @@ import numpy as np
 import polars as pl
 
 from openvad_bench import bootstrap, boundaries, metrics
-from openvad_bench.datasets import DATASETS, INTERPOLATE_2X, RESAMPLER_DELAY_KEY, UPSAMPLING_KEY, family
+from openvad_bench.datasets import (
+    ACCURACY_DATASETS,
+    DATASETS,
+    INTERPOLATE_2X,
+    RESAMPLER_DELAY_KEY,
+    UPSAMPLING_KEY,
+    family,
+)
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench.systems import Row
 from openvad_bench_driver.digest import file_sha256
@@ -44,6 +52,15 @@ COLLAR_S = 0.25  # the width of the second pass around a turn boundary; `collar_
 LABELS_FILES = {"g200": "labels.parquet", "g0": "labels-g0.parquet"}
 REFERENCES = tuple(LABELS_FILES)
 
+# rows of another digest are dropped and their runs scored again; `score.py` renders too, so a change of a table's
+# text also rescores
+SCORER_SHA256 = hashlib.sha256(
+    b"".join(
+        Path(__file__).with_name(name).read_bytes()
+        for name in ("metrics.py", "boundaries.py", "bootstrap.py", "score.py")
+    )
+).hexdigest()
+
 RESULT_SCHEMA: dict[str, Any] = {
     "dataset": pl.String,
     "system": pl.String,
@@ -55,6 +72,7 @@ RESULT_SCHEMA: dict[str, Any] = {
     "run_id": pl.String,
     "labels_sha256": pl.String,  # the labels file the row was scored against (the run id covers the manifest only)
     "reference": pl.String,  # which labels file: a key of LABELS_FILES
+    "scorer_sha256": pl.String,  # the scoring code that made the row (SCORER_SHA256)
     "n_files": pl.Int64,
     "n_units": pl.Int64,
     "n_frames": pl.Int64,
@@ -70,6 +88,7 @@ RESULT_SCHEMA: dict[str, Any] = {
 }
 # what `results_frame` fills in before NaN or None; a results file that lacks any column of the schema is stale
 RESULT_DEFAULTS: dict[str, Any] = {
+    "scorer_sha256": SCORER_SHA256,
     "reference": "g200",
     "collar_s": 0.0,
     "threshold_source": "default",
@@ -112,6 +131,18 @@ NOTE_LIBRIVAD_INTERVALS = (
     "Intervals: the bootstrap unit is the clean utterance, and the concatenated files reuse plain utterances, so these "
     "intervals are narrower than independent units would give."
 )
+NOTE_GRANULARITY = {
+    "openvad-medium": (
+        "Reference granularity: in the word-aligned sources a pause shorter than 200 ms is speech (G = 200 ms), "
+        "CallHome is turn-level (pauses inside a turn are speech) and the LibriVAD rows keep LibriVAD's own labels, so "
+        "the pooled numbers mix the three."
+    ),
+    **dict.fromkeys(
+        ("librivad-medium", "librivad-small"),
+        "Reference granularity: LibriVAD's own per-sample labels, reduced to 10 ms frames by majority; no pause is "
+        "closed.",
+    ),
+}
 NOTE_BOUNDARIES = (
     "Boundary delays are in milliseconds, negative when early, pooled over the files of the row. An edge next to a "
     "masked frame or the end of a file is not scored (CallHome masks the frames around every turn change and so adds "
@@ -156,7 +187,8 @@ NOTE_SIMSAMU = (
 NOTE_PICOVOICE = (
     "Labels: each 10 ms frame takes the label of the nearest 512-sample label frame by the upstream rule; unknown "
     "label frames are masked. One recording, so the row has no interval. The published Picovoice numbers are ROC "
-    "curves over each engine's own frames and are not comparable frame for frame."
+    "curves over each engine's own frames and are not comparable frame for frame. The ROC points of every row are in "
+    "picovoice-roc.parquet beside this file."
 )
 FAMILY_NOTES = {"ava": NOTE_AVA, "simsamu": NOTE_SIMSAMU, "picovoice": NOTE_PICOVOICE}
 NOTE_FEWER_RUNS = "Some units ran fewer than 10 timed runs; see the Runs column."
@@ -280,6 +312,27 @@ def read_scores(run_dir: Path, prepared: Prepared) -> np.ndarray:
     return scores
 
 
+def latency_ms(run_dir: Path) -> float:
+    """The algorithmic latency of a causal run: its buffering delay plus the declared look-ahead.
+
+    The buffering delay is the largest `emit_sample - end_sample` over the pairs the hold uses: the last pair of each
+    push. An earlier pair of the same push is replaced at once, and the short last chunk of a file is left out, because
+    a stream has none. NaN when no full chunk returned a pair. The driver's own `buffering_delay_ms` covers every pair.
+    """
+    meta = json.loads((run_dir / "meta.json").read_text())
+    file_id, emit = pl.col("file_id"), pl.col("emit_sample")
+    last_of_push = ((file_id != file_id.shift(-1)) | (emit != emit.shift(-1))).fill_null(value=True)
+    delays = [
+        pl.read_parquet(part, columns=["file_id", "emit_sample", "end_sample"])
+        .filter(last_of_push & (emit % meta["chunk_samples"] == 0))
+        .select((emit - pl.col("end_sample")).max())
+        .item()
+        for part in sorted((run_dir / "events").glob("part-*.parquet"))
+    ]
+    found = [delay for delay in delays if delay is not None]
+    return max(found) * 1000 / meta["sample_rate"] + meta["lookahead_ms"] if found else NAN
+
+
 @dataclass(frozen=True)
 class Stratum:
     kind: str
@@ -332,6 +385,8 @@ RATES: dict[str, Callable[[metrics.Confusion], float]] = {
     "p_fa": metrics.p_fa,
     "f1": metrics.f1,
 }
+# the `Confusion` fields (tp, fp, tn, fn) that a rate counts
+_RATE_COLUMNS = {"p_miss": (0, 3), "p_fa": (1, 2), "f1": (0, 1, 3)}
 
 
 def deter(p_miss: float, p_fa: float, prior: float) -> float:
@@ -365,7 +420,7 @@ def _frame_metrics(
 ) -> dict[str, float]:
     """Point value and 95% unit interval of every metric over the frames of one stratum, masked ones included.
 
-    A stratum whose frames fall in fewer than two units gets the point only; its bounds are NaN.
+    A metric whose frames fall in fewer than two units gets the point only; its bounds are NaN.
     """
     out: dict[str, float] = {}
 
@@ -374,9 +429,11 @@ def _frame_metrics(
 
     codes, n_units = _dense(units)
 
-    def interval_of(*args: Any) -> tuple[float, float]:
-        # a bootstrap over one unit returns [x, x], which reads as certainty: no interval below two units
-        return bootstrap.bootstrap(*args) if n_units > 1 else (NAN, NAN)
+    def interval_of(counts: np.ndarray, *args: Any, columns: Sequence[int] | None = None) -> tuple[float, float]:
+        # a bootstrap over one unit returns [x, x], which reads as certainty: no interval below two units that have
+        # frames of the metric (`columns` of the counts, all by default)
+        used = counts if columns is None else counts[:, columns]
+        return bootstrap.bootstrap(counts, *args) if np.count_nonzero(used.sum(axis=1)) > 1 else (NAN, NAN)
 
     if binary:  # a 0/1 output has no ranking, so there is no AUC, AP, EER or minDCF (spec)
         for name in THRESHOLD_FREE:
@@ -396,7 +453,7 @@ def _frame_metrics(
     cells = bootstrap.unit_confusions(codes, scores, labels, threshold, n_units)
     for name, rate in RATES.items():
         point = rate(confusion)
-        put(name, point, interval_of(cells, _on_confusion(rate), point, resamples))
+        put(name, point, interval_of(cells, _on_confusion(rate), point, resamples, columns=_RATE_COLUMNS[name]))
     out["prior"] = metrics.prior(confusion)
     for name in ("bg_far", "competing_miss"):
         put(name, NAN, (NAN, NAN))
@@ -442,7 +499,7 @@ def score_run(
     if threshold is not None:
         if row.binary:  # a threshold in (0, 1] is a no-op on a 0/1 output and would be mislabelled "dev"
             raise ValueError(f"row '{row.name}' is binary: it takes no threshold override")
-        if not isinstance(threshold, float):  # the stored threshold must be the exact float64 a later task compares
+        if not isinstance(threshold, float):  # the stored threshold is compared exactly with the thresholds file
             raise ValueError(f"threshold must be a float, not {type(threshold).__name__}")
         if not math.isfinite(threshold) or not 0 <= threshold <= 1:
             raise ValueError(f"threshold must be a probability in [0, 1], not {threshold}")
@@ -455,6 +512,7 @@ def score_run(
     ]
     unit_of_file = np.unique(prepared.manifest["unit"].to_numpy(), return_inverse=True)[1].astype(np.int32)
     no_files = np.zeros(len(prepared.file_ids), bool)  # a class of frames has no boundary statistics
+    latency = latency_ms(run_dir) if row.causal else NAN
     collar = prepared.collar
     passes = (0.0, COLLAR_S) if collar is not None else (0.0,)
     rows, collar_rows = [], []  # the second pass comes after the first
@@ -495,7 +553,7 @@ def score_run(
                     "n_files": int(stratum.files.sum()), "n_units": len(np.unique(unit_of_file[stratum.files])),
                     "n_frames": scored, "threshold": threshold, "threshold_source": source, "collar_s": collar_s,
                     "resampler_delay_ms": prepared.resampler_delay_ms,
-                    "algorithmic_latency_ms": meta["algorithmic_latency_ms"] if row.causal else NAN,
+                    "algorithmic_latency_ms": latency,
                     **values, **boundary,
                 }
             )  # fmt: skip
@@ -525,6 +583,10 @@ def _write_table(name: str, frame: pl.DataFrame, markdown: str) -> str:
     results_dir().mkdir(parents=True, exist_ok=True)
     _write_atomic(results_dir() / f"{name}.parquet", frame.write_parquet)
     _write_atomic(results_dir() / f"{name}.md", lambda tmp: tmp.write_text(markdown, encoding="utf-8"))
+    roc = results_dir() / f"{name}-roc.parquet"
+    if roc.is_file():  # the ROC points of a run go with its rows
+        listed = pl.col("run_id").is_in(frame["run_id"].unique().to_list())
+        _write_atomic(roc, pl.read_parquet(roc).filter(listed).write_parquet)
     return markdown
 
 
@@ -601,16 +663,43 @@ def write_results(
     return _write_table(dataset, merged, table)
 
 
+def write_roc(dataset: str, run_dir: Path, prepared: Prepared, row: Row) -> None:
+    """Replace the ROC points of one run in `<dataset>-roc.parquet`: the false and true positive rate of
+    `speech_prob >= threshold`, at the lower edge of every non-empty score bin of the bootstrap (`bootstrap.BINS`).
+    `_write_table` removes the points of the runs that leave the results."""
+    scores = read_scores(run_dir, prepared)
+    counts = bootstrap.unit_hists(np.zeros(scores.size, np.int64), scores, prepared.label, 1)[0]
+    tp, fp = bootstrap.hist_roc_counts(counts)
+    bins = np.flatnonzero(counts[: bootstrap.BINS] + counts[bootstrap.BINS :])[::-1]  # top bin first, as tp and fp
+    logit = bins * (2 * bootstrap.LOGIT_LIMIT / bootstrap.BINS) - bootstrap.LOGIT_LIMIT
+    threshold = np.where(bins == 0, 0.0, 1 / (1 + np.exp(-logit)))  # the lowest bin holds everything down to 0
+    chunk = json.loads((run_dir / "meta.json").read_text())["chunk_samples"]
+    points = pl.DataFrame(
+        {"threshold": threshold, "fpr": fp / fp[-1], "tpr": tp / tp[-1]}
+    ).select(
+        pl.lit(row.name).alias("system"), pl.lit(chunk, pl.Int64).alias("chunk_samples"),
+        pl.lit(run_dir.name).alias("run_id"), "threshold", "fpr", "tpr",
+    )  # fmt: skip
+    path = results_dir() / f"{dataset}-roc.parquet"
+    if path.is_file():
+        old = pl.read_parquet(path).filter(pl.col("run_id") != run_dir.name)
+        points = pl.concat([old, points]).sort("system", "chunk_samples", nulls_last=True, maintain_order=True)
+    results_dir().mkdir(parents=True, exist_ok=True)
+    _write_atomic(path, points.write_parquet)
+
+
 def drop_stale_results(
     dataset: str,
     labels_sha256: str | Mapping[str, str],
     order: Sequence[str] = (),
     *,
     resamples: int = bootstrap.RESAMPLES,
+    current_runs: Collection[str] | None = None,
 ) -> int:
-    """Remove the rows scored against other labels from both results files, all of them if the file is of an older
-    schema; return how many runs went. `labels_sha256` maps each reference to the SHA of its labels file, a str is that
-    of G = 200; the rows of a reference with no file go. A run counts once per reference."""
+    """Remove the rows scored against other labels or by other scoring code, and those of a run whose id is not in
+    `current_runs` (None: not checked), from both results files, all of them if the file is of an older schema; return
+    how many runs went. `labels_sha256` maps each reference to the SHA of its labels file, a str is that of G = 200;
+    the rows of a reference with no file go. A run counts once per reference."""
     shas = {"g200": labels_sha256} if isinstance(labels_sha256, str) else labels_sha256
     path = results_dir() / f"{dataset}.parquet"
     if not path.exists():
@@ -618,7 +707,9 @@ def drop_stale_results(
     old = pl.read_parquet(path)
     if _is_current(old):
         expected = pl.col("reference").replace_strict(shas, default=None, return_dtype=pl.String)
-        kept = old.filter(pl.col("labels_sha256") == expected)
+        kept = old.filter((pl.col("labels_sha256") == expected) & (pl.col("scorer_sha256") == SCORER_SHA256))
+        if current_runs is not None:
+            kept = kept.filter(pl.col("run_id").is_in(list(current_runs)))
     else:
         kept = results_frame([])
     if kept.height != old.height:
@@ -677,10 +768,13 @@ def _sorted_rows(frame: pl.DataFrame, order: Sequence[str]) -> list[dict[str, An
     return sorted(frame.iter_rows(named=True), key=key)
 
 
+DISPLAY_NAMES = {"silero": "Silero VAD 6.3"}  # every table names the version (ADR 0003); other rows print their name
+
+
 def _system_cells(row: dict[str, Any], rate: int) -> list[str]:
     """The system and its chunk in ms; `chunk_samples` counts samples at `rate`, the rate of the dataset it ran on."""
     chunk = row["chunk_samples"]
-    name = row["system"] if row.get("causal", True) else f"{row['system']} (non-causal)"
+    name = f"{DISPLAY_NAMES.get(row['system'], row['system'])}{'' if row.get('causal', True) else ' (non-causal)'}"
     return [name, _cell(None if chunk is None else chunk * 1000 / rate, "g")]
 
 
@@ -771,7 +865,12 @@ STRATUM_ORDER = {"simsamu": ("caller", "regulator", "both")}  # other families: 
 
 
 def _threshold_cell(row: dict[str, Any]) -> str:
-    return _cell(row["threshold"], ".2f") + (" (dev)" if row["threshold_source"] == "dev" else "")
+    # a run can have two rows that only this cell tells apart, so a tuned threshold shows four significant digits
+    return (
+        _cell(row["threshold"], ".4g") + " (dev)"
+        if row["threshold_source"] == "dev"
+        else _cell(row["threshold"], ".2f")
+    )
 
 
 def _frame_metric_table(rows: Iterable[dict[str, Any]], *, narrowband: bool, rate: int) -> list[str]:
@@ -878,6 +977,8 @@ def render_markdown(
     notes = [] if all(r["causal"] for r in rows) else [NOTE_NON_CAUSAL]
     if base == "openvad-medium":
         notes += [NOTE_TASK_DIFFERENCE, NOTE_BG_FAR]
+    if base in NOTE_GRANULARITY:  # the other families state it in their own note
+        notes.append(NOTE_GRANULARITY[base])
     if base in LIBRIVAD_FAMILIES:
         notes.append(NOTE_LIBRIVAD_INTERVALS)
     if base in FAMILY_NOTES:
@@ -894,10 +995,19 @@ def render_markdown(
 # speed table
 
 
-def _peak_rss_mb(system: str, run_ids: Iterable[str]) -> float | None:
-    """The largest peak of the finished prediction runs `run_ids` of `system`; runs of any other id are old."""
-    metas = (runs_dir() / system / run / "meta.json" for run in run_ids)
-    return max((float(json.loads(path.read_text())["peak_rss_mb"]) for path in metas if path.is_file()), default=None)
+def _peak_rss_mb(runs: Iterable[Path]) -> float | None:
+    return max((float(json.loads((run / "meta.json").read_text())["peak_rss_mb"]) for run in runs), default=None)
+
+
+def _scored_latency_ms() -> dict[str, float]:
+    """Run id -> the latency that the scorer stored for it, over the accuracy datasets."""
+    found: dict[str, float] = {}
+    for dataset in ACCURACY_DATASETS:
+        rows = _primary(dataset).filter(
+            (pl.col("scorer_sha256") == SCORER_SHA256) & pl.col("algorithmic_latency_ms").is_not_nan()
+        )
+        found.update(rows.select("run_id", "algorithmic_latency_ms").iter_rows())
+    return found
 
 
 def speed_frame(
@@ -907,6 +1017,7 @@ def speed_frame(
     predict_run_ids: Callable[[Row, int], Iterable[str]],
 ) -> pl.DataFrame:
     out = []
+    latency = _scored_latency_ms()
     for row in rows:
         if not row.causal:
             continue
@@ -917,6 +1028,9 @@ def speed_frame(
                 continue
             timing = json.loads(path.read_text())
             governor, boost = timing.get("governor"), timing.get("boost")
+            # the finished prediction runs of this system and chunk size; a run of any other id is old
+            predicted = [runs_dir() / row.name / run for run in predict_run_ids(row, chunk)]
+            predicted = [run for run in predicted if (run / "meta.json").is_file()]
             out.append(
                 {
                     "system": row.name,
@@ -925,9 +1039,11 @@ def speed_frame(
                     "rtf_mean": timing["rtf_mean"],
                     "rtf_std": timing["rtf_std"],
                     **{f"push_{q}_us": timing[f"push_ns_{q}"] / 1000 for q in ("p50", "p99", "max")},
-                    "peak_rss_mb": _peak_rss_mb(row.name, predict_run_ids(row, chunk)),
+                    "peak_rss_mb": _peak_rss_mb(predicted),
                     "weights_bytes": timing["weights_bytes"],
-                    "algorithmic_latency_ms": timing["algorithmic_latency_ms"],
+                    "algorithmic_latency_ms": max(
+                        (latency[r.name] for r in predicted if r.name in latency), default=None
+                    ),
                     "empty_detector_rtf_mean": timing["empty_detector_rtf_mean"],
                     "n_runs": len(timing["runs"]),
                     "governor": None if governor is None else ", ".join(sorted(governor)),

@@ -3,7 +3,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The shared writer of datasets the front builds from other data: the condition datasets and the L4 datasets.
+"""The shared writer of the datasets the front builds from other data: the condition datasets, `ava`, `simsamu` and
+`picovoice`.
 
 It keeps the rules of `prepare.prepare`: a marker file beside the cache and the digest in the manifest's key-value
 metadata must agree, the labels are written before the manifest and the manifest last (`load_prepared` treats a

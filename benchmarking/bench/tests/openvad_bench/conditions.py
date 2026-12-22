@@ -67,7 +67,7 @@ def test_the_wrapper_rejects_non_finite_audio_short_or_long(condition, length, b
         render(x, condition, "f/1")
 
 
-def test_the_default_telephone_law_is_a_law():  # pins G13 directly
+def test_the_default_telephone_law_is_a_law():
     assert conditions.TEL_LAW == "A"
 
 

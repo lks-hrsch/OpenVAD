@@ -38,6 +38,7 @@ from openvad_bench.score import (
     deter,
     drop_run_results,
     drop_stale_results,
+    latency_ms,
     load_prepared,
     read_scores,
     render_markdown,
@@ -50,6 +51,7 @@ from openvad_bench.score import (
     strata,
     winners,
     write_results,
+    write_roc,
     write_speed_results,
 )
 from openvad_bench_driver.digest import file_sha256
@@ -66,6 +68,7 @@ from prepared_support import (
     never,
     openvad_files,
     perfect,
+    write_events,
     write_g0_labels,
     write_prepared,
     write_run,
@@ -89,6 +92,53 @@ def by_stratum(frame: pl.DataFrame) -> dict[tuple[str, str], dict[str, Any]]:
 
 
 # reading predictions
+
+
+def test_the_latency_is_the_largest_delay_of_the_pairs_the_hold_uses(tmp_path):
+    first = [
+        ("a", 512, 160), ("a", 512, 320), ("a", 512, 480),  # 32 samples: only the last pair of a push is held
+        ("a", 1024, 640), ("a", 1024, 960),  # 64
+        ("a", 1100, 800),  # the short last chunk of the file: not counted
+        ("b", 512, 400),  # 112, the largest
+        ("c", 512, 512),  # another file, although its first push has the same emit_sample
+    ]  # fmt: skip
+    write_events(tmp_path, 0, first)
+    write_events(tmp_path, 1, [("d", 512, 500)])
+    meta = {"chunk_samples": 512, "sample_rate": 16_000, "lookahead_ms": 30.0}
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    assert latency_ms(tmp_path) == 112 / 16 + 30
+
+
+def test_a_run_without_a_pair_on_a_full_chunk_has_no_latency(tmp_path):
+    write_events(tmp_path, 0, [("a", 300, 100)])
+    meta = {"chunk_samples": 512, "sample_rate": 16_000, "lookahead_ms": 30.0}
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    assert math.isnan(latency_ms(tmp_path))
+
+
+def test_the_roc_points_are_the_rates_at_their_threshold_and_follow_the_results(tmp_path):
+    files = librivad_files(("Babble",), (0,))
+    rng = np.random.default_rng(3)
+    probs = {f.file_id: rng.uniform(0, 1, len(f.labels)).astype(np.float32) for f in files}
+    write_prepared("librivad-medium", files)
+    prepared = load_prepared("librivad-medium")
+    row = make_row("silero")
+    for name in ("r1", "r2"):
+        run = write_run(tmp_path / name, files, lambda f: probs[f.file_id], system="silero", chunk_samples=512)
+        write_roc("librivad-medium", run, prepared, row)
+        write_roc("librivad-medium", run, prepared, row)  # again: its points are replaced
+    path = results_dir() / "librivad-medium-roc.parquet"
+    points = pl.read_parquet(path)
+    assert points["run_id"].unique(maintain_order=True).to_list() == ["r1", "r2"]
+    points = points.filter(pl.col("run_id") == "r1")
+    scores, label = read_scores(tmp_path / "r1", prepared), prepared.label
+    assert len(points) > 50
+    for threshold, fpr, tpr in points.select("threshold", "fpr", "tpr").iter_rows():
+        assert fpr == pytest.approx(np.mean(scores[label == 0] >= threshold))
+        assert tpr == pytest.approx(np.mean(scores[label == 1] >= threshold))
+    assert points.row(-1)[-2:] == (1.0, 1.0)
+    write_results("librivad-medium", [results_frame([rich_row("silero", 512, run_id="r2")])])  # r1 is not in it
+    assert set(pl.read_parquet(path)["run_id"]) == {"r2"}
 
 
 def test_incomplete_predictions_are_an_error(tmp_path):
@@ -241,7 +291,7 @@ def test_threshold_must_be_a_probability(tmp_path, threshold):
 
 @pytest.mark.parametrize("threshold", [True, 1, 0, np.float32(0.3)])
 def test_the_override_must_be_a_float(tmp_path, threshold):
-    # the stored threshold is the exact float64 a later task compares with the thresholds file
+    # the stored threshold is the exact float64 that is compared with the thresholds file
     with pytest.raises(ValueError, match="threshold"):
         run_and_score(
             tmp_path, "librivad-medium", librivad_files(("Babble",), (0,)), perfect, make_row("silero"),
@@ -544,7 +594,19 @@ def test_a_class_missing_from_a_resample_leaves_the_interval_finite(tmp_path, fr
         ("stratum", "x")
     ]
     assert (row["auc"], row["auc_lo"], row["auc_hi"]) == (1.0, 1.0, 1.0)
-    assert (row["p_miss"], row["p_miss_hi"]) == (0.0, 0.0)
+    assert row["p_miss"] == 0.0
+    assert math.isnan(row["p_miss_hi"])  # one unit only has speech frames: no interval
+
+
+def test_a_rate_whose_class_is_in_one_unit_only_has_no_interval(tmp_path, frame_test):
+    speech = FakeFile("cls/s", "u:s", labels_of(masked=False), np.zeros(40, bool), "cls")
+    silence = [FakeFile(f"cls/{n}", f"u:{n}", np.zeros(40, np.uint8), np.zeros(40, bool), "cls") for n in "ab"]
+    row = by_stratum(run_and_score(tmp_path, "frame-test", [speech, *silence], perfect, make_row("silero")))[
+        ("all", "all")
+    ]
+    assert row["n_units"] == 3
+    assert (row["p_miss"], row["f1"], row["p_fa"], row["p_fa_lo"], row["p_fa_hi"]) == (0.0, 1.0, 0.0, 0.0, 0.0)
+    assert all(math.isnan(row[name]) for name in ("p_miss_lo", "p_miss_hi", "f1_lo", "f1_hi"))
 
 
 def test_a_single_class_frame_stratum_reports_the_error_rate_only(tmp_path, frame_test):
@@ -1332,6 +1394,18 @@ def test_a_run_with_collar_rows_is_dropped_and_replaced_as_one_run():
     assert pl.read_parquet(results_dir() / "librivad-medium.parquet")["run_id"].to_list() == ["r2"]
 
 
+def test_rows_of_other_scoring_code_or_of_a_superseded_run_are_dropped():
+    rows = [
+        rich_row("silero", 512, run_id="r1", labels_sha256="new"),
+        rich_row("silero", 320, run_id="r2", labels_sha256="new", scorer_sha256="old"),
+        rich_row("firered", 512, run_id="superseded", labels_sha256="new"),
+    ]
+    write_results("librivad-medium", [results_frame(rows)])
+    assert drop_stale_results("librivad-medium", "new", resamples=50, current_runs={"r1", "r2"}) == 2
+    assert pl.read_parquet(results_dir() / "librivad-medium.parquet")["run_id"].to_list() == ["r1"]
+    assert "firered" not in (results_dir() / "librivad-medium.md").read_text()
+
+
 def test_dropping_stale_results_without_a_results_file_does_nothing():
     assert drop_stale_results("librivad-medium", "new", ()) == 0
     assert not results_dir().exists()
@@ -1392,7 +1466,7 @@ def test_markdown_marks_non_causal_and_prints_na():
     assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     # DetER = 0.0214 + 0.0311 * 0.4872 / 0.5128 = 0.0509 from the rich_row values
     assert lines[start + 2] == f"| webrtc-m0 | 32 | 0.50 | n/a | n/a | n/a | n/a | {RATES} | {DETER} | 32.0 |"
-    assert lines[start + 3] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
+    assert lines[start + 3] == f"| Silero VAD 6.3 | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
     assert lines[start + 4] == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | n/a |"
     assert "## Onset and offset delays" in lines
 
@@ -1406,7 +1480,7 @@ def test_markdown_marks_a_dev_threshold_and_notes_the_default():
     )
     text = render_markdown("librivad-medium", frame, order=["silero", "pyannote"])
     lines = text.splitlines()
-    assert any(line.startswith("| silero | 32 | 0.42 (dev) | ") for line in lines)
+    assert any(line.startswith("| Silero VAD 6.3 | 32 | 0.42 (dev) | ") for line in lines)
     assert any(line.startswith("| pyannote (non-causal) | n/a | 0.50 | ") for line in lines)
     assert NOTE_THRESHOLDS in text
 
@@ -1436,10 +1510,10 @@ def test_markdown_prints_the_main_tables_from_the_uncollared_rows_and_a_collar_s
     text = render_markdown("librivad-medium", frame, order=["silero"])
     lines = text.splitlines()
     main = lines.index(MAIN_HEADER)
-    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
+    assert lines[main + 2] == f"| Silero VAD 6.3 | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
     assert lines[main + 3] == ""  # no second row: the table is that of the primary pass
     delays = lines.index("## Onset and offset delays")
-    assert lines[delays + 4].startswith("| silero | 32 | 0.50 | 30 |")
+    assert lines[delays + 4].startswith("| Silero VAD 6.3 | 32 | 0.50 | 30 |")
     assert lines[delays + 5] == ""
     start = lines.index(COLLAR_TITLE)
     assert start > delays
@@ -1448,7 +1522,7 @@ def test_markdown_prints_the_main_tables_from_the_uncollared_rows_and_a_collar_s
         "",
         MAIN_HEADER,
         f"|{'---|' * 13}",
-        f"| silero | 32 | 0.42 (dev) | {collar_threshold_free} | {RATES} | {DETER} | 32.0 |",
+        f"| Silero VAD 6.3 | 32 | 0.42 (dev) | {collar_threshold_free} | {RATES} | {DETER} | 32.0 |",
         "",
     ]
     assert lines[start + 6] == NOTE_COLLAR
@@ -1479,7 +1553,7 @@ def test_the_g0_rows_form_a_secondary_table():
     text = render_markdown("librivad-medium", frame, order=["silero", "pyannote"])
     lines = text.splitlines()
     main = lines.index(MAIN_HEADER)
-    assert lines[main + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
+    assert lines[main + 2] == f"| Silero VAD 6.3 | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 |"
     assert lines[main + 3] == ""  # the main table holds the G = 200 rows only
     start = lines.index(SECONDARY)
     assert start > lines.index("## Onset and offset delays")
@@ -1488,7 +1562,7 @@ def test_the_g0_rows_form_a_secondary_table():
         "",
         MAIN_HEADER,
         f"|{'---|' * 13}",
-        f"| silero | 32 | 0.42 (dev) | {g0_threshold_free} | {RATES} | {DETER} | 32.0 |",
+        f"| Silero VAD 6.3 | 32 | 0.42 (dev) | {g0_threshold_free} | {RATES} | {DETER} | 32.0 |",
         f"| pyannote (non-causal) | n/a | 0.50 | {g0_threshold_free} | {RATES} | {DETER} | n/a |",
         "",
     ]
@@ -1502,7 +1576,7 @@ def test_the_g0_rows_form_a_secondary_table():
     assert "**0.700** [" in text
     assert text.count("**0.995** [0.990, 0.998]") == 2  # only in the secondary table
     delays = lines.index("## Onset and offset delays")
-    assert lines[delays + 4].startswith("| silero | 32 | 0.50 | 30 |")
+    assert lines[delays + 4].startswith("| Silero VAD 6.3 | 32 | 0.50 | 30 |")
     assert lines[delays + 5] == ""
 
     without = render_markdown("librivad-medium", results_frame([rich_row("silero", 512)]))
@@ -1517,7 +1591,7 @@ def test_the_g0_table_of_a_narrowband_dataset_has_the_resampler_delay(monkeypatc
     lines = render_markdown(dataset, results_frame(both)).splitlines()
     start = lines.index(SECONDARY)
     assert lines[start + 2] == f"{MAIN_HEADER} Resampler delay (ms) |"
-    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
+    assert lines[start + 4] == f"| Silero VAD 6.3 | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
 
 
 def test_the_collar_table_of_a_narrowband_dataset_has_the_resampler_delay(monkeypatch):
@@ -1528,7 +1602,7 @@ def test_the_collar_table_of_a_narrowband_dataset_has_the_resampler_delay(monkey
     lines = render_markdown(dataset, results_frame(both)).splitlines()
     start = lines.index(COLLAR_TITLE)
     assert lines[start + 2] == f"{MAIN_HEADER} Resampler delay (ms) |"
-    assert lines[start + 4] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
+    assert lines[start + 4] == f"| Silero VAD 6.3 | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
 
 
 def test_a_16k_table_has_no_resampler_column():
@@ -1554,7 +1628,9 @@ def test_an_8k_table_adds_the_resampler_delay_after_the_latency(monkeypatch):
         lines = render_markdown(dataset, frame, order=["silero", "pyannote"]).splitlines()
         start = lines.index(f"{header} Resampler delay (ms) |")
         assert lines[start + 1] == "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-        assert lines[start + 2] == f"| silero | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
+        assert (
+            lines[start + 2] == f"| Silero VAD 6.3 | 32 | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | 32.0 | 2.0625 |"
+        )
         assert (
             lines[start + 3]
             == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | n/a | 0 |"
@@ -1580,10 +1656,12 @@ def test_markdown_prints_the_chunk_ms_from_the_dataset_rate(monkeypatch, rate, c
         rich_row("silero", chunk, dataset=dataset, kind="competing", stratum="competing", **competing),
     ]
     lines = [
-        line for line in render_markdown(dataset, results_frame(rows)).splitlines() if line.startswith("| silero |")
+        line
+        for line in render_markdown(dataset, results_frame(rows)).splitlines()
+        if line.startswith("| Silero VAD 6.3 |")
     ]
     assert len(lines) == 5  # the frame metrics, the delays, AUC and P_miss by noise, the competing talker
-    assert all(line.startswith(f"| silero | {ms} | ") for line in lines)
+    assert all(line.startswith(f"| Silero VAD 6.3 | {ms} | ") for line in lines)
 
 
 def test_notes_and_strata_tables_of_a_condition_follow_its_base(monkeypatch):
@@ -1624,7 +1702,10 @@ def test_markdown_boundary_table():
         "| Premature offsets | False speech-offs (/s) |"
     )
     start = lines.index(header)
-    assert lines[start + 2] == "| silero | 32 | 0.50 | 30 | 80 | 40 | -10 | 120 | 38 | 5.0% | 1.3% | 7 | 3 | 0.123 |"
+    assert (
+        lines[start + 2]
+        == "| Silero VAD 6.3 | 32 | 0.50 | 30 | 80 | 40 | -10 | 120 | 38 | 5.0% | 1.3% | 7 | 3 | 0.123 |"
+    )
     assert lines[start + 3] == f"| pyannote (non-causal) | n/a | 0.50 |{' n/a |' * 11}"
 
 
@@ -1638,8 +1719,8 @@ def test_the_delay_table_tells_two_all_rows_of_a_system_apart_by_threshold():
     lines = render_markdown("librivad-medium", frame, order=["silero"]).splitlines()
     start = lines.index("## Onset and offset delays")
     assert lines[start + 2].startswith("| System | Chunk (ms) | Threshold | Onset median (ms) |")
-    assert lines[start + 4].startswith("| silero | 32 | 0.50 | 30 |")
-    assert lines[start + 5].startswith("| silero | 32 | 0.42 (dev) | 50 |")
+    assert lines[start + 4].startswith("| Silero VAD 6.3 | 32 | 0.50 | 30 |")
+    assert lines[start + 5].startswith("| Silero VAD 6.3 | 32 | 0.42 (dev) | 50 |")
 
 
 def test_the_counts_are_the_scored_counts_of_the_results(tmp_path):
@@ -1652,14 +1733,14 @@ def test_the_counts_are_the_scored_counts_of_the_results(tmp_path):
     start = lines.index("## Onset and offset delays")
     header = [cell.strip() for cell in lines[start + 2].strip("|").split("|")]
     printed = [cell.strip() for cell in lines[start + 4].strip("|").split("|")]
-    assert printed[0] == "silero"
+    assert printed[0] == "Silero VAD 6.3"
     assert (printed[header.index("Onsets scored")], printed[header.index("Offsets scored")]) == ("4", "0")
 
 
 def test_markdown_prints_a_point_without_an_interval():
     row = rich_row("silero", 512, auc=0.9, auc_lo=math.nan, auc_hi=math.nan)
     lines = render_markdown("librivad-medium", results_frame([row])).splitlines()
-    printed = next(line for line in lines if line.startswith("| silero |"))
+    printed = next(line for line in lines if line.startswith("| Silero VAD 6.3 |"))
     assert "| **0.900** |" in printed
     assert "nan" not in printed
     assert "**0.970** [0.963, 0.977]" in printed  # the other metrics keep their intervals
@@ -1678,8 +1759,8 @@ def test_markdown_has_one_table_per_stratum_kind():
     for title in ("## AUC by noise", "## P_miss by noise", "## AUC by SNR (dB)", "## P_miss by SNR (dB)"):
         assert title in lines
     assert "| System | Chunk (ms) | Babble | Noise1 |" in lines
-    assert "| silero | 32 | **0.988** [0.981, 0.992] | **0.988** [0.981, 0.992] |" in lines
-    assert "| silero | 32 | **0.021** [0.018, 0.025] | **0.021** [0.018, 0.025] |" in lines
+    assert "| Silero VAD 6.3 | 32 | **0.988** [0.981, 0.992] | **0.988** [0.981, 0.992] |" in lines
+    assert "| Silero VAD 6.3 | 32 | **0.021** [0.018, 0.025] | **0.021** [0.018, 0.025] |" in lines
 
 
 def test_the_stratum_tables_print_for_a_dataset_that_is_not_librivad():
@@ -1748,6 +1829,20 @@ def test_a_scored_class_dataset_prints_its_class_tables(tmp_path, new_datasets):
     assert "| System | Chunk (ms) | both | x | y |" in lines  # plain string order
 
 
+def test_two_tuned_thresholds_that_round_to_the_same_two_digits_print_apart():
+    rows = [rich_row("silero", 512, threshold=t, threshold_source="dev") for t in (0.508, 0.512)]
+    text = render_markdown("librivad-medium", results_frame(rows))
+    assert "| 0.508 (dev) |" in text
+    assert "| 0.512 (dev) |" in text
+
+
+@pytest.mark.parametrize("dataset", ["librivad-medium", "librivad-medium-8k", "librivad-small", "openvad-medium"])
+def test_the_reference_granularity_is_always_stated(dataset):
+    text = render_markdown(dataset, results_frame([rich_row("silero", 512, dataset=dataset)]))
+    assert text.count("Reference granularity: ") == 1
+    assert ("CallHome is turn-level (pauses inside" in text) == (dataset == "openvad-medium")
+
+
 def test_the_new_families_print_their_notes(new_datasets):
     notes = {"ava": NOTE_AVA, "simsamu": NOTE_SIMSAMU, "picovoice": NOTE_PICOVOICE}
     for name in (*notes, "librivad-medium", "openvad-medium"):
@@ -1769,7 +1864,7 @@ def test_markdown_reports_the_competing_talker_stratum():
     lines = render_markdown("openvad-medium", frame).splitlines()
     assert "## Competing talker" in lines
     assert "| System | Chunk (ms) | BG-FAR | P_miss on the dominant speaker (overlap) |" in lines
-    assert "| silero | 32 | **0.500** [0.400, 0.600] | **0.250** [0.200, 0.300] |" in lines
+    assert "| Silero VAD 6.3 | 32 | **0.500** [0.400, 0.600] | **0.250** [0.200, 0.300] |" in lines
 
 
 def test_notes_follow_the_dataset():
@@ -1840,10 +1935,18 @@ def test_markdown_bolds_the_best_causal_and_the_best_non_causal_value_of_each_co
     bold = bold_columns(lines, MAIN_HEADER)
     shown = {"AUC", "AP", "EER", "minDCF", "P_miss", "P_FA", "F1", "DetER"}
     assert all(set(titles) <= shown for titles in bold.values())  # never the Threshold, Prior or Latency cells
-    assert {k for k, v in bold.items() if "AUC" in v} == {"silero 20", "firered 32", "librivad-vit (non-causal) n/a"}
-    assert {k for k, v in bold.items() if "EER" in v} == {"silero 32", "firered 32", "pyannote (non-causal) n/a"}
+    assert {k for k, v in bold.items() if "AUC" in v} == {
+        "Silero VAD 6.3 20",
+        "firered 32",
+        "librivad-vit (non-causal) n/a",
+    }
+    assert {k for k, v in bold.items() if "EER" in v} == {
+        "Silero VAD 6.3 32",
+        "firered 32",
+        "pyannote (non-causal) n/a",
+    }
     assert {k for k, v in bold.items() if "P_miss" in v} == {
-        "silero 32", "firered 32", "pyannote (non-causal) n/a", "librivad-vit (non-causal) n/a",
+        "Silero VAD 6.3 32", "firered 32", "pyannote (non-causal) n/a", "librivad-vit (non-causal) n/a",
     }  # fmt: skip
     assert bold["all-speech 32"] == []
     assert not any("**" in line for line in lines[lines.index("## Onset and offset delays") :])  # Boundaries: none
@@ -1873,12 +1976,12 @@ def test_markdown_bolds_the_best_value_of_each_stratum_and_of_the_competing_talk
     )
     lines = render_markdown("openvad-medium", frame).splitlines()
     auc = bold_columns(lines, "| System | Chunk (ms) | Babble | Noise1 |")
-    assert auc == {"silero 32": ["Noise1"], "firered 32": ["Babble"], "all-speech 32": []}
+    assert auc == {"Silero VAD 6.3 32": ["Noise1"], "firered 32": ["Babble"], "all-speech 32": []}
     p_miss = bold_columns(lines[lines.index("## P_miss by noise") :], "| System | Chunk (ms) | Babble | Noise1 |")
-    assert p_miss == {"silero 32": ["Babble"], "firered 32": ["Noise1"], "all-speech 32": []}
+    assert p_miss == {"Silero VAD 6.3 32": ["Babble"], "firered 32": ["Noise1"], "all-speech 32": []}
     talker = bold_columns(lines, "| System | Chunk (ms) | BG-FAR | P_miss on the dominant speaker (overlap) |")
     assert talker == {
-        "silero 32": ["P_miss on the dominant speaker (overlap)"],
+        "Silero VAD 6.3 32": ["P_miss on the dominant speaker (overlap)"],
         "firered 32": ["BG-FAR"],
         "all-speech 32": [],
     }
@@ -1895,14 +1998,18 @@ def test_the_speed_table_bolds_the_lowest_rtf_of_the_rows_that_are_not_floors():
         for line in markdown.splitlines()
         if line.startswith("| ") and " 32 | " in line
     }
-    assert cells == {"silero": "0.0123 ± 0.0004", "firered": "**0.0100** ± 0.0004", "all-speech": "0.0001 ± 0.0004"}
+    assert cells == {
+        "Silero VAD 6.3": "0.0123 ± 0.0004",
+        "firered": "**0.0100** ± 0.0004",
+        "all-speech": "0.0001 ± 0.0004",
+    }
 
 
 def test_a_stored_row_that_is_no_longer_a_system_is_rendered_after_the_known_ones():
     frame = results_frame([rich_row("gone", None, causal=False), rich_row("silero", 512)])
     lines = render_markdown("librivad-medium", frame, ["silero"]).splitlines()
-    cells = [line.split(" | ")[0] for line in lines if line.startswith(("| silero", "| gone"))]
-    assert cells == ["| silero", "| gone (non-causal)"] * 2  # the main and the delay table
+    cells = [line.split(" | ")[0] for line in lines if line.startswith(("| Silero", "| gone"))]
+    assert cells == ["| Silero VAD 6.3", "| gone (non-causal)"] * 2  # the main and the delay table
 
 
 def test_markdown_states_the_resamples_it_was_given():
@@ -1957,20 +2064,23 @@ def test_speed_frame_reads_timing_and_meta():
     write_meta("silero", "silero-512-b", 512, 455.25)
     write_meta("silero", "stale", 512, 9999)  # a run of an older adapter, driver or manifest
     write_meta("silero", "silero-320-a", 320, 999)  # the other chunk size
+    # the latency is the one the scorer stored for the current runs; the timing file holds the driver's, over every pair
+    for dataset, run, latency in (("librivad-medium", "silero-512-a", 28.0), ("openvad-medium", "stale", 99.0)):
+        write_results(dataset, [results_frame([rich_row("silero", 512, run_id=run, latency=latency)])])
     frame = speed_frame(rows, run_id_for, [512, 320], predict_run_ids)  # silero at 320 has no timing yet
     assert frame.height == 1
     row = frame.row(0, named=True)
     assert (row["system"], row["chunk_samples"], row["run_id"], row["n_runs"]) == ("silero", 512, "silero-512", 10)
     assert (row["rtf_mean"], row["rtf_std"]) == pytest.approx((0.0123, 0.0004))
     assert (row["push_p50_us"], row["push_p99_us"], row["push_max_us"]) == pytest.approx((21.0, 40.0, 900.0))
-    assert (row["peak_rss_mb"], row["weights_bytes"], row["algorithmic_latency_ms"]) == (455.25, 2_300_000, 32.0)
+    assert (row["peak_rss_mb"], row["weights_bytes"], row["algorithmic_latency_ms"]) == (455.25, 2_300_000, 28.0)
     assert (row["governor"], row["boost"], row["co_running"], row["lane"]) == ("performance", "on", "firered@512", 0)
 
 
 def test_a_row_without_weights_shows_n_a_not_zero_kib():
     write_timing("silero", 512, "silero-512", weights_bytes=None)
     markdown = write_speed_results([make_row("silero")], run_id_for, [512], predict_run_ids, order=["silero"])
-    row = next(line for line in markdown.splitlines() if line.startswith("| silero | 32 |")).split(" | ")
+    row = next(line for line in markdown.splitlines() if line.startswith("| Silero VAD 6.3 | 32 |")).split(" | ")
     assert row[7] == "n/a"
     assert pl.read_parquet(results_dir() / "speed.parquet")["weights_bytes"].to_list() == [None]
 
@@ -1987,10 +2097,10 @@ def test_speed_markdown_and_files():
     )
     start = lines.index(header)
     assert lines[start + 2] == (
-        "| silero | 32 | **0.0123** ± 0.0004 | 21.0 | 40.0 | 900.0 | n/a | 2246 | 32.0 | 0.0001 | 10 "
+        "| Silero VAD 6.3 | 32 | **0.0123** ± 0.0004 | 21.0 | 40.0 | 900.0 | n/a | 2246 | n/a | 0.0001 | 10 "
         "| performance, boost on | firered@512 |"
     )
-    assert lines[start + 3].startswith("| silero | 20 | ")
+    assert lines[start + 3].startswith("| Silero VAD 6.3 | 20 | ")
     assert lines[start + 3].endswith("| 5 | performance, boost on | none |")
     assert NOTE_FEWER_RUNS in markdown
     assert (results_dir() / "speed.md").read_text().strip() == markdown.strip()

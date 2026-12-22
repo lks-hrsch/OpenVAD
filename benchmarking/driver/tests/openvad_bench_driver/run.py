@@ -84,7 +84,7 @@ def test_predict_writes_parts_and_meta_last(monkeypatch, tmp_path):
 
 
 def test_every_file_has_exactly_n_frames_rows(monkeypatch, tmp_path):
-    """Review Focus: n_frames is the manifest's, one more or less than round(n_samples / 160); files can be short."""
+    """`n_frames` is the manifest's, one more or less than round(n_samples / 160); files can be short."""
     _, out = run_predict(monkeypatch, tmp_path, WindowDetector(512, flush_tail=True))
     predictions, _ = tables(out)
     assert predictions.schema.names == ["file_id", "frame", "speech_prob"]
@@ -148,7 +148,7 @@ def test_a_part_with_only_one_of_its_two_files_is_run_again(monkeypatch, tmp_pat
 
 
 def test_tmp_part_is_ignored_and_rewritten(monkeypatch, tmp_path):
-    """Review Focus: a job killed during a part write leaves `.tmp` files; they never count as done."""
+    """A job killed during a part write leaves `.tmp` files; they never count as done."""
     out = tmp_path / "run"
     for sub in ("predictions", "events"):
         (out / sub).mkdir(parents=True)
@@ -266,7 +266,7 @@ def test_a_wav_at_another_rate_than_the_manifest_is_refused(tmp_path):
 
 
 def test_resumed_meta_equals_uninterrupted_meta(monkeypatch, tmp_path):
-    """Review Focus: the largest buffering delay (128 samples) sits in part 0, which the resumed process skips."""
+    """The largest buffering delay (128 samples) sits in part 0, which the resumed process skips."""
     data = make_dataset(tmp_path, SPECS)
     _, whole = run_predict(monkeypatch, tmp_path, LagDetector(), dataset=data, out="whole")
     install_adapter(monkeypatch, "fake_adapter", LagDetector(fail_on_reset=4))  # stops in the second file of part 1
