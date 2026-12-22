@@ -64,18 +64,19 @@ Train-time packet loss (proposed):
 
   | Number | Value | Basis |
   | --- | --- | --- |
-  | Samples without loss | 50% | measured: 49.5% of Skype calls lose at most 0.05% (Jiang et al. 2016), 44% of the video traces to homes lose nothing (Ellis et al. 2014) |
+  | Samples that draw no loss | 50% | measured: 49.5% of Skype calls lose at most 0.05% (Jiang et al. 2016), 44% of the video traces to homes lose nothing (Ellis et al. 2014) |
   | Loss rates | 1, 3, 5, 10, 20% | design choice, covering the measured range |
-  | Their shares among the samples with loss | 35, 25, 20, 12, 8% | chosen so that 20% of all samples lose more than 3% and 10% more than 8%, as published for Google Duo (2020), late packets included; the split between 1 and 3% and between 10 and 20% is a design choice |
+  | Their shares among the samples that draw a loss | 35, 25, 20, 12, 8% | chosen so that 20% of all samples draw a rate above 3% and 10% one above 8%, as published for the loss in Google Duo calls (2020), late packets included; the split between 1 and 3% and between 10 and 20% is a design choice |
   | Short bursts | 1.4 packets on average | measured: 1.37 in the Teams clips without a burst above 120 ms (Diener et al. 2022), about 1.4 (Ellis et al. 2014), 1.1 to 1.8 (Jiang and Schulzrinne 2000) |
   | Long bursts | 4.5 packets on average | measured in a selected subset: 4.55 in the Teams clips with a burst above 320 ms (Diener et al. 2022) |
-  | Short against long | 90 to 10% of the samples with loss | design choice; that long bursts are rare is measured (99% of the bursts have at most 4 packets, Ellis et al. 2014) |
+  | Short against long | 90 to 10% of the samples that draw a loss | design choice; that long bursts are rare is measured (99% of the bursts have at most 4 packets, Ellis et al. 2014) |
 
+  A 4 s sample has only 200 packets, so 56% of them lose nothing, 23% lose more than 3% and 9% more than 8%.
   The sources are Internet calls, probes and video; no measurement of SIP trunks was found.
 - Loss sits on the last leg only: on the 8 kHz signal after G.711 and before interpolation for a sample on the narrowband path, on the 16 kHz signal for a `wide` sample that stays wideband. `narrow_native` samples are real calls and are not touched.
 - Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
 - Training, and only training, ignores the frames that concealment fills with silence, from 60 ms into a gap on and before the first received packet (owner, 2026-12-22). `apply_channel` returns them; every other concealed frame keeps its label ([0022](0022-frame-labels.md#channel-effects)).
-- Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)) (proposed).
+- Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)), whose rate of 5% is a design choice (proposed).
 
 ### Tools
 

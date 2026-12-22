@@ -70,8 +70,8 @@ def apply_channel(
     """The data loader's train-time step on float32 16 kHz audio: `apply_narrowband` with packet loss and concealment.
 
     Returns the audio and one bool per 10 ms label (`frame_count`): True where more than half of the frame is silence
-    that concealment put there, which training ignores. The interpolator moves that silence by 33 samples, a fifth of a
-    frame, so the frames are the same on both paths.
+    that concealment put there, which training ignores. The frames are the same on both paths: on the narrowband path
+    the interpolator still leaves 111 of the 160 samples of the first such frame at zero. A longer filter would tip it.
 
     The loss is on the last leg: the 8 kHz signal after G.711 on the narrowband path, the 16 kHz signal of a `wide`
     sample that stays wideband. `narrow_native` (real calls) is never touched. Without a loss the result is bitwise

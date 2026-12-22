@@ -3,6 +3,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from typing import cast
+
 import numpy as np
 import pytest
 
@@ -57,6 +59,40 @@ def test_a_good_to_bad_probability_of_exactly_one_is_valid(rate, mean_burst):
 
 def test_zero_rate_loses_nothing():
     assert not burst_loss(10_000, 0.0, rng(), 2.0).any()
+
+
+class FixedDraws:
+    """In place of a generator: gives these draws in their order."""
+
+    def __init__(self, *draws: float) -> None:
+        self._draws = iter(draws)
+
+    def random(self, size: int | None = None) -> float | np.ndarray:
+        return next(self._draws) if size is None else np.array([next(self._draws) for _ in range(size)])
+
+
+def fixed(*draws: float) -> np.random.Generator:
+    return cast(np.random.Generator, FixedDraws(*draws))
+
+
+PICKS = (0.0, 0.3499, 0.35, 0.5999, 0.6, 0.7999, 0.8, 0.9199, 0.92, 0.9999)
+
+
+@pytest.mark.parametrize(("pick", "rate"), list(zip(PICKS, np.repeat(RATES, 2), strict=True)))
+def test_the_second_draw_picks_the_rate_by_the_shares(pick, rate):
+    # The first packet is lost when its own draw is below the rate.
+    assert draw_loss(1, fixed(0.5, pick, 0.0, rate - 1e-9)).tolist() == [True]
+    assert draw_loss(1, fixed(0.5, pick, 0.0, rate)).tolist() == [False]
+    assert draw_loss(1, fixed(0.4999, pick, 0.0, 0.0)).tolist() == [False]  # the first draw says lossless
+
+
+@pytest.mark.parametrize(("draw", "mean_burst"), [(0.0, 1.4), (0.8999, 1.4), (0.9, 4.5), (0.9999, 4.5)])
+def test_one_draw_picks_the_mean_burst(draw, mean_burst):
+    assert draw_mean_burst(fixed(draw)) == mean_burst
+    # `draw_loss` takes it third: after a lost packet the next one is lost when its draw is below 1 - 1 / mean_burst.
+    stay = 1 - 1 / mean_burst
+    assert draw_loss(2, fixed(0.5, 0.0, draw, 0.0, stay - 1e-9)).tolist() == [True, True]
+    assert draw_loss(2, fixed(0.5, 0.0, draw, 0.0, stay + 1e-9)).tolist() == [True, False]
 
 
 def test_a_mean_burst_is_short_in_nine_of_ten_calls():
