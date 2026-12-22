@@ -16,7 +16,8 @@ VERSION = "0.1.0"  # of the model package; the run id covers its source, whateve
 
 
 class OpenVadDetector:
-    def __init__(self, model: OpenVAD, weights_sha256: str):
+    def __init__(self, model: OpenVAD, weights_sha256: str, system: str = "openvad-pytorch"):
+        self._system = system
         self._model = model
         self._weights_sha256 = weights_sha256
         self.reset(SAMPLE_RATE)
@@ -46,7 +47,7 @@ class OpenVadDetector:
 
     def meta(self) -> dict:
         return {
-            "system": "openvad-pytorch",
+            "system": self._system,
             "version": VERSION,
             "weights_sha256": self._weights_sha256,
             "runtime": f"openvad {metadata.version('openvad')}, torch {torch.__version__}",
