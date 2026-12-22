@@ -60,9 +60,19 @@ def test_another_file_than_the_pinned_one_is_refused(weights, call, monkeypatch)
         call(weights.parent)
 
 
+def test_a_file_is_not_loaded_before_its_hash_is_right(tmp_path, monkeypatch):
+    (tmp_path / "model.safetensors").write_bytes(b"from anywhere")
+    monkeypatch.setattr(_weights, "load_weights", lambda path: pytest.fail("loaded"))
+
+    with pytest.raises(ValueError, match=r"model\.safetensors: sha256 .*just train"):
+        make_detector(tmp_path)
+
+
 @pytest.mark.parametrize("content", [b"", b"not safetensors at all", b"\x02\x00\x00\x00\x00\x00\x00\x00{}"])
-def test_a_broken_file_is_named_as_such(tmp_path, content):
-    (tmp_path / "model.safetensors").write_bytes(content)
+def test_a_broken_file_that_is_pinned_is_named_as_such(tmp_path, content, monkeypatch):
+    path = tmp_path / "model.safetensors"
+    path.write_bytes(content)
+    monkeypatch.setattr(adapter, "WEIGHTS_SHA256", file_sha256(path))
 
     with pytest.raises(ValueError, match=r"model\.safetensors is not an OpenVAD weights file"):
         make_detector(tmp_path)
