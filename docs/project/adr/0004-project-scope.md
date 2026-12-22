@@ -21,6 +21,7 @@ Open weights alone do not make a VAD reproducible: Silero VAD and TEN VAD publis
 - Training in PyTorch; inference hand-written in Rust (weights as safetensors, no ONNX Runtime, see [0001](0001-no-onnx-in-engine.md) and [0002](0002-safetensors-weights.md)), with parity tests against PyTorch and Python bindings via PyO3; no C API.
 - Optimisation, quantisation and a native 8 kHz model are optional extensions.
 - Headline results use at least 3 seeds and bootstrap confidence intervals over bootstrap units (the speaker, call, clip or clean utterance of the [benchmark harness spec](../spec/benchmark-harness.md#datasets)), not over files (owner, 2026-12-04).
+  The interval of a difference between two systems has the units by bootstrap and the seeds by a t interval, added in quadrature.
 - Thresholds are chosen on dev only. The first baseline, run before the dev split is exported, scores every system at its default threshold instead (owner, 2026-12-04).
 - Every system except the non-causal upper bounds runs causally through one streaming interface and is fed identical chunks: the harness pushes the same fixed chunk into every system and each adapter buffers internally to its model's native call size.
   Non-causal means needing the whole file; look-ahead is allowed and counts as algorithmic latency (owner, 2026-12-04).

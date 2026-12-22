@@ -12,6 +12,7 @@ Commands:
     run             predict, then score, every row on the accuracy datasets
     speed           time every causal row on librivad-small, two lanes, one per L3 group
     backfill-meta   add the static fields to the meta.json of the current runs
+    difference      compare pairs of systems over a group of benchmarks, from the finished runs
 """
 
 import argparse
@@ -23,8 +24,8 @@ from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 
-from openvad_bench import meta_extra, prepare, schedule, score, speed, systems, thresholds, topology
-from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS
+from openvad_bench import difference, meta_extra, prepare, schedule, score, speed, systems, thresholds, topology
+from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS, family
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
 from openvad_bench_driver.digest import file_sha256
 from openvad_bench_driver.machine import machine_record
@@ -318,6 +319,29 @@ def cmd_backfill_meta(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_difference(args: argparse.Namespace) -> int:
+    """Print the table; it only reads finished runs, so it takes no lock."""
+    rows = systems.load_rows(systems.ADAPTERS_ROOT)
+    pairs = [(systems.find_row(rows, first), systems.find_row(rows, second)) for first, second in args.pair]
+    entries = thresholds.load_thresholds(args.thresholds, rows) if args.thresholds else []
+    found, levels = difference.compare(
+        pairs, args.benchmark, entries=entries, chunk_samples=schedule.CHUNK_SAMPLES[args.chunk_ms],
+        drop=args.drop, resamples=RESAMPLES,
+    )  # fmt: skip
+    print(f"{'Change from 16 kHz to' if args.drop else 'On'} {', '.join(map(str, args.benchmark))}")
+    chosen = {row.name: row for pair in pairs for row in pair}.values()
+    datasets = [benchmark.dataset for benchmark in args.benchmark]
+    for dataset in dict.fromkeys(datasets + [family(name) for name in datasets if args.drop]):
+        used = (
+            f"{row.name} {difference.threshold_of(row, entries, dataset):g} "
+            f"({'default' if thresholds.settings_for(entries, row, dataset)[0].threshold is None else 'dev'})"
+            for row in chosen
+        )
+        print(f"Thresholds on {dataset}: {', '.join(used)}")
+    print(f"\n{difference.render(found, levels, pairs)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m openvad_bench")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -363,6 +387,19 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("backfill-meta", help="add the static fields to the meta.json of the current runs")
     p.add_argument("--system", action="append", metavar="ROW", help="a row name; repeat for several (default: all)")
     p.add_argument("--dataset", action="append", choices=DATASETS, help="default: every prepared dataset")
+
+    p = sub.add_parser("difference", help="compare pairs of systems over a group of benchmarks, from the finished runs")
+    p.add_argument(
+        "--pair", action="append", nargs=2, required=True, metavar=("ROW", "ROW"),
+        help="first minus second; repeat for several training seeds",
+    )  # fmt: skip
+    p.add_argument(
+        "--benchmark", action="append", required=True, type=difference.parse_benchmark, metavar="DATASET[:[-]SOURCE]",
+        help="a benchmark of the group, or only the files of one source, or (-) of every other; repeat for several",
+    )  # fmt: skip
+    p.add_argument("--drop", action="store_true", help="compare how much each system changes from the 16 kHz dataset")
+    p.add_argument("--chunk-ms", type=int, choices=sorted(schedule.CHUNK_SAMPLES), default=32)
+    p.add_argument("--thresholds", type=Path, metavar="FILE", help="as for `run`; without it the rows' defaults")
     return parser
 
 
@@ -401,6 +438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "run": cmd_run,
         "speed": cmd_speed,
         "backfill-meta": cmd_backfill_meta,
+        "difference": cmd_difference,
     }
     previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
     try:
