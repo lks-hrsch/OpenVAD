@@ -12,6 +12,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from torch import Tensor
 
+from openvad import weights
 from openvad.model import STRIDE, OpenVAD
 from openvad.weights import load_weights, save_weights
 
@@ -110,6 +111,13 @@ def test_a_folded_tensor_that_is_not_finite_is_not_saved(tmp_path: Path):
     assert not (tmp_path / "w.safetensors").exists()
 
 
+def test_a_header_that_outgrows_its_room_is_not_saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(weights.METADATA, "note", "\N{LATIN SMALL LETTER U WITH DIAERESIS}" * 8)  # JSON escapes it
+    with pytest.raises(ValueError, match="header"):
+        save_weights(OpenVAD(), tmp_path / "w.safetensors")
+    assert not (tmp_path / "w.safetensors").exists()
+
+
 def without_a_tensor(tensors: dict[str, Tensor], metadata: dict[str, str]):
     del tensors["conv2.conv.bias"]
 
@@ -145,9 +153,9 @@ def without_metadata(tensors: dict[str, Tensor], metadata: dict[str, str]):
         (with_another_tensor, RuntimeError, r"Unexpected key.*conv1\.norm\.weight"),
         (with_another_shape, RuntimeError, r"size mismatch for head\.weight"),
         (with_another_dtype, ValueError, r"head\.bias"),
-        (with_another_version, ValueError, "format_version"),
-        (with_another_stride, ValueError, "stride"),
-        (without_metadata, ValueError, "format_version"),
+        (with_another_version, ValueError, r"metadata is .*'format_version': '2'"),
+        (with_another_stride, ValueError, r"metadata is .*'stride': '128'"),
+        (without_metadata, ValueError, r"metadata is (None|\{\}),"),
     ],
 )
 def test_load_rejects_a_file_outside_the_format(

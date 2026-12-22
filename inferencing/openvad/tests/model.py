@@ -5,6 +5,7 @@
 
 import math
 
+import numpy as np
 import pytest
 import torch
 from torch import Tensor
@@ -73,6 +74,11 @@ def test_a_stream_starts_from_zeros():
 @torch.no_grad()
 def test_one_output_per_full_stride(samples: int, outputs: int):
     assert eval_model()(noise(2, samples)).shape == (2, outputs)
+
+
+def test_the_window_is_the_formula_in_float64_rounded_once():
+    exact = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(WINDOW) / WINDOW)
+    assert np.array_equal(OpenVAD().window.numpy(), exact.astype(np.float32))
 
 
 @torch.no_grad()

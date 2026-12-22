@@ -38,6 +38,8 @@ def save_weights(model: OpenVAD, path: str | os.PathLike[str]) -> None:
     # safetensors writes the metadata keys in random order: sort the header so that equal weights give equal bytes.
     end = 8 + int.from_bytes(data[:8], "little")
     header = json.dumps(json.loads(data[8:end]), sort_keys=True, separators=(",", ":")).encode()
+    if len(header) > end - 8:
+        raise ValueError(f"not saving {path}: the sorted header has {len(header)} bytes, more than its {end - 8}")
     Path(path).write_bytes(data[:8] + header.ljust(end - 8) + data[end:])
 
 

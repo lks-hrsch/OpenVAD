@@ -48,8 +48,9 @@ class OpenVAD(nn.Module):
 
     def __init__(self):
         super().__init__()
-        # A constant, not a weight: kept out of the state dict.
-        self.register_buffer("window", torch.hann_window(WINDOW, periodic=True), persistent=False)
+        # A constant, not a weight: kept out of the state dict. In float64 first, so the engine can reproduce its bits.
+        window = torch.hann_window(WINDOW, periodic=True, dtype=torch.float64).float()
+        self.register_buffer("window", window, persistent=False)
         self.conv1 = CausalConv(BINS, CHANNELS)
         self.conv2 = CausalConv(CHANNELS, CHANNELS)
         self.gru = nn.GRU(CHANNELS, CHANNELS, batch_first=True)

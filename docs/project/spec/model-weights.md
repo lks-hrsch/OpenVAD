@@ -42,7 +42,7 @@ The names are those of the PyTorch module after folding (`inferencing/openvad/sr
 One stride of 256 new samples gives one logit. Every state starts at zero.
 
 1. Frame: the last 256 samples of the stream before this stride, then the new 256, times the periodic Hann window `0.5 - 0.5 cos(2 pi n / 512)`. The window is not in the file.
-   The model evaluates it in float32 (`torch.hann_window`), up to 2e-7 from the exact values. An exact window moves the probability by about 1e-7.
+   The window is evaluated in float64 and rounded once to float32.
 2. `x` is the magnitude of the 257 bins of the frame's discrete Fourier transform, without scaling or compression.
 3. For `conv1`, then `conv2`: `y[o] = max(0, bias[o] + sum over i, t of weight[o, i, t] * x[i, t])`, where `t` runs over the last two inputs of this convolution and the current one.
 4. GRU with the state `h`. `Wi`, `bi`, `Wh` and `bh` are the rows of the input and state tensors that belong to each gate; `*` is elementwise:
