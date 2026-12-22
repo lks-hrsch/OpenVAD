@@ -12,6 +12,7 @@ validation ROC AUC. SIGTERM, SIGINT and SIGHUP finish the current step, write `l
 
 import argparse
 import asyncio
+import fcntl
 import json
 import math
 import os
@@ -34,7 +35,7 @@ from openvad.weights import parameter_count, save_weights
 from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
-from openvad_train.train.cache import cached_tier, train_cache_dir
+from openvad_train.train.cache import cached_tier, lock_cache, train_cache_dir
 from openvad_train.train.data import EpochBatches, SmallSegments
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
@@ -82,7 +83,8 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     cache_dir().mkdir(parents=True, exist_ok=True)
     lock = take_share_lock(f"run-{args.name}")
     try:
-        _run(args, stop)
+        with lock_cache(train_cache_dir(), fcntl.LOCK_SH):
+            _run(args, stop)
     finally:
         lock.unlink(missing_ok=True)
 
@@ -90,7 +92,7 @@ def run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
 def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     cache = train_cache_dir()
     for split in ("train", "validation"):
-        if not (cache / f"{split}.parquet").exists():
+        if not all((cache / f"{split}.{kind}").is_file() for kind in ("parquet", "pcm")):
             raise SystemExit(f"no {split} cache in {cache}; build it with: just train-cache {split}")
     folder = data_dir() / "runs" / args.name
     last, metrics = folder / "last.pt", folder / "metrics.jsonl"
@@ -142,15 +144,15 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     step, now = 0, datetime.now(UTC).isoformat(timespec="seconds")
     if args.resume:
         started = json.loads((folder / "config.json").read_text())
-        started["cache"].setdefault("tier", "small")  # the only one before the entry
+        started.get("cache", {}).setdefault("tier", "small")  # the only one before the entry
         for key, value in config.items():
-            if started[key] != value:
-                raise SystemExit(f"{folder} was started with other {key}: {started[key]}, now {value}")
-        if started["gpu"] and not environment["gpu"]:
+            if started.get(key) != value:
+                raise SystemExit(f"{folder} was started with other {key}: {started.get(key)}, now {value}")
+        if started.get("gpu") and not environment["gpu"]:
             raise SystemExit(f"{folder} was started on a {started['gpu']}, and there is no GPU now")
         for key, value in environment.items():
-            if started[key] != value:
-                print(f"warning: {key} was {started[key]} at the start of the run and is {value} now", flush=True)
+            if started.get(key) != value:
+                print(f"warning: {key} was {started.get(key)} at the start of the run and is {value} now", flush=True)
         if last.exists():
             step, _ = load_checkpoint(last, model, optimizer, scheduler)
         config = {**started, "resumed": [*started.get("resumed", []), {"step": step, "time": now, **environment}]}

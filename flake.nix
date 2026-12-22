@@ -186,6 +186,13 @@
               enable = true;
               args = [ "--maxkb=500" ];
             };
+            # Notebook outputs hold dataset audio, which must not reach Git (ADR 0024).
+            notebook-outputs = {
+              enable = true;
+              name = "notebook-outputs";
+              entry = "${pkgs.python312}/bin/python training/src/openvad_train/notebook_outputs.py";
+              files = "\\.ipynb$";
+            };
           }
           // pkgs.lib.optionalAttrs withUvLock {
             uv-lock = {

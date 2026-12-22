@@ -22,7 +22,7 @@ The engine design follows from this: it runs natively at 16 kHz and upsamples 8 
 - The input rate is set once at stream creation (for example `Stream::new(model, sample_rate)`) and fixed for the stream's lifetime.
 - The streaming API accepts any block length (for example `Stream::push(samples)`) and buffers internally up to the model's stride.
 - One resampler for 8 and 16 kHz conversion: `openvad-core` provides a 2:1 decimator and a 2:1 interpolator, exposed via `openvad-rs`. The engine, training and the benchmarks all use it. It is fixed and documented. Other rates in data preparation use ffmpeg, with the version recorded in the manifest (owner, 2026-11-04).
-- The filter is fixed in the dataset construction phase (owner, 2026-11-06): a half-band decimator and interpolator, causal and linear-phase, 67 taps, at least 70 dB stopband, with committed coefficients and explicit `mul_add` in the canonical order, in the scalar tier only.
+- The filter is fixed in the dataset construction phase (owner, 2026-11-06): a half-band decimator and interpolator, causal and linear-phase, 67 taps, at least 70 dB stopband, with committed coefficients and explicit `mul_add` in the canonical order.
   - 67 taps reach -73.3 dB, where 63 taps reach only -69.6 dB, short of the 70 dB stopband.
   - A committed script designs the coefficients, and the hash of the coefficients goes in the dataset manifest.
   - `openvad-rs` exposes both on NumPy arrays through the `numpy` crate, because `Vec<f32>` from Python lists is too slow for dataset work.
@@ -33,4 +33,4 @@ The engine design follows from this: it runs natively at 16 kHz and upsamples 8 
 
 - The resampler's group delay counts towards algorithmic latency and is reported.
 - Production uses libsamplerate `sinc_best` instead. The filter difference is noted, and it may be tested as a robustness check.
-- The resampler exists as stateless whole-signal calls in `openvad-core` (scalar tier only), with `openvad-rs` bindings, and the dataset construction is its first user ([dataset construction spec](../spec/dataset-construction.md)): the train-time narrowband transform and the AMR-NB codec leg call it. The streaming API and the engine's own use of the resampler do not exist yet; each is added with its first user.
+- The resampler exists as stateless whole-signal calls in `openvad-core` (one plain code; on x86-64 with AVX2 and FMA it computes several outputs side by side, with the same bits, [0026](0026-engine-determinism-and-kernel-tiers.md)), with `openvad-rs` bindings, and the dataset construction is its first user ([dataset construction spec](../spec/dataset-construction.md)): the train-time narrowband transform and the AMR-NB codec leg call it. The streaming API and the engine's own use of the resampler do not exist yet; each is added with its first user.

@@ -44,8 +44,9 @@ def frame_targets(labels: np.ndarray, n_frames: int) -> np.ndarray:
 class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     """4 s segments of one split of the cache: `(audio float32 (64000,), targets uint8 (250,))`.
 
-    `train` takes the keys of `EpochBatches` and crops at random. `validation` takes the row index, starts at 0 and
-    ignores `seed`. Only the validation rows are always Small's: the train rows are of the tier the cache was built for.
+    `train` takes the keys of `EpochBatches` and crops at random. `validation` takes the row index, has the
+    first 4 s of the row and ignores `seed`. Only the validation rows are always Small's: the train rows are of the
+    tier the cache was built for.
 
     `packet_loss` adds lost and concealed packets to `train` and masks the targets where concealment is silent.
     `gain_db`, `line_noise` and `low_pass` are the ranges of `apply_line`, for every band but `narrow_native`, whose

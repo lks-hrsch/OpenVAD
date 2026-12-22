@@ -20,6 +20,8 @@ explicit = true
 dev = ["pytest", "pytest-xdist", "ruff", "basedpyright"]
 # Rule-based lexicons for languages with an acoustic model and no lexicon (dataset/lexicon.py); not a default group.
 align = ["epitran"]
+# Concept notebooks in training/notebooks (`just notebooks`); not a default group.
+notebooks = ["ipykernel", "matplotlib", "nbconvert"]
 
 [tool.ruff]
 line-length = 120
