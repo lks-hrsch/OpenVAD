@@ -8,17 +8,17 @@ raw input, one row `alkove`.
 | | |
 |---|---|
 | Project | https://huggingface.co/alkove-ai/alkove-cue-1 (model card), https://github.com/alkove-ai/alkove (engine, core and the Python package), https://pypi.org/project/alkove/ |
-| Pin | `alkove==0.6.1` (PyPI, uploaded 2026-12-08; sdist SHA-256 `dc50a04c38a85ea493e7f11fb022de89077f5d32c28b5c958b3ba69ff2497641`, the wheels for Linux x86-64 and macOS arm64 are hashed in `uv.lock`); weights at Hugging Face revision `0b404bbf29f3480ad7539de8bcbf36ea4b89a5b5` |
+| Pin | `alkove==0.6.4` (PyPI, uploaded 2026-12-20; sdist SHA-256 `164f159d386df13375f6f861a0bf97100d5cd413c84bcb687ef4e860c0d76831`, the wheels for Linux x86-64 and macOS arm64 are hashed in `uv.lock`); weights at Hugging Face revision `0b404bbf29f3480ad7539de8bcbf36ea4b89a5b5` |
 | Code licence | Apache-2.0 (the package, its Rust engine and its core) |
-| Weights | `alkove-cue-1.alk`, 1,334,468 bytes, SHA-256 `b5b7b3e239203eac95bb4510ae7a9c057e79959926dfb64665f46eccc1e4d3de`; the revision and hash that `alkove` 0.6.1 pins itself (`crates/core/models.json` of the sdist) |
+| Weights | `alkove-cue-1.alk`, 1,334,468 bytes, SHA-256 `b5b7b3e239203eac95bb4510ae7a9c057e79959926dfb64665f46eccc1e4d3de`; the revision and hash that `alkove` 0.6.4 pins itself (`crates/core/models.json` of the sdist) |
 | Weights licence | Apache-2.0 (card front matter and its "License" section: "Copyright 2026 Eddy Bordi, under the Apache License 2.0, for the weights and this card") |
 
-Licences, read on 2026-12-13 from the sdist and from the repository `alkove-ai/alkove-cue-1` at the pinned revision: the
-`LICENSE` of both is the same Apache-2.0 text (identical SHA-256). The sdist's `NOTICE` adds only notices of third-party
-parts: GTCRN (MIT; the base of Alkove's Focus model, not of Cue), the Unicode Character Database (Unicode License v3;
-the text tables of the wake-word code) and PyO3 with the Rust standard library (Apache-2.0). There is no non-compete or
-other extra term, unlike TEN VAD. The package depends on `numpy` alone, runs offline when it is given a weights
-directory (`Models.load(..., dir=...)`, which this adapter does) and states "no server, no key, no telemetry".
+Licences, read on 2026-12-13 from the repository `alkove-ai/alkove-cue-1` at the pinned revision and on 2026-12-22 from
+the sdist: the `LICENSE` of both is the same Apache-2.0 text (identical SHA-256). The sdist's `NOTICE` adds only notices
+of third-party parts: GTCRN (MIT; the base of Alkove's Focus model, not of Cue), the Unicode Character Database (Unicode
+License v3; the text tables of the wake-word code) and PyO3 with the Rust standard library (Apache-2.0). There is no
+non-compete or other extra term, unlike TEN VAD. The package depends on `numpy` alone, runs offline when it is given a
+weights directory (`Models.load(..., dir=...)`, which this adapter does) and states "no server, no key, no telemetry".
 
 Alkove Cue is an open-weight, closed-recipe VAD: the card names no paper, training data, labels or training code. The
 card compares its voice activity only with Silero VAD v6, measured by its author, and does not say which 6.x release.
@@ -33,9 +33,9 @@ the raw probability of the `vad` head, unrounded and with no state machine appli
 
 Sources of the 30 ms: the model card's table ("probability that someone is speaking, 1 step (30 ms) late"),
 `alkove-cue-1.json` (`lag_steps` of the `vad` plan is 1, "steps of 30 ms after the audio") and `Cue::step` in
-`crates/core/src/cue.rs` of `alkove` 0.6.1, which returns the frame of the step before. It is look-ahead and not only
-a delayed output: on 2026-12-13, at chunk 512, replacing the audio from sample `480 (n + 1)` on changed probability `n`
-(for n = 5, 10 and 20), and replacing it from `480 (n + 2)` on did not. The standard test
+`crates/core/src/cue.rs` of `alkove` 0.6.4, which returns the frame of the step before. It is look-ahead and not only
+a delayed output: on 2026-12-22, at chunk 512, replacing the audio from sample `480 (n + 1)` on changed probability `n`
+(for n = 0, 1, 5, 10, 20 and 60), and replacing it from `480 (n + 2)` on did not. The standard test
 `test_nothing_after_end_sample_changes_a_pair` pins that no probability uses audio past its `end_sample`.
 
 `flush` emits nothing. The partial last step has no probability, and the frame still in the lag has none either, so the
@@ -45,18 +45,18 @@ zeros it pads on.
 ## Default threshold
 
 0.7: the card's "Suggested decision" says "speech starts when `speech` reaches 0.7", and `SpeechParams.confidence` of
-`alkove` 0.6.1 is 0.7 (`crates/core/src/cue.rs`: "tuned behind Focus on the VAD bench's streams"). Upstream ends speech
+`alkove` 0.6.4 is 0.7 (`crates/core/src/cue.rs`: "tuned behind Focus on the VAD bench's streams"). Upstream ends speech
 once the probability has stayed under 0.4 for 600 ms; the harness scores the raw probability at 0.7 and applies none of
 that, as for Silero. The card tunes the decision behind Focus (7.75 % missed speech there, 6.95 % on the raw
 microphone), so 0.7 is not tuned for this raw-input run.
 
 ## Parity with upstream
 
-Checked on 2026-12-13 with `alkove` 0.6.1 on 60 steps of noise and a harmonic burst: the probabilities of the adapter's
-streaming path at the chunk sizes 512, 320, 160, 97 and 480 are bit for bit the first 59 of the 66 that
-`alkove.process(models, pcm, cue=True, trace=True)` gives for the whole recording; its last 7 rows come from the zeros
-that `process` appends at the end. Audio that has no power over 4 kHz (decimated to 8 kHz and interpolated back with the
-package's own resampler) also gave the same probabilities at 512 and at 97 samples.
+Checked on 2026-12-22 with `alkove` 0.6.4 on 60 steps of a speech clip (`enroll.wav`, a test fixture of upstream's
+repository): the probabilities of the adapter's streaming path at the chunk sizes 512, 320, 160, 97 and 480 are bit for
+bit the first 59 of the 66 that `alkove.process(models, pcm, cue=True, trace=True)` gives for the whole recording; its
+last 7 rows come from the zeros that `process` appends at the end. Audio that has no power over 4 kHz (decimated to 8
+kHz and interpolated back with the package's own resampler) also gave the same probabilities at 512 and at 97 samples.
 
 ## Setup and checks
 
@@ -80,6 +80,8 @@ uv run --project benchmarking/adapters/alkove ruff format --check benchmarking/a
 
 Peak resident memory on 2026-12-13 (`measure_rss.sh alkove alkove 512 320 160`, streaming `predict` on 11 files of
 `librivad-small`): 100.1 MB at chunk 512, 94.5 MB at chunk 320, 95.2 MB at chunk 160.
+Those are figures of `alkove` 0.6.1; on 2026-12-22 the package alone, over 20 synthetic files of 20 s, peaked at 39.1 MB
+with 0.6.1 and 39.4 MB with 0.6.4.
 `peak_rss_mb` is 300 MB: the largest `peak_rss_mb` in the `meta.json` of the workstation's alkove runs of 2026-12-13,
 292.6 MB on `librivad-medium`, rounded up to 10 MB. The current runs that
 `docs/project/notes/baseline-results.md` reports peak at 286.3 MB on `librivad-medium` and 240.4 MB on `openvad-medium`.
@@ -106,6 +108,10 @@ Peak resident memory on 2026-12-13 (`measure_rss.sh alkove alkove 512 320 160`, 
   has no call to change it, so every row runs on the calling thread, as the standard test requires.
 - Speed: the timed `push` includes the package's own work per call, which turns the result into Python objects (the
   echoed audio of the part, its speech and diagnostic lists and the trace dictionaries) next to the model.
-- `Processor` has no reset: `reset` builds a new one over the shared, loaded model, and the file's state starts from
-  zero. `alkove.Models.load(["cue"], dir=...)` reads the file from the weights directory and checks it against the hash
-  that the package pins; it never goes to the network or to `~/.cache/alkove`.
+- `Processor` has no reset: `reset` builds a new one over the shared, loaded model. A new one first runs 33 steps of
+  zeros (one second) through the network, without a probability and without moving the frame count (`Cue::warm` in
+  `cue.rs`, since `alkove` 0.6.3). Without them, Cue hears a voice that already talks at the start of the audio late: on
+  11 cuts of upstream's `speech.wav` and `enroll.wav` in the middle of speech, the first probability of 0.7 or more
+  came 60 to 120 ms into the file with 0.6.4 and 90 to 870 ms with 0.6.1 (2026-12-22).
+- `alkove.Models.load(["cue"], dir=...)` reads the file from the weights directory and checks it against the hash that
+  the package pins; it never goes to the network or to `~/.cache/alkove`.

@@ -172,7 +172,7 @@ The driver owns everything else:
 | `silero` | `snakers4/silero-vad` | 6.3, ONNX on ONNX Runtime | yes | probability, 512 samples | 0.5, until tuned on dev for 6.3 (owner, 2026-12-10) |
 | `ten` | `TEN-framework/ten-vad` | 1.0.6.10 | yes | probability, hop 256 | upstream default |
 | `firered` | `FireRedTeam/FireRedVAD` Stream-VAD | `fireredvad` 0.0.2 | yes | raw probability, 10 ms | upstream default |
-| `alkove` | `alkove-ai/alkove-cue-1` (Alkove Cue 1), through the `alkove` package on the raw input | `alkove` 0.6.1, weights at the Hugging Face revision that the package pins | yes | raw probability, 480 samples | 0.7, the card's suggested decision |
+| `alkove` | `alkove-ai/alkove-cue-1` (Alkove Cue 1), through the `alkove` package on the raw input | `alkove` 0.6.4, weights at the Hugging Face revision that the package pins | yes | raw probability, 480 samples | 0.7, the card's suggested decision |
 | `marblenet` | `nvidia/Frame_VAD_Multilingual_MarbleNet_v2.0` | NeMo 2.3.0 | no | probability, 20 ms | upstream default |
 | `pyannote` | `pyannote/segmentation-3.0` | pyannote.audio 4.2.0 | no | 1 minus P(non-speech) | upstream default |
 | `librivad-vit` | `zhenghuatan/librivad`, ViT-MFCC weights from `LibriVAD/LibriVAD` | pinned HF revision | no | softmax probability | 0.5 |

@@ -3,7 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Alkove Cue 1 (`alkove` 0.6.1), the voice activity head of the `alkove-cue-1` model, run on the raw input without
+"""Alkove Cue 1 (`alkove` 0.6.4), the voice activity head of the `alkove-cue-1` model, run on the raw input without
 Alkove's isolation model Focus.
 
 Cue works in steps of 480 samples (30 ms at 16 kHz). The package's `Processor` with `cue=True` and `trace=True` returns
@@ -22,10 +22,10 @@ from ._download import fetch_file, require_file
 SAMPLE_RATE = 16_000
 STEP = 480  # samples per model call (30 ms)
 LAG_STEPS = 1  # `lag_steps` of the `vad` plan in alkove-cue-1.json: a probability comes out one step after its frame
-VERSION = "0.6.1"  # the `alkove` package, pinned in pyproject.toml
+VERSION = "0.6.4"  # the `alkove` package, pinned in pyproject.toml
 WEIGHTS = "alkove-cue-1.alk"
 WEIGHTS_SHA256 = "b5b7b3e239203eac95bb4510ae7a9c057e79959926dfb64665f46eccc1e4d3de"
-# the revision that `alkove` 0.6.1 itself pins in crates/core/models.json, so the URL cannot move
+# the revision that `alkove` 0.6.4 itself pins in crates/core/models.json, so the URL cannot move
 REVISION = "0b404bbf29f3480ad7539de8bcbf36ea4b89a5b5"
 WEIGHTS_URL = f"https://huggingface.co/alkove-ai/alkove-cue-1/resolve/{REVISION}/{WEIGHTS}"
 SYSTEMS: dict[str, dict] = {"alkove": {}}
@@ -41,7 +41,8 @@ class AlkoveDetector:
     def reset(self, sample_rate: int) -> None:
         if sample_rate != SAMPLE_RATE:
             raise ValueError(f"Alkove Cue needs 16 kHz audio, got {sample_rate}")
-        # a Processor has no reset: a new one starts from zero state, and the loaded models are shared
+        # a Processor has no reset: a new one runs one second of zeros through the network first (since 0.6.3, so that
+        # a voice already talking is heard at once) and starts with the file; the loaded models are shared
         self._processor = alkove.Processor(self._models, cue=True, trace=True)
         self._frames = 0
 

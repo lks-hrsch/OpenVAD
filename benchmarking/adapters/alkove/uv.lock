@@ -12,15 +12,15 @@ supported-markers = [
 
 [[package]]
 name = "alkove"
-version = "0.6.1"
+version = "0.6.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'linux')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8a/c9/ef9c63c5b007335b95b481834a83e70832430539b64cfcedf14015973cf5/alkove-0.6.1.tar.gz", hash = "sha256:dc50a04c38a85ea493e7f11fb022de89077f5d32c28b5c958b3ba69ff2497641", size = 269803, upload-time = "2026-12-08T14:05:02.059Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/34/cc/127da956e9191cb4ed19bb713ea30e2c8bac840682bcf15ebfe0a0e206b4/alkove-0.6.4.tar.gz", hash = "sha256:164f159d386df13375f6f861a0bf97100d5cd413c84bcb687ef4e860c0d76831", size = 333786, upload-time = "2026-12-20T10:43:31.456Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/6b/9c1f55dd09dc7656096d37ea8ccef5b2400ecaf9ea194666ba9036a43091/alkove-0.6.1-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:9612080a370908fd27597debf00377c13465494923219f0c080894b35d77ea83", size = 722440, upload-time = "2026-12-08T14:04:56.229Z" },
-    { url = "https://files.pythonhosted.org/packages/da/4f/7f6bec83d6792c38f881401d616f517cccf2ba85aabe3bc137c98c9fa6ef/alkove-0.6.1-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:48591c8a6f99cf469a70ca30034b8d451424d039bf6f233e92332f05a065deaf", size = 833680, upload-time = "2026-12-08T14:04:59.434Z" },
+    { url = "https://files.pythonhosted.org/packages/18/fa/8cf9095ea0a382148287c11e8dba65b48c491d2ef9952e3183cff1924cd2/alkove-0.6.4-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:e8ea2f9704329ab04553e90261707f6910bb2134b41240028f13e949fe44c0a7", size = 801086, upload-time = "2026-12-20T10:43:24.971Z" },
+    { url = "https://files.pythonhosted.org/packages/87/1a/2f56c5900a34cd9c73745ed64f4e027432de3090f699d6ee238cd698c6b2/alkove-0.6.4-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:8e65511d6a7ac71a11ac0df15e027c35e768d1d99119aa052bb6a95bd351e8e4", size = 921078, upload-time = "2026-12-20T10:43:28.316Z" },
 ]
 
 [[package]]
@@ -75,7 +75,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "alkove", specifier = "==0.6.1" },
+    { name = "alkove", specifier = "==0.6.4" },
     { name = "openvad-bench-driver", editable = "../../driver" },
 ]
 
