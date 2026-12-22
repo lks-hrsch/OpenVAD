@@ -98,6 +98,8 @@ class EpochBatches(Sampler[list[int]]):
     def __init__(self, rows: int, batch_size: int, seed: int, steps: int, first_step: int = 0) -> None:
         if not 0 < batch_size <= rows:
             raise ValueError(f"batch_size must be in [1, {rows}], got {batch_size}")
+        if first_step < 0:
+            raise ValueError(f"first_step must not be negative, got {first_step}")
         self._rows = rows
         self._batch_size = batch_size
         self._seed = seed
@@ -113,6 +115,7 @@ class EpochBatches(Sampler[list[int]]):
         for step in range(self._first_step, self._steps):
             epoch, batch = divmod(step, per_epoch)
             if epoch != current:
-                current, order = epoch, np.random.default_rng([self._seed, epoch]).permutation(self._rows)
+                # `rows` is no sample's index: NumPy ignores trailing zeros, so [seed, epoch] is sample 0's stream.
+                current, order = epoch, np.random.default_rng([self._seed, epoch, self._rows]).permutation(self._rows)
             keys = epoch * self._rows + order[batch * self._batch_size :][: self._batch_size]
             yield keys.tolist()

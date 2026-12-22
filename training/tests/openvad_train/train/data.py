@@ -92,14 +92,39 @@ def test_a_short_row_is_padded_and_the_padding_is_masked(tmp_path: Path, split: 
     assert targets.tolist() == [1, 1, 1] + [2] * 247
 
 
+@pytest.mark.parametrize("split", ["train", "validation"])
+def test_each_index_reads_its_own_row(tmp_path: Path, split: str) -> None:
+    rows = [
+        ("a", "narrow_native", noisy(890, 1), ones(890)),
+        ("b", "narrow_leg", noisy(1600, 2), np.zeros(10, np.uint8)),
+        ("c", "wide", noisy(3200, 3), np.array([2, 2] + [1] * 18, np.uint8)),
+    ]
+    targets = [[1] * 3 + [2] * 247, [0] * 6 + [2] * 244, [2] + [1] * 11 + [2] * 238]
+    dataset = SmallSegments(write_cache(tmp_path, split, rows), split, seed=4)
+    for index, (sample_id, band, pcm, _) in enumerate(rows):
+        padded = np.zeros(SEGMENT, np.float32)
+        padded[: len(pcm)] = as_float(pcm)
+        seed = [4, 0, index] if split == "train" else eval_seed(sample_id)
+        audio, got = dataset[index]
+        assert np.array_equal(audio.numpy(), apply_narrowband(padded, band, np.random.default_rng(seed)))
+        assert got.tolist() == targets[index]
+
+
 def test_a_train_sample_draws_only_from_seed_epoch_and_index(tmp_path: Path) -> None:
-    pcm = noisy(SEGMENT)
-    cache = write_cache(tmp_path, "train", [(f"s{i}", "wide", pcm, ones(SEGMENT)) for i in range(3)])
+    pcms = [noisy(SEGMENT), noisy(SEGMENT), noisy(SEGMENT), noisy(96_000, 1)]
+    cache = write_cache(tmp_path, "train", [(f"s{i}", "wide", p, ones(len(p))) for i, p in enumerate(pcms)])
     dataset = SmallSegments(cache, "train", seed=7)
-    for epoch in range(4):
-        for index in range(3):
-            expected = apply_narrowband(as_float(pcm), "wide", np.random.default_rng([7, epoch, index]))
-            assert np.array_equal(dataset[epoch * 3 + index][0].numpy(), expected)
+    processed_crops = 0
+    for epoch in range(8):
+        for index, pcm in enumerate(pcms):
+            rng = np.random.default_rng([7, epoch, index])
+            # the crop draws first (nothing for a row of one segment), then the two of the narrowband step
+            start = 160 * int(rng.integers((len(pcm) - SEGMENT) // 160 + 1))
+            cut = as_float(pcm[start : start + SEGMENT])
+            expected = apply_narrowband(cut, "wide", rng)
+            processed_crops += len(pcm) > SEGMENT and expected is not cut
+            assert np.array_equal(dataset[epoch * len(pcms) + index][0].numpy(), expected)
+    assert processed_crops > 0  # otherwise the order of the draws would not show
 
 
 def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path) -> None:
@@ -146,6 +171,21 @@ def test_the_incomplete_last_batch_of_an_epoch_is_dropped() -> None:
         keys = [key for batch in batches[3 * epoch : 3 * epoch + 3] for key in batch]
         assert len(set(keys)) == 9
         assert all(10 * epoch <= key < 10 * (epoch + 1) for key in keys)
+
+
+def test_two_seeds_give_different_batches() -> None:
+    assert list(EpochBatches(rows=12, batch_size=4, seed=0, steps=6)) != list(EpochBatches(12, 4, seed=1, steps=6))
+
+
+def test_the_order_of_an_epoch_is_not_the_stream_of_any_sample() -> None:
+    keys = [key for batch in EpochBatches(rows=12, batch_size=4, seed=0, steps=3) for key in batch]
+    for index in range(12):
+        assert keys != np.random.default_rng([0, 0, index]).permutation(12).tolist()
+
+
+def test_a_negative_first_step_is_an_error() -> None:
+    with pytest.raises(ValueError, match="first_step"):
+        EpochBatches(rows=10, batch_size=3, seed=0, steps=8, first_step=-1)
 
 
 @pytest.mark.parametrize("first_step", [0, 3, 4, 8])
