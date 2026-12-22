@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import os
 import shutil
+import threading
 import time
 from collections import deque
 from collections.abc import Iterator, Sequence
@@ -37,6 +38,7 @@ MAX_WORKERS = 8  # the share is limited by its IOPS
 ROWS_PER_JOB = 4
 JOBS_HELD = 12  # with the rows of a job, the bound on the samples in memory
 PROGRESS = 1000  # samples between two progress lines
+PROGRESS_S = 60  # and the seconds after which there is one anyway
 COPIED = ["sample_id", "source", "language", "condition", "snr_db", "band", "labels"]
 POINTER = ["audio_format", "audio_filepath", "row_in_file", "byte_offset", "byte_length", "offset", "duration"]
 
@@ -117,18 +119,32 @@ def _spill(rows: pl.DataFrame, data_root: Path, tmp: Path, workers: int, name: s
     pointers = pointers.sort("audio_filepath", "row_in_file", "byte_offset", "offset")
     callhome = pl.col("audio_format") == "callhome_parquet"
     starts, lengths = np.zeros((2, rows.height), np.int64)
-    written = 0
-    with (tmp / "spill").open("wb") as out:
-        read = chain(
-            _read_callhome(pointers.filter(callhome).to_dicts(), data_root, tmp),
-            _read_files(pointers.filter(~callhome).to_dicts(), data_root, workers),
-        )
-        for done, (row, audio) in enumerate(read, 1):
-            audio.tofile(out)
-            starts[row["index"]], lengths[row["index"]] = written, len(audio)
-            written += len(audio)
-            if done % PROGRESS == 0:
-                print(f"{name}: {done} of {rows.height} samples read", flush=True)
+    done = written = 0
+    began, finished = time.monotonic(), threading.Event()
+
+    def report() -> None:
+        print(f"{name}: {done} of {rows.height} samples read in {time.monotonic() - began:.0f} s", flush=True)
+
+    def report_by_time() -> None:
+        while not finished.wait(PROGRESS_S):
+            report()
+
+    threading.Thread(target=report_by_time, daemon=True).start()
+    try:
+        with (tmp / "spill").open("wb") as out:
+            read = chain(
+                _read_callhome(pointers.filter(callhome).to_dicts(), data_root, tmp),
+                _read_files(pointers.filter(~callhome).to_dicts(), data_root, workers),
+            )
+            for row, audio in read:
+                audio.tofile(out)
+                starts[row["index"]], lengths[row["index"]] = written, len(audio)
+                written += len(audio)
+                done += 1
+                if done % PROGRESS == 0:
+                    report()
+    finally:
+        finished.set()
     return starts, lengths
 
 

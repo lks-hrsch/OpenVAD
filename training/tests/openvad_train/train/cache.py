@@ -7,6 +7,7 @@ import asyncio
 import io
 import tarfile
 import threading
+import time
 from collections import namedtuple
 from pathlib import Path
 
@@ -146,6 +147,13 @@ def test_the_pair_follows_the_contract(root, cache, five):
     ]
     np.testing.assert_array_equal(pcm, np.concatenate(five))
     assert sorted(p.name for p in cache.iterdir()) == ["train.parquet", "train.pcm"]
+
+
+def test_two_builds_of_the_same_rows_give_the_same_bytes(root, tmp_path, five):
+    """A training run records the hash of the Parquet file and refuses to resume on another one."""
+    first, second = build_cache("train", root, tmp_path / "a"), build_cache("train", root, tmp_path / "b", workers=1)
+    assert first.read_bytes() == second.read_bytes()
+    assert first.with_suffix(".pcm").read_bytes() == second.with_suffix(".pcm").read_bytes()
 
 
 def test_only_small_rows_of_the_split_are_cached(root, cache):
@@ -359,6 +367,13 @@ def test_a_slow_file_does_not_hold_up_the_files_after_it(root, cache, monkeypatc
     monkeypatch.setattr(cache_module, "load_audio", slow)
     build_cache("train", root, cache, workers=2)
     assert read_pair(cache, "train")[0].height == 8
+
+
+def test_a_long_read_still_prints_progress(root, cache, five, monkeypatch, capsys):
+    monkeypatch.setattr(cache_module, "PROGRESS_S", 0.05)
+    monkeypatch.setattr(cache_module, "load_audio", lambda *args: time.sleep(0.5) or load_audio(*args))
+    build_cache("train", root, cache)
+    assert capsys.readouterr().out.count("train: 0 of 5 samples read") >= 2
 
 
 def test_the_command_builds_both_splits_and_prints_progress(root, cache, five, monkeypatch, capsys):
