@@ -65,6 +65,7 @@ def run_id(
     lock_sha256: str,
     adapter_digest: str,
     driver_digest: str,
+    model_digest: str | None = None,
 ) -> str:
     """Hash of everything that can change a prediction; a non-causal row sees whole files, so no chunk."""
     chunk = "" if chunk_samples is None or not row.causal else str(chunk_samples)
@@ -79,6 +80,8 @@ def run_id(
         adapter_digest,
         driver_digest,
     ]
+    if model_digest is not None:  # appended only where there is one, so every other row keeps its id
+        parts.append(model_digest)
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
@@ -92,6 +95,7 @@ def current_run_id(row: Row, dataset: str, chunk_samples: int | None) -> str:
         lock_sha256(row.adapter_dir),
         source_digest(row.adapter_dir),
         source_digest(DRIVER_ROOT),
+        None if row.model_source is None else source_digest(row.model_source),
     )
 
 
