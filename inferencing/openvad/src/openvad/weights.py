@@ -27,8 +27,14 @@ METADATA = {
 
 
 def save_weights(model: OpenVAD, path: str | os.PathLike[str]) -> None:
-    """Write the weights of `model` with each batch normalisation folded into its convolution."""
-    data = safetensors.torch.save(_fold(model).state_dict(), METADATA)
+    """Write the weights of `model` with each batch normalisation folded into its convolution.
+
+    A folded tensor that is not finite raises FloatingPointError and nothing is written.
+    """
+    tensors = _fold(model).state_dict()
+    if bad := [name for name, t in tensors.items() if not t.isfinite().all()]:
+        raise FloatingPointError(f"not saving {path}: not finite: {bad}")
+    data = safetensors.torch.save(tensors, METADATA)
     # safetensors writes the metadata keys in random order: sort the header so that equal weights give equal bytes.
     end = 8 + int.from_bytes(data[:8], "little")
     header = json.dumps(json.loads(data[8:end]), sort_keys=True, separators=(",", ":")).encode()

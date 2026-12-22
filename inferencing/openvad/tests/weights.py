@@ -102,6 +102,14 @@ def test_saving_again_gives_identical_bytes(tmp_path: Path):
     assert len({file.read_bytes() for file in files}) == 1
 
 
+def test_a_folded_tensor_that_is_not_finite_is_not_saved(tmp_path: Path):
+    model = OpenVAD()
+    torch.nn.init.constant_(model.conv2.norm.bias, torch.inf)
+    with pytest.raises(FloatingPointError, match=r"conv2\.conv\.bias"):
+        save_weights(model, tmp_path / "w.safetensors")
+    assert not (tmp_path / "w.safetensors").exists()
+
+
 def without_a_tensor(tensors: dict[str, Tensor], metadata: dict[str, str]):
     del tensors["conv2.conv.bias"]
 
