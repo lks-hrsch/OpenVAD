@@ -9,7 +9,8 @@
 
 It checks the run folders, copies their weights to `experiments/h1` in the data folder, links the prepared
 benchmarks there, and writes the rows into the openvad adapter's `system.toml` and one threshold per checkpoint into
-`thresholds.toml` beside this file: the one with the best F1 on the validation cache, which holds no test audio.
+`thresholds.toml` beside this file: the one with the best F1 on the whole clips of the validation cache, which holds no
+test audio. (The runs validated on the first 4 s of each clip, where the best thresholds are higher by about 0.17.)
 Commit both before the first prediction. The benchmark then runs with `OPENVAD_DATA_DIR=<the share>/experiments/h1`.
 """
 
@@ -24,9 +25,10 @@ from torch.utils.data import DataLoader
 
 from openvad.weights import load_weights
 from openvad_bench import metrics
+from openvad_train.dataset.labels import SAMPLE_RATE
 from openvad_train.raw import data_dir
+from openvad_train.train import data
 from openvad_train.train.cache import train_cache_dir
-from openvad_train.train.data import SmallSegments
 
 
 ARMS = {"-noline": {"no_phone_line": True}, "": {}, "-loss": {"packet_loss": True}}
@@ -59,16 +61,19 @@ def check(runs: Sequence[str]) -> dict[str, float]:
     return best
 
 
-def validation_scores(paths: Sequence[Path]) -> tuple[list[np.ndarray], np.ndarray]:
-    """The float32 probabilities of every weights file on the validation cache, and the labels."""
-    models = [load_weights(path) for path in paths]
+def validation_scores(paths: Sequence[Path], seconds: int) -> tuple[list[np.ndarray], np.ndarray]:
+    """The float32 probabilities of every weights file, and the labels, on the first `seconds` of each clip."""
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    models = [load_weights(path).to(device) for path in paths]
+    data.SEGMENT, data._FRAMES = seconds * SAMPLE_RATE, seconds * SAMPLE_RATE // data.STRIDE
     probs: list[list[np.ndarray]] = [[] for _ in models]
     labels = []
     with torch.inference_mode():
-        for audio, target in DataLoader(SmallSegments(train_cache_dir(), "validation", 0), batch_size=64):
-            labels.append(target.numpy().ravel())
+        for audio, target in DataLoader(data.SmallSegments(train_cache_dir(), "validation", 0), batch_size=32):
+            scored = target != metrics.MASKED
+            labels.append(target[scored].numpy())
             for model, out in zip(models, probs, strict=True):
-                out.append(torch.sigmoid(model(audio)).numpy().ravel())
+                out.append(torch.sigmoid(model(audio.to(device))).cpu()[scored].numpy())
     return [np.concatenate(out) for out in probs], np.concatenate(labels)
 
 
@@ -93,19 +98,22 @@ def pin(runs: Sequence[str], out: Path, system_toml: Path, thresholds: Path) -> 
         prepared.symlink_to(data_dir() / "benchmarks" / "prepared")
     hashes = []
     for name in runs:
-        data = (data_dir() / "runs" / name / "model.safetensors").read_bytes()
-        (models / f"{name}.safetensors").write_bytes(data)
-        hashes.append(hashlib.sha256(data).hexdigest())
-    scores, labels = validation_scores([models / f"{name}.safetensors" for name in runs])
+        weights = (data_dir() / "runs" / name / "model.safetensors").read_bytes()
+        (models / f"{name}.safetensors").write_bytes(weights)
+        hashes.append(hashlib.sha256(weights).hexdigest())
+    paths = [models / f"{name}.safetensors" for name in runs]
+    start, start_labels = validation_scores(paths, 4)  # what the runs logged
+    scores, labels = validation_scores(paths, 64)  # whole clips: the longest has 53.5 s
     rows, entries = [], []
-    print("run, sha256, validation AUC, threshold, F1 there, F1 at 0.5")
-    for name, sha256, probs in zip(runs, hashes, scores, strict=True):
-        area = metrics.auc(probs, labels)
+    print("run, sha256, AUC on the first 4 s, on whole clips, threshold, F1 there, F1 at 0.5")
+    for name, sha256, first, probs in zip(runs, hashes, start, scores, strict=True):
+        area = metrics.auc(first, start_labels)
         if abs(area - logged[name]) > 1e-4:  # other weights or other audio than in training
             raise SystemExit(f"{name}: validation AUC {area:.6f}, the run logged {logged[name]:.6f}")
         threshold, f1 = best_threshold(probs, labels)
         half = metrics.f1(metrics.confusion(probs, labels, 0.5))
-        print(f"{name}, {sha256[:12]}, {area:.4f}, {threshold:.4f}, {f1:.4f}, {half:.4f}")
+        whole = metrics.auc(probs, labels)
+        print(f"{name}, {sha256[:12]}, {area:.4f}, {whole:.4f}, {threshold:.4f}, {f1:.4f}, {half:.4f}")
         variant = f'{{ run = "{name}", sha256 = "{sha256}" }}'
         rows.append(f'[[row]]\nname = "{name}"\nvariant = {variant}\nweights_sha256 = "{sha256}"\n')
         entries.append(f'[[threshold]]\nsystem = "{name}"\nversion = "{VERSION}"\nvalue = {threshold!r}\n')

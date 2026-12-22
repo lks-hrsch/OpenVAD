@@ -1,64 +1,64 @@
 [[threshold]]
 system = "small-logmel-gru-noline-s0"
 version = "0.1.0"
-value = 0.6591638922691345
+value = 0.4959506094455719
 
 [[threshold]]
 system = "small-logmel-gru-noline-s1"
 version = "0.1.0"
-value = 0.6401320695877075
+value = 0.5218341946601868
 
 [[threshold]]
 system = "small-logmel-gru-noline-s2"
 version = "0.1.0"
-value = 0.6499036550521851
+value = 0.4565782845020294
 
 [[threshold]]
 system = "small-logmel-gru-noline-s3"
 version = "0.1.0"
-value = 0.6287647485733032
+value = 0.44825804233551025
 
 [[threshold]]
 system = "small-logmel-gru-noline-s4"
 version = "0.1.0"
-value = 0.6254860758781433
+value = 0.4271732568740845
 
 [[threshold]]
 system = "small-logmel-gru-s0"
 version = "0.1.0"
-value = 0.6490598320960999
+value = 0.4829803705215454
 
 [[threshold]]
 system = "small-logmel-gru-s1"
 version = "0.1.0"
-value = 0.618245005607605
+value = 0.45199525356292725
 
 [[threshold]]
 system = "small-logmel-gru-s2"
 version = "0.1.0"
-value = 0.6390767693519592
+value = 0.4643062949180603
 
 [[threshold]]
 system = "small-logmel-gru-loss-s0"
 version = "0.1.0"
-value = 0.6123365163803101
+value = 0.45402559638023376
 
 [[threshold]]
 system = "small-logmel-gru-loss-s1"
 version = "0.1.0"
-value = 0.6417019963264465
+value = 0.4618365168571472
 
 [[threshold]]
 system = "small-logmel-gru-loss-s2"
 version = "0.1.0"
-value = 0.6203370094299316
+value = 0.4599355459213257
 
 [[threshold]]
 system = "small-logmel-gru-loss-s3"
 version = "0.1.0"
-value = 0.6717988848686218
+value = 0.523790717124939
 
 [[threshold]]
 system = "small-logmel-gru-loss-s4"
 version = "0.1.0"
-value = 0.6215208768844604
+value = 0.4521256983280182
