@@ -330,6 +330,8 @@ def test_the_command_prints_the_levels_and_says_when_the_seeds_are_not_covered(s
     assert cli.main(["difference", "--pair", "a0", "b0", "--benchmark", str(CLIPS), "--drop"]) == 0
     out = capsys.readouterr().out
     assert "| Metric | Difference | 95 % interval (units only) | a0 - b0 |" in out
+    for dataset in ("openvad-medium-tel", "openvad-medium"):
+        assert f"Thresholds on {dataset}: a0 0.5 (default), b0 0.5 (default)\n" in out
     for system in ("a0", "b0"):
         cell = f"{level(system, 'openvad-medium')} to {level(system, 'openvad-medium-tel')}"
         assert f"| {system} | {cell} | {cell} |" in out

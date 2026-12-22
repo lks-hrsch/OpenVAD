@@ -25,7 +25,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from openvad_bench import difference, meta_extra, prepare, schedule, score, speed, systems, thresholds, topology
-from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS
+from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, SCORED_DATASETS, family
 from openvad_bench.paths import cache_dir, prepared_dir, results_dir
 from openvad_bench_driver.digest import file_sha256
 from openvad_bench_driver.machine import machine_record
@@ -330,7 +330,8 @@ def cmd_difference(args: argparse.Namespace) -> int:
     )  # fmt: skip
     print(f"{'Change from 16 kHz to' if args.drop else 'On'} {', '.join(map(str, args.benchmark))}")
     chosen = {row.name: row for pair in pairs for row in pair}.values()
-    for dataset in dict.fromkeys(benchmark.dataset for benchmark in args.benchmark):
+    datasets = [benchmark.dataset for benchmark in args.benchmark]
+    for dataset in dict.fromkeys(datasets + [family(name) for name in datasets if args.drop]):
         used = (
             f"{row.name} {difference.threshold_of(row, entries, dataset):g} "
             f"({'default' if thresholds.settings_for(entries, row, dataset)[0].threshold is None else 'dev'})"
