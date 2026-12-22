@@ -283,7 +283,7 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
 OPTIONS = {
     "--packet-loss": ("packet_loss", True),
     "--gain": ("gain", [-8, 0]),
-    "--line-noise": ("line_noise", [-70, -59]),
+    "--line-noise": ("line_noise", [-66, -54]),
     "--low-pass": ("low_pass", [3300, 3500]),
 }
 

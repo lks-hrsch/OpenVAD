@@ -11,7 +11,7 @@ from openvad_train.train.line import apply_line
 
 
 N = 64_000
-ALL = {"gain_db": (-8, 0), "line_noise": (-70, -59), "low_pass": (3300, 3500)}
+ALL = {"gain_db": (-8, 0), "line_noise": (-66, -54), "low_pass": (3300, 3500)}
 
 
 def noisy(rms: float = 0.05) -> np.ndarray:
@@ -36,12 +36,12 @@ def test_the_gain_is_uniform_in_db_and_the_same_for_the_whole_sample() -> None:
 def test_the_line_noise_is_white_and_within_its_range() -> None:
     levels = []
     for seed in range(100):
-        out = apply_line(np.zeros(N, np.float32), True, np.random.default_rng(seed), line_noise=(-70, -59))
+        out = apply_line(np.zeros(N, np.float32), True, np.random.default_rng(seed), line_noise=(-66, -54))
         levels.append(level(out))
         density = signal.welch(out, 16_000, nperseg=256)[1][1:-1]
         assert 10 * np.log10(density.max() / density.min()) < 3
-    assert -70.1 < min(levels) < -69
-    assert -60 < max(levels) < -58.9
+    assert -66.1 < min(levels) < -65
+    assert -55 < max(levels) < -53.9
 
 
 def test_half_of_the_samples_get_the_low_pass_and_its_edge_lies_in_the_range() -> None:
@@ -74,18 +74,18 @@ def test_the_low_pass_delays_speech_by_less_than_a_millisecond() -> None:
 def test_noise_and_low_pass_are_for_the_narrowband_path_only() -> None:
     audio = noisy()
     for seed in range(20):
-        out = apply_line(audio, False, np.random.default_rng(seed), line_noise=(-70, -59), low_pass=(3300, 3500))
+        out = apply_line(audio, False, np.random.default_rng(seed), line_noise=(-66, -54), low_pass=(3300, 3500))
         assert out.tobytes() == audio.tobytes()
 
 
 def test_a_setting_keeps_its_value_when_the_others_are_switched_on() -> None:
     audio = np.zeros(N, np.float32)
     for seed in range(20):
-        alone = apply_line(audio, True, np.random.default_rng(seed), line_noise=(-70, -59))
-        with_gain = apply_line(audio, True, np.random.default_rng(seed), line_noise=(-70, -59), gain_db=(-8, 0))
+        alone = apply_line(audio, True, np.random.default_rng(seed), line_noise=(-66, -54))
+        with_gain = apply_line(audio, True, np.random.default_rng(seed), line_noise=(-66, -54), gain_db=(-8, 0))
         assert with_gain.tobytes() == alone.tobytes()  # the gain is the talker's, the noise is the line's
         audio_alone = apply_line(noisy(), True, np.random.default_rng(seed), gain_db=(-8, 0))
-        both = apply_line(noisy(), True, np.random.default_rng(seed), line_noise=(-70, -59), gain_db=(-8, 0))
+        both = apply_line(noisy(), True, np.random.default_rng(seed), line_noise=(-66, -54), gain_db=(-8, 0))
         np.testing.assert_allclose(both - audio_alone, alone, atol=1e-7)
 
 

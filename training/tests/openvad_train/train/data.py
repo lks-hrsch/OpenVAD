@@ -19,7 +19,7 @@ from openvad_train.train.line import apply_line
 
 
 FRAMES = 250
-LINE: dict[str, Any] = {"gain_db": (-8, 0), "line_noise": (-70, -59), "low_pass": (3300, 3500)}
+LINE: dict[str, Any] = {"gain_db": (-8, 0), "line_noise": (-66, -54), "low_pass": (3300, 3500)}
 
 
 def write_cache(folder: Path, split: str, rows: list[tuple[str, str, np.ndarray, np.ndarray]]) -> Path:

@@ -265,10 +265,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--packet-loss", action="store_true", help="add lost and concealed packets to the train audio")
-    # Lists, as `config.json` gives them back. The ranges bring the simulated calls close to CallHome.
+    # Lists, as `config.json` gives them back. The ranges bring the simulated calls close to CallHome. That of the noise
+    # holds in front of the narrowband step, which takes 3 dB off white noise with the upper half of the band.
     line = parser.add_argument_group("line of the simulated calls in the train audio, each drawn per sample")
     line.add_argument("--gain", action="store_const", const=[-8, 0], help="gain of -8 to 0 dB")
-    line.add_argument("--line-noise", action="store_const", const=[-70, -59], help="white noise of -70 to -59 dBFS")
+    line.add_argument("--line-noise", action="store_const", const=[-66, -54], help="white noise of -66 to -54 dBFS")
     line.add_argument("--low-pass", action="store_const", const=[3300, 3500], help="edge at 3.3 to 3.5 kHz, on half")
     parser.add_argument("--resume", action="store_true", help="continue the run; repeat its other arguments")
     parser.add_argument("--allow-dirty", action="store_true", help="run uncommitted code and save its changes")
