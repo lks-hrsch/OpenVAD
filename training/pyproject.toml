@@ -3,7 +3,7 @@ name = "openvad-train"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 license = "MPL-2.0"
-dependencies = ["numpy", "safetensors", "polars", "soundfile", "scipy", "openvad", "openvad-rs"]
+dependencies = ["numpy", "safetensors", "polars", "soundfile", "scipy", "torch", "openvad", "openvad-rs"]
 
 [dependency-groups]
 # The publish test loads the built set through Hugging Face; nothing in the package imports it.

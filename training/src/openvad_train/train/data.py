@@ -17,13 +17,13 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, Sampler
 
+from openvad.model import STRIDE
 from openvad_train.dataset.labels import SAMPLES_PER_FRAME
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
 from openvad_train.dataset.parquet_io import read_parquet
 
 
 SEGMENT = 64_000  # samples, 4 s
-STRIDE = 256  # samples per model frame; `openvad.model` is not in the tree yet
 _FRAMES = SEGMENT // STRIDE
 
 
