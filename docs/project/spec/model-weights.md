@@ -62,7 +62,7 @@ The smoother of `pcen` is the exception: it has no value yet and takes the energ
    - `pcen`: per-channel energy normalisation of the energies `F = 2^-16 M p` (the power over the squared sum of the window), per band with `s`, `alpha`, `delta` and `r` as `exp` of the tensors above:
      - `m = (1 - s) m + s F`, with the state `m` of the band; before the first frame of a stream `m = F` of that frame.
      - `x = (F / (1e-12 + m)^alpha + delta)^(1/r) - delta^(1/r)`.
-     - The limits `s <= 1`, `alpha <= 1` and `r >= 1` hold in the file: training projects onto them after every step, the forward pass does not clamp.
+     - Training projects onto `s <= 1`, `alpha <= 1` and `r >= 1` after every step; the forward pass does not clamp.
 3. For each convolution in turn, with its dilation `d` (`gru` and `lstm`: 1, 1; `conv`: 1, 2, 4, 8):
    `y[o] = max(0, bias[o] + sum over i, k of weight[o, i, k] * x[i, k])`, where `k = 0, 1, 2` are the inputs of this convolution `2d` and `d` strides back and the current one.
 4. Recurrence, if the backbone has one. `Wi`, `bi`, `Wh` and `bh` are the rows of the input and state tensors that belong to each gate; `*` is elementwise.

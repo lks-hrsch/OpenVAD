@@ -129,8 +129,9 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
 
     seed_all(args.seed)
     model = OpenVAD(args.representation, args.backbone).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.lr, total_steps=args.steps)
+    parameters, peaks = _parameter_groups(model, args.lr)
+    optimizer = torch.optim.AdamW(parameters, lr=args.lr, weight_decay=0.01)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, peaks, total_steps=args.steps)
     step, now = 0, datetime.now(UTC).isoformat(timespec="seconds")
     if args.resume:
         started = json.loads((folder / "config.json").read_text())
@@ -216,6 +217,18 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             break
 
 
+def _parameter_groups(model: OpenVAD, lr: float) -> tuple[list[dict], list[float]]:
+    """The groups of the optimiser and the peak rate of each.
+
+    PCEN's parameters have their own: ten times the rate of the rest, as notebook 07 trained them, and no weight decay,
+    which would pull s, alpha, delta and r towards 1.
+    """
+    if model.representation != "pcen":
+        return [{"params": list(model.parameters())}], [lr]
+    rest = [p for name, p in model.named_parameters() if not name.startswith("pcen.")]
+    return [{"params": rest}, {"params": list(model.pcen.parameters()), "weight_decay": 0.0}], [lr, 10 * lr]
+
+
 def _environment(device: str) -> dict:
     """What a resumed run should share with its start."""
     commit, dirty = git_state(REPO)
@@ -262,7 +275,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--name", required=True, help="the run folder")
     parser.add_argument("--steps", type=int, default=10_000)
     parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule")
+    parser.add_argument(
+        "--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule; PCEN takes ten times it"
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--representation", choices=REPRESENTATIONS, default="stft", help="the input of the model")
     parser.add_argument("--backbone", choices=BACKBONES, default="gru", help="what follows the first convolutions")
