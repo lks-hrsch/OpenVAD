@@ -54,7 +54,7 @@ The stream starts after silence: the samples before it are zeros, the first conv
 1. Frame: the last 256 samples of the stream before this stride, then the new 256, times the periodic Hann window `0.5 - 0.5 cos(2 pi n / 512)`. The window is not in the file.
    The window is evaluated in float64 and rounded once to float32.
 2. `x`, the input values of this frame, from the frame's discrete Fourier transform `X`:
-   - `stft`: `|X|` of the 257 bins, without scaling or compression.
+   - `stft`: `|X| / 16` of the 257 bins, without compression (owner, 2026-12-22, [ADR 0002](../adr/0002-safetensors-weights.md)).
    - `log_stft`: `ln(Re(X)^2 + Im(X)^2 + 1e-10)` of the 257 bins.
    - `log_mel`: `ln(M p + 1e-10)` with `p = Re(X)^2 + Im(X)^2` and the 40 x 257 mel bank `M` below.
 3. For each convolution in turn, with its dilation `d` (`gru` and `lstm`: 1, 1; `conv`: 1, 2, 4, 8):
@@ -75,11 +75,12 @@ The stream starts after silence: the samples before it are zeros, the first conv
 ## Mel bank
 
 40 triangles of height 1, equally wide on the HTK mel scale from 0 to 8 kHz. It is not in the file.
+The floor `1e-10` of the logarithms is the float32 nearest to it, added in float32.
 
 - `top = 2595 log10(1 + 8000 / 700)`; mel point `m_j = j * top / 41` for `j = 0 .. 40`, and `m_41 = top` exactly.
 - Corner `c_j = 700 (10^(m_j / 2595) - 1)` Hz; bin `b` lies at `f_b = 31.25 b` Hz, `b = 0 .. 256`.
 - `M[n, b] = max(0, min((f_b - c_n) / (c_{n+1} - c_n), (c_{n+2} - f_b) / (c_{n+2} - c_{n+1})))`.
-- Evaluated in float64 and rounded to float32 once. By that rounding `M[39, 256]` is about `3.5e-15`, not 0.
+- Evaluated in float64 and rounded to float32 once. `M[39, 256]` is defined as 0: in float64 the last bit of a `pow` would leave about `3.5e-15` there.
 
 ## Folding
 

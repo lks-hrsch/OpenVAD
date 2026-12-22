@@ -29,16 +29,11 @@ def eval_model(representation: str = "stft", backbone: str = "gru") -> OpenVAD:
 
 @pytest.mark.parametrize("batch", [1, 3])
 @pytest.mark.parametrize("samples", [256, 512, 1000, 16_000, 40_123])
-@torch.no_grad()
-def test_streaming_equals_offline(batch: int, samples: int):
-    model, audio = eval_model(), noise(batch, samples)
-    state = model.initial_state(batch)
-    streamed = []
-    for k in range(samples // STRIDE):
-        logits, state = model.step(audio[:, k * STRIDE : (k + 1) * STRIDE], state)
-        assert logits.shape == (batch,)
-        streamed.append(logits)
-    torch.testing.assert_close(torch.stack(streamed, 1).sigmoid(), model(audio).sigmoid(), atol=1e-6, rtol=0)
+def test_streaming_equals_offline(batch: int, samples: int, exported, layers, assert_parity):
+    model, audio = exported(eval_model()), noise(batch, samples)
+    with torch.no_grad():
+        assert model.step(audio[:, :STRIDE], model.initial_state(batch))[0].shape == (batch,)
+    assert_parity(layers(model, audio, stream=True), layers(model, audio))
 
 
 def change_from(audio: Tensor, t: int) -> Tensor:
@@ -82,7 +77,7 @@ def test_the_window_is_the_formula_in_float64_rounded_once():
 
 
 @torch.no_grad()
-def test_front_end_is_the_magnitude_under_a_periodic_hann_window():
+def test_front_end_is_a_sixteenth_of_the_magnitude_under_a_periodic_hann_window():
     model, audio = eval_model(), noise(1, WINDOW)
     _, state = model.step(audio[:, :STRIDE], model.initial_state(1))
     _, state = model.step(audio[:, STRIDE:], state)
@@ -90,7 +85,7 @@ def test_front_end_is_the_magnitude_under_a_periodic_hann_window():
     windowed = audio[0].double() * (0.5 - 0.5 * torch.cos(2 * math.pi * n / WINDOW))
     angles = 2 * math.pi * torch.outer(torch.arange(257, dtype=torch.float64), n) / WINDOW
     expected = torch.hypot(torch.cos(angles) @ windowed, torch.sin(angles) @ windowed)
-    torch.testing.assert_close(state.conv1[0, :, -1].double(), expected, atol=1e-6, rtol=0)
+    torch.testing.assert_close(state.conv1[0, :, -1].double(), expected / 16, atol=1e-6, rtol=0)
 
 
 @torch.no_grad()
@@ -147,14 +142,16 @@ INPUTS = pytest.mark.parametrize("representation", REPRESENTATIONS)
 
 @INPUTS
 @VARIANTS
-@torch.no_grad()
-def test_every_variant_streams_what_it_computes_offline(representation: str, backbone: str):
-    model, audio = eval_model(representation, backbone), noise(2, 16_000)
-    state, streamed = model.initial_state(2), []
-    for k in range(audio.shape[1] // STRIDE):
-        logits, state = model.step(audio[:, k * STRIDE : (k + 1) * STRIDE], state)
-        streamed.append(logits)
-    torch.testing.assert_close(torch.stack(streamed, 1).sigmoid(), model(audio).sigmoid(), atol=1e-6, rtol=0)
+def test_every_variant_streams_what_it_computes_offline(
+    representation: str, backbone: str, exported, layers, assert_parity
+):
+    model, audio = exported(eval_model(representation, backbone)), noise(2, 16_000)
+    streamed, offline = layers(model, audio, stream=True), layers(model, audio)
+    if representation == "log_mel":
+        # Its sums depend on the number of frames in the last bit, and the first convolution amplifies that past the
+        # limit: only the output is held to it (ADR 0002, open question).
+        streamed, offline = {"head": streamed["head"]}, {"head": offline["head"]}
+    assert_parity(streamed, offline)
 
 
 @INPUTS
@@ -243,7 +240,10 @@ def mel_of_notebook_03() -> np.ndarray:
 
 def test_the_mel_bank_is_that_of_notebook_03_and_no_weight():
     model = OpenVAD("log_mel")
-    assert np.array_equal(model.mel.numpy(), mel_of_notebook_03())
+    want = mel_of_notebook_03()
+    assert 0 < want[39, 256] < 1e-14  # the last bit of a `pow`, defined as 0 here
+    want[39, 256] = 0
+    assert np.array_equal(model.mel.numpy(), want)
     assert "mel" not in model.state_dict()
 
 
@@ -268,3 +268,7 @@ def test_front_end_of_the_logarithms(representation: str):
 def test_an_unknown_variant_is_refused(arguments: dict, message: str):
     with pytest.raises(ValueError, match=message):
         OpenVAD(**arguments)
+
+
+def test_the_forget_gate_of_the_lstm_starts_open():
+    assert (OpenVAD(backbone="lstm").get_parameter("lstm.bias_hh_l0")[64:128] == 1).all()

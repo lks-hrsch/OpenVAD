@@ -132,7 +132,7 @@ def test_a_run_writes_its_files(tmp_path: Path, cache: Path) -> None:
         "representation": "stft",
         "backbone": "gru",
     }
-    assert config["parameters"] == sum(p.numel() for p in run.OpenVAD().parameters())
+    assert config["parameters"] == 86_785  # folded, as in the exported file and notebook 08
     assert config["cache"] == {
         split: {
             "rows": 8,
@@ -296,7 +296,7 @@ def test_a_run_trains_the_representation_and_backbone_it_is_given(tmp_path: Path
     model = load_weights(folder / "model.safetensors")
     assert (model.representation, model.backbone) == ("log_mel", "conv")
     config = json.loads((stopped / "config.json").read_text())
-    assert config["parameters"] == sum(p.numel() for p in run.OpenVAD("log_mel", "conv").parameters())
+    assert config["parameters"] == sum(p.numel() for p in model.parameters())
 
 
 def test_packet_loss_changes_the_training_audio_only(tmp_path: Path) -> None:

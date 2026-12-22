@@ -3,7 +3,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""The model's weights as safetensors, in the format of docs/project/spec/model-weights.md."""
+"""The model's weights as safetensors, in the format of docs/project/spec/model-weights.md.
+
+The file holds weights only. The constants of the front end are the engine's to reproduce, among them the factor 1/16
+of the `stft` magnitude before the first layer.
+"""
 
 import copy
 import json
@@ -58,6 +62,11 @@ def load_weights(path: str | os.PathLike[str]) -> OpenVAD:
     model = _fold(OpenVAD(representation, backbone))
     model.load_state_dict(tensors)
     return model
+
+
+def parameter_count(model: OpenVAD) -> int:
+    """The parameters of the exported model, each batch normalisation folded into its convolution."""
+    return sum(p.numel() for p in _fold(model).parameters())
 
 
 def _fold(model: OpenVAD) -> OpenVAD:

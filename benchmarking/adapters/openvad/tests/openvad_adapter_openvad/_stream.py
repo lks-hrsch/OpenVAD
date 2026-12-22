@@ -24,7 +24,11 @@ SAMPLES = 20_100  # 78 strides and a tail of 132 samples
 def model(tmp_path_factory) -> OpenVAD:
     torch.manual_seed(0)
     path = tmp_path_factory.mktemp("weights") / "model.safetensors"
-    save_weights(OpenVAD(), path)
+    model = OpenVAD()
+    with torch.no_grad():
+        for _ in range(20):  # batch-normalisation statistics of such audio, or the output hardly moves
+            model(torch.from_numpy(noise().copy())[None])
+    save_weights(model, path)
     return load_weights(path)
 
 

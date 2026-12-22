@@ -16,7 +16,8 @@ WINDOW = 512
 STRIDE = 256
 BINS = WINDOW // 2 + 1
 MEL_BANDS = 40
-LOG_FLOOR = 1e-10  # silence in the logarithms is ln(LOG_FLOOR)
+STFT_SCALE = 1 / 16  # of the "stft" magnitude, before the first layer (owner, ADR 0002)
+LOG_FLOOR = 1e-10  # added in float32, so the nearest float32 to it; silence in the logarithms is its ln
 CHANNELS = 64
 KERNEL = 3
 
@@ -86,6 +87,8 @@ class OpenVAD(nn.Module):
             self.gru = nn.GRU(CHANNELS, CHANNELS, batch_first=True)
         elif backbone == "lstm":
             self.lstm = nn.LSTM(CHANNELS, CHANNELS, batch_first=True)
+            with torch.no_grad():  # an open forget gate at the start: PyTorch leaves it half open (notebook 08)
+                self.lstm.get_parameter("bias_hh_l0")[CHANNELS : 2 * CHANNELS] = 1
         self.head = nn.Linear(CHANNELS, 1)
 
     def convolutions(self) -> list[CausalConv]:
@@ -120,7 +123,7 @@ class OpenVAD(nn.Module):
     def _represent(self, spectrum: Tensor) -> Tensor:
         """Map an STFT `(batch, BINS, frames)` to the input of the first convolution."""
         if self.representation == "stft":
-            return spectrum.abs()
+            return spectrum.abs() * STFT_SCALE
         power = spectrum.real.square() + spectrum.imag.square()
         if self.representation == "log_mel":
             power = self.mel @ power
@@ -151,9 +154,11 @@ def _mel_bank() -> Tensor:
     """`(MEL_BANDS, BINS)`: triangles of height 1 that are equally wide on the HTK mel scale from 0 to 8 kHz."""
     top = 2595 * math.log10(1 + SAMPLE_RATE / 2 / 700)
     mels = torch.arange(MEL_BANDS + 2, dtype=torch.float64) * (top / (MEL_BANDS + 1))
-    mels[-1] = top  # as numpy.linspace: the weight of the 8 kHz bin depends on this last bit
+    mels[-1] = top  # as numpy.linspace, which the notebooks use
     corners = 700 * (10 ** (mels / 2595) - 1)
     frequencies = torch.arange(BINS, dtype=torch.float64) * (SAMPLE_RATE / WINDOW)
     low, centre, high = (corners[i : i + MEL_BANDS, None] for i in range(3))
     rise, fall = (frequencies - low) / (centre - low), (high - frequencies) / (high - centre)
-    return torch.minimum(rise, fall).clamp(min=0).float()
+    bank = torch.minimum(rise, fall).clamp(min=0)
+    bank[-1, -1] = 0  # 8 kHz is where the last triangle ends: the last bit of a `pow` leaves 3.5e-15 there
+    return bank.float()

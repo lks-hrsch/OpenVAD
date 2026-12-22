@@ -30,7 +30,7 @@ from torch import Tensor
 from torch.utils.data import DataLoader
 
 from openvad.model import BACKBONES, REPRESENTATIONS, OpenVAD
-from openvad.weights import save_weights
+from openvad.weights import parameter_count, save_weights
 from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
@@ -146,8 +146,7 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             step, _ = load_checkpoint(last, model, optimizer, scheduler)
         config = {**started, "resumed": [*started.get("resumed", []), {"step": step, "time": now, **environment}]}
     else:
-        parameters = sum(p.numel() for p in model.parameters())
-        config = {**config, "parameters": parameters, "time": now, **environment}
+        config = {**config, "parameters": parameter_count(model), "time": now, **environment}
     batches = EpochBatches(len(segments), args.batch_size, args.seed, args.steps, first_step=step)
     folder.mkdir(parents=True, exist_ok=True)
     if environment["dirty"]:
