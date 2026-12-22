@@ -82,6 +82,8 @@ Train-time packet loss (proposed):
 
 Train-time line settings (proposed): a training can add a gain, line noise and a low-pass in front of the narrowband step (`apply_line` in `openvad_train.train.line`). All three are off by default, and none touches `narrow_native`, validation or test. The gain applies to every other sample, also to a `wide` one that skips the narrowband step; line noise and low-pass apply only on the narrowband path. A gain without line noise turns more of a quiet background into digital silence in G.711, so the two belong together.
 
+Train-time loudness (proposed): a training can give every sample, `narrow_native` included, one gain drawn uniformly from -30 to 10 dB as the last step, clipped to full scale (`--loudness`, off by default, never in validation or test, also allowed with `--no-phone-line`). It stands for the level at which a device hands over the audio, so it does not pass G.711; `--gain` is the level inside the simulated call, in front of the narrowband step and on every sample but `narrow_native`.
+
 ### Tools
 
 - G.711 is a numpy lookup table in `training/`. The engine has no user for it, so it stays out of `openvad-core`, which ships in the wheel.
