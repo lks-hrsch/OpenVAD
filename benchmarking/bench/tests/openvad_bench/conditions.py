@@ -288,13 +288,12 @@ def test_the_digests_of_8k_and_tel_are_those_of_the_pinned_lines(monkeypatch, co
     assert condition_digest("base", condition) == expected
 
 
-def test_the_tel5_digest_adds_the_loss_files_the_rate_and_the_mean_burst():
+def test_the_tel5_digest_adds_the_loss_files_and_the_rate():
     write_manifest_stub("base")
     lines = [
         *pinned_lines("tel5", "A"),
         *(f"loss={name}:{sha256_of(path)}" for name, path in LOSS_SOURCES.items()),
         "loss_rate=0.05",
-        "mean_burst=2.0",
     ]
     assert condition_digest("base", "tel5") == hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
@@ -315,7 +314,6 @@ def _edit_loss_file(name):
     [
         *(pytest.param(_edit_loss_file(name), id=name) for name in LOSS_SOURCES),
         pytest.param(lambda mp, tp: mp.setattr(render_loss, "LOSS_RATE", 0.1), id="rate"),
-        pytest.param(lambda mp, tp: mp.setattr(packet_loss, "_MEAN_BURST", 3.0), id="mean burst"),
     ],
 )
 def test_a_change_of_the_loss_moves_the_tel5_digest_only(monkeypatch, tmp_path, change):

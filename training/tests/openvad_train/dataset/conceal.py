@@ -6,7 +6,7 @@
 import numpy as np
 import pytest
 
-from openvad_train.dataset.conceal import conceal
+from openvad_train.dataset.conceal import conceal, silent_frames
 
 
 RATES = pytest.mark.parametrize("rate", [8000, 16000])
@@ -237,3 +237,24 @@ def test_other_rates_raise(rate):
 def test_a_wrong_length_of_lost_raises(rate, n_lost):
     with pytest.raises(ValueError, match="6 packets"):
         conceal(noise(rate // 10 + 1), np.zeros(n_lost, bool), rate)
+
+
+@RATES
+@pytest.mark.parametrize(
+    ("lost_packets", "silent"),
+    [
+        (range(5, 8), []),  # 60 ms: the fill reaches zero as the gap ends
+        (range(5, 9), [16, 17]),
+        (range(5, 11), [16, 17, 18, 19, 20, 21]),
+        (range(2), [0, 1, 2, 3]),  # nothing received yet, so silence from the start
+        (range(16, 20), [38, 39]),
+        ([5, 6, 7, 9, 10, 11], []),  # one packet received between two gaps
+        (range(20), list(range(40))),
+        ([], []),
+    ],
+)
+def test_the_frames_silenced_by_concealment(rate, lost_packets, silent):
+    lost = losing(20, *lost_packets)
+    assert np.flatnonzero(silent_frames(lost)).tolist() == silent
+    frames = conceal(noise(rate * 2 // 5), lost, rate).reshape(40, -1)
+    assert np.flatnonzero((frames == 0).all(axis=1)).tolist() == silent

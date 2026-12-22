@@ -60,10 +60,21 @@ Train-time narrowband (owner, 2026-11-06):
 Train-time packet loss (proposed):
 
 - For training, the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
-- Packets are 20 ms. Half of the samples lose nothing; the others draw a loss rate from {1, 3, 5, 10, 20}% and lose packets in bursts of 2 on average (two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one). The share, the rates and the mean burst are placeholders until gateway logs or published figures are in.
+- Packets are 20 ms. The loss pattern is a two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one. Each sample draws its rate and its mean burst length (owner, 2026-12-22):
+
+  | Number | Value | Basis |
+  | --- | --- | --- |
+  | Samples without loss | 50% | measured: 49.5% of Skype calls lose at most 0.05% (Jiang et al. 2016), 44% of the video traces to homes lose nothing (Ellis et al. 2014) |
+  | Loss rates | 1, 3, 5, 10, 20% | design choice, covering the measured range |
+  | Their shares among the samples with loss | 35, 25, 20, 12, 8% | chosen so that 20% of all samples lose more than 3% and 10% more than 8%, as published for Google Duo (2020), late packets included; the split between 1 and 3% and between 10 and 20% is a design choice |
+  | Short bursts | 1.4 packets on average | measured: 1.37 in the Teams clips without a burst above 120 ms (Diener et al. 2022), about 1.4 (Ellis et al. 2014), 1.1 to 1.8 (Jiang and Schulzrinne 2000) |
+  | Long bursts | 4.5 packets on average | measured in a selected subset: 4.55 in the Teams clips with a burst above 320 ms (Diener et al. 2022) |
+  | Short against long | 90 to 10% of the samples with loss | design choice; that long bursts are rare is measured (99% of the bursts have at most 4 packets, Ellis et al. 2014) |
+
+  The sources are Internet calls, probes and video; no measurement of SIP trunks was found.
 - Loss sits on the last leg only: on the 8 kHz signal after G.711 and before interpolation for a sample on the narrowband path, on the 16 kHz signal for a `wide` sample that stays wideband. `narrow_native` samples are real calls and are not touched.
 - Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
-- The labels do not change ([0022](0022-frame-labels.md#channel-effects)).
+- Training, and only training, ignores the frames that concealment fills with silence, from 60 ms into a gap on and before the first received packet (owner, 2026-12-22). `apply_channel` returns them; every other concealed frame keeps its label ([0022](0022-frame-labels.md#channel-effects)).
 - Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)) (proposed).
 
 ### Tools
@@ -101,3 +112,11 @@ Train-time packet loss (proposed):
 - DTX and CNG: they need per-frame flags from the codec bitstream that are unverified through ffmpeg (proposed).
 - A real-channel test set recorded through the production SIP path.
 - Echo of the bot's prompt for barge-in.
+
+## References
+
+- Jiang et al. 2016, VIA: Improving Internet Telephony Call Quality Using Predictive Relay Selection: <https://www.cs.cmu.edu/~junchenj/via.pdf>; the 49.5% is read from its Figure 2b
+- Ellis et al. 2014, A two-level Markov model for packet loss in UDP/IP-based real-time video applications targeting residential users: <https://eprints.gla.ac.uk/95639/1/95639.pdf>; the mean burst is estimated from its Figure 3
+- Google 2020, Improving Audio Quality in Duo with WaveNetEQ: <https://research.google/blog/improving-audio-quality-in-duo-with-waveneteq/>
+- Diener et al. 2022, INTERSPEECH 2022 Audio Deep Packet Loss Concealment Challenge (arXiv 2204.05222); the burst lengths are computed from the loss flags of its blind set, which is stratified and so biased towards long bursts
+- Jiang and Schulzrinne 2000, Modeling of Packet Loss and Delay and Their Effect on Real-Time Multimedia Service Quality: <https://www.cs.columbia.edu/~hgs/papers/Jian0006_Modeling.pdf>

@@ -27,6 +27,17 @@ def test_the_rate_is_five_percent():
     assert np.mean(shares) == pytest.approx(0.05, rel=0.05)
 
 
+def test_a_file_draws_its_mean_burst_from_the_training_mixture():
+    bursts = []
+    for i in range(400):
+        lost = lost_packets(f"f/{i}", 60 * SECOND)
+        bursts.append(lost.sum() / np.count_nonzero(np.diff(lost, prepend=False) & lost))
+    long = np.array(bursts) > 2.5
+    assert long.mean() == pytest.approx(0.1, abs=0.04)
+    assert np.mean(np.array(bursts)[~long]) == pytest.approx(1.4, rel=0.05)
+    assert np.mean(np.array(bursts)[long]) == pytest.approx(4.5, rel=0.15)
+
+
 @pytest.mark.parametrize(("n_samples", "n_packets"), [(1, 1), (320, 1), (321, 2), (639, 2), (640, 2), (641, 3)])
 def test_a_last_partial_packet_counts(n_samples, n_packets):
     assert len(lost_packets("f/1", n_samples)) == n_packets

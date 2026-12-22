@@ -528,7 +528,7 @@ Stored codec leg:
 
 ### Train-time narrowband
 
-Training calls `apply_channel` (`dataset/packet_loss.py`), which is the step below with packet loss and concealment; validation and test call the step below alone ([ADR 0021](../adr/0021-telephone-channel-simulation.md), proposed).
+Training calls `apply_channel` (`dataset/packet_loss.py`), which is the step below with packet loss and concealment and also returns the frames that training ignores; validation and test call the step below alone ([ADR 0021](../adr/0021-telephone-channel-simulation.md), proposed).
 
 `dataset/narrowband.py` provides `apply_narrowband(audio, band, rng, p_narrow=0.35) -> audio` (owner, 2026-11-06):
 
