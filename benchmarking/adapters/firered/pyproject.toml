@@ -7,7 +7,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "openvad-bench-driver",
     "fireredvad==0.0.2",
-    "torch==2.11.0",
+    "torch==2.13.0",
 ]
 
 [build-system]
