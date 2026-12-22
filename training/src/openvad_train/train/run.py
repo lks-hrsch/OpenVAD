@@ -29,7 +29,7 @@ from scipy.stats import rankdata
 from torch import Tensor
 from torch.utils.data import DataLoader
 
-from openvad.model import OpenVAD
+from openvad.model import BACKBONES, REPRESENTATIONS, OpenVAD
 from openvad.weights import save_weights
 from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
@@ -113,6 +113,8 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             "batch_size": args.batch_size,
             "lr": args.lr,
             "seed": args.seed,
+            "representation": args.representation,
+            "backbone": args.backbone,
             **({"packet_loss": True} if args.packet_loss else {}),  # only when on: runs from before it stay resumable
         },
         "cache": {
@@ -126,7 +128,7 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     }
 
     seed_all(args.seed)
-    model = OpenVAD().to(device)
+    model = OpenVAD(args.representation, args.backbone).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.lr, total_steps=args.steps)
     step, now = 0, datetime.now(UTC).isoformat(timespec="seconds")
@@ -144,7 +146,8 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             step, _ = load_checkpoint(last, model, optimizer, scheduler)
         config = {**started, "resumed": [*started.get("resumed", []), {"step": step, "time": now, **environment}]}
     else:
-        config = {**config, "time": now, **environment}
+        parameters = sum(p.numel() for p in model.parameters())
+        config = {**config, "parameters": parameters, "time": now, **environment}
     batches = EpochBatches(len(segments), args.batch_size, args.seed, args.steps, first_step=step)
     folder.mkdir(parents=True, exist_ok=True)
     if environment["dirty"]:
@@ -262,6 +265,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--representation", choices=REPRESENTATIONS, default="stft", help="the input of the model")
+    parser.add_argument("--backbone", choices=BACKBONES, default="gru", help="what follows the first convolutions")
     parser.add_argument("--packet-loss", action="store_true", help="add lost and concealed packets to the train audio")
     parser.add_argument("--resume", action="store_true", help="continue the run; repeat its other arguments")
     parser.add_argument("--allow-dirty", action="store_true", help="run uncommitted code and save its changes")

@@ -13,7 +13,7 @@ from safetensors.torch import load_file, save_file
 from torch import Tensor
 
 from openvad import weights
-from openvad.model import STRIDE, OpenVAD
+from openvad.model import BACKBONES, REPRESENTATIONS, STRIDE, OpenVAD
 from openvad.weights import load_weights, save_weights
 
 
@@ -30,7 +30,14 @@ SHAPES = {
     "head.weight": (1, 64),
     "head.bias": (1,),
 }
-METADATA = {"format_version": "1", "window": "512", "stride": "256", "sample_rate": "16000"}
+METADATA = {
+    "format_version": "1",
+    "window": "512",
+    "stride": "256",
+    "sample_rate": "16000",
+    "representation": "stft",
+    "backbone": "gru",
+}
 
 
 def trained_model() -> OpenVAD:
@@ -146,6 +153,14 @@ def without_metadata(tensors: dict[str, Tensor], metadata: dict[str, str]):
     metadata.clear()
 
 
+def with_an_unknown_backbone(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    metadata["backbone"] = "mamba"
+
+
+def with_the_backbone_of_another_file(tensors: dict[str, Tensor], metadata: dict[str, str]):
+    metadata["backbone"] = "lstm"
+
+
 @pytest.mark.parametrize(
     ("change", "error", "message"),
     [
@@ -156,6 +171,8 @@ def without_metadata(tensors: dict[str, Tensor], metadata: dict[str, str]):
         (with_another_version, ValueError, r"metadata is .*'format_version': '2'"),
         (with_another_stride, ValueError, r"metadata is .*'stride': '128'"),
         (without_metadata, ValueError, r"metadata is (None|\{\}),"),
+        (with_an_unknown_backbone, ValueError, r"backbone .*'mamba'"),
+        (with_the_backbone_of_another_file, RuntimeError, r"Missing key.*lstm\."),
     ],
 )
 def test_load_rejects_a_file_outside_the_format(
@@ -171,3 +188,53 @@ def test_load_rejects_a_file_outside_the_format(
     save_file(tensors, path, metadata)
     with pytest.raises(error, match=message):
         load_weights(path)
+
+
+@pytest.mark.parametrize("representation", REPRESENTATIONS)
+@pytest.mark.parametrize("backbone", BACKBONES)
+def test_every_variant_is_saved_and_loaded(tmp_path: Path, representation: str, backbone: str):
+    torch.manual_seed(0)
+    model = OpenVAD(representation, backbone)
+    audio = 0.1 * torch.randn(2, 16_000)
+    with torch.no_grad():
+        model(audio)  # running statistics that are not the defaults
+    save_weights(model, tmp_path / "w.safetensors")
+    loaded = load_weights(tmp_path / "w.safetensors")
+    assert (loaded.representation, loaded.backbone) == (representation, backbone)
+    with safe_open(tmp_path / "w.safetensors", framework="pt") as file:
+        assert file.metadata() == {**METADATA, "representation": representation, "backbone": backbone}
+    with torch.no_grad():
+        torch.testing.assert_close(loaded(audio).sigmoid(), model.eval()(audio).sigmoid(), atol=1e-6, rtol=0)
+
+
+# Parameters and float32 state bytes of the three backbones on 257 bins, as counted by notebook 08.
+@pytest.mark.parametrize(
+    ("backbone", "parameters", "state_bytes"), [("conv", 86_529, 10_248), ("gru", 86_785, 3848), ("lstm", 95_105, 4104)]
+)
+def test_each_backbone_has_the_counts_of_notebook_08(tmp_path: Path, backbone: str, parameters: int, state_bytes: int):
+    save_weights(OpenVAD(backbone=backbone), tmp_path / "w.safetensors")
+    model = load_weights(tmp_path / "w.safetensors")
+    assert sum(p.numel() for p in model.parameters()) == parameters
+    assert sum(t.nbytes for t in model.initial_state(1)) == state_bytes
+
+
+@pytest.mark.parametrize(
+    ("backbone", "shapes"),
+    [
+        (
+            "conv",
+            {f"conv{i}.conv.weight": (64, 257 if i == 1 else 64, 3) for i in range(1, 5)}
+            | {f"conv{i}.conv.bias": (64,) for i in range(1, 5)}
+            | {"head.weight": (1, 64), "head.bias": (1,)},
+        ),
+        (
+            "lstm",
+            {name: shape for name, shape in SHAPES.items() if not name.startswith("gru.")}
+            | {"lstm.weight_ih_l0": (256, 64), "lstm.weight_hh_l0": (256, 64)}
+            | {"lstm.bias_ih_l0": (256,), "lstm.bias_hh_l0": (256,)},
+        ),
+    ],
+)
+def test_file_of_another_backbone_holds_the_documented_tensors(tmp_path: Path, backbone: str, shapes: dict):
+    save_weights(OpenVAD(backbone=backbone), tmp_path / "w.safetensors")
+    assert {name: tuple(t.shape) for name, t in load_file(tmp_path / "w.safetensors").items()} == shapes
