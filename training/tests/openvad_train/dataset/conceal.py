@@ -85,17 +85,13 @@ def test_output_depends_on_no_later_sample(rate):
         assert conceal(later, lost, rate)[:t].tobytes() == out[:t].tobytes()
 
 
-@RATES
 @pytest.mark.parametrize(
-    ("freq", "lost", "tolerance"),
+    ("rate", "freq", "lost", "tolerance"),
     [
-        (100, (6,), 1e-5),
-        (100, (1,), 1e-5),
-        (100, (0, 2), 1e-5),
-        (100, (4, 6), 1e-5),
-        (180, (6,), 0.04),
-        (180, (1,), 0.04),
-        (180, (4, 6), 0.3),
+        *((rate, 100, lost, 1e-5) for rate in (8000, 16000) for lost in ((6,), (1,), (0, 2), (4, 6))),
+        *((rate, 180, lost, 0.04) for rate in (8000, 16000) for lost in ((6,), (1,))),
+        (8000, 180, (4, 6), 0.3),
+        (16000, 180, (4, 6), 0.04),
     ],
 )
 def test_a_harmonic_tone_continues_for_10_ms(rate, freq, lost, tolerance):
@@ -157,6 +153,28 @@ def test_the_joins_are_continuous(rate):
     steps = np.abs(np.diff(out))
     joins = 2 * packet - 1 + np.arange(2) * (rate // 100)
     assert steps[joins].max() < 1.1 * np.abs(np.diff(x[: 2 * packet])).max()
+
+
+@RATES
+@pytest.mark.parametrize(
+    ("sound", "onset_ms", "decay_ms"), [("noise", 80, np.inf), ("unvoiced burst", 20, np.inf), ("plosive", 10, 10)]
+)
+def test_a_gap_is_never_louder_than_the_period_it_repeats(rate, sound, onset_ms, decay_ms):
+    # Near silence, then a sound that sets in `onset_ms` before the gap; its join is as rough as noise gets.
+    ms, begin = rate // 1000, 4 * (rate // 50)
+    since_ms = np.arange(rate // 10) / ms - (80 - onset_ms)
+    envelope = np.where(since_ms < 0, 0.01, np.exp(-np.maximum(since_ms, 0) / decay_ms))
+    for seed in range(20):
+        x = noise(rate // 10 + 1, seed)
+        x = ((x[1:] if sound == "noise" else np.diff(x)) * envelope).astype(np.float32)
+        out = conceal(x, losing(5, 4), rate)
+        # Past its blended quarter the gap is a copy of the period, which shows its length.
+        period = next(
+            p
+            for p in range(5 * ms, 15 * ms + 1)
+            if np.array_equal(out[begin + p // 4 : begin + 5 * ms], x[begin - p + p // 4 : begin - p + 5 * ms])
+        )
+        assert np.abs(out[begin:]).max() <= np.abs(x[begin - period : begin]).max()
 
 
 @RATES

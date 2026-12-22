@@ -37,8 +37,11 @@ def _next_period(history: np.ndarray, ms: int) -> np.ndarray:
     # The cycle starts where the sample one period ago went on, off by `step` from the last one. Every repetition
     # ends on that same last sample, so this one blend also closes the joins between repetitions.
     step = history[-1] - history[-period - 1]
+    lo, hi = cycle.min(), cycle.max()
     cycle[:quarter] += step * np.arange(quarter, 0, -1) / (quarter + 1)
-    return cycle
+    # The blend of a rough join can pass the peak of what it blends. The last sample is within these limits, so the
+    # clipped cycle still continues it.
+    return np.clip(cycle, lo, hi)
 
 
 def conceal(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> np.ndarray:
