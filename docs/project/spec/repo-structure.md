@@ -37,7 +37,8 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 - `training/src/openvad_train/sources/<source>/`: one package per data source, its fetcher `fetch.py` (`just fetch <dataset>`) and, for the speech corpora, its adapter `adapter.py`; `sources/audio.py` and `sources/noise_frames.py` are shared by several sources.
 - `training/src/openvad_train/`: `fetch.py` (the fetch command line) and `raw.py` (paths, downloads, manifests and locks shared by the fetchers and the pipeline).
 - `training/src/openvad_train/dataset/`: the construction pipeline, one module per stage (`just dataset <stage>`); the stages are listed in [data/README.md](../../../data/README.md).
-- `training/src/openvad_train/`: `export_smoke.py` (the parity fixture), `export_docs.py` (`just docs-generated`) and `design_resampler.py`.
+- `training/src/openvad_train/`: `export_smoke.py` (the parity fixture), `export_docs.py` (`just docs-generated`), `notebook_clips.py` and `notebook_score.py` (the clips and the score of the concept notebooks), `notebook_outputs.py` (the notebook output check) and `design_resampler.py`.
+- `training/notebooks/`: concept notebooks, committed without outputs (they hold dataset audio; a pre-commit hook and `just check` refuse them) and executed into `$OPENVAD_DATA_DIR/notebooks` by `just notebooks`.
 - `training/tests/openvad_train/` mirrors `training/src/openvad_train/` file by file; helpers shared across test files live in `training/tests/support/`. No `__init__.py` under a tests tree.
 
 ## Benchmarking
