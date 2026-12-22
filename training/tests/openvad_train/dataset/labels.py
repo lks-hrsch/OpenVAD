@@ -3,10 +3,29 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from itertools import pairwise
+
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from openvad_train.dataset.labels import apply_gap_rule, rasterise, speech_ratio
+
+
+PROPERTY = settings(derandomize=True, database=None, deadline=None, max_examples=500)
+# Around a clip of up to 40 ms: out of range on both sides, unsorted, overlapping, touching, empty and reversed.
+INTERVALS = st.lists(
+    st.tuples(st.integers(-20, 50), st.integers(-3, 20)).map(lambda w: (w[0], w[0] + w[1])), max_size=4
+)
+# Often a clip that ends about half way into its last frame, where a single sample can decide the label.
+N_SAMPLES = st.integers(0, 640) | st.builds(
+    lambda frames, tail: 160 * frames + tail, st.integers(0, 3), st.integers(79, 97)
+)
+
+
+def covers(intervals: list[tuple[int, int]], ms: int) -> bool:
+    return any(start <= ms < end for start, end in intervals)
 
 
 def test_gap_shorter_than_g_is_speech():
@@ -24,6 +43,19 @@ def test_gap_rule_sorts_and_merges_overlaps():
 def test_gap_rule_drops_empty_intervals_and_accepts_empty_input():
     assert apply_gap_rule([(100, 100), (300, 200)], 200) == []
     assert apply_gap_rule([], 200) == []
+
+
+@PROPERTY
+@given(INTERVALS, st.integers(0, 20))
+def test_the_gap_rule_is_the_union_with_every_gap_shorter_than_g_filled(words, gap_ms):
+    filled = {ms for start, end in words for ms in range(start, end)}
+    for left, right in pairwise(sorted(filled)):
+        if right - left - 1 < gap_ms:
+            filled.update(range(left, right))
+    merged = apply_gap_rule(words, gap_ms)
+    assert {ms for start, end in merged for ms in range(start, end)} == filled
+    assert all(start < end for start, end in merged)
+    assert all(right[0] - left[1] >= gap_ms for left, right in pairwise(merged))
 
 
 def test_rasterise_grid():
@@ -105,6 +137,20 @@ def test_interval_past_duration_does_not_cover_the_rounded_up_tail():
     assert rasterise([(490, 600)], [], 7936)[49] == 1
 
 
+@PROPERTY
+@given(INTERVALS, INTERVALS, N_SAMPLES, st.integers(-20, 20))
+def test_rasterise_is_its_definition_per_millisecond(speech, mask, n_samples, shift_ms):
+    expected = []
+    for frame in range(round(n_samples / 160)):
+        # A millisecond is audio if a sample lies in it, and it is looked up where it was before the shift.
+        audio = [ms - shift_ms for ms in range(10 * frame, 10 * frame + 10) if 16 * ms < n_samples]
+        if any(covers(mask, ms) for ms in audio):
+            expected.append(2)
+        else:
+            expected.append(int(sum(covers(speech, ms) for ms in audio) > 5))
+    assert rasterise(speech, mask, n_samples, shift_ms).tolist() == expected
+
+
 @pytest.mark.parametrize(
     ("function", "args"),
     [
@@ -131,3 +177,9 @@ def test_speech_ratio_clips_and_handles_empty():
     assert speech_ratio([(-50, 50), (950, 2000)], 1000) == pytest.approx(0.1)
     assert speech_ratio([], 1000) == 0.0
     assert speech_ratio([], 0) == 0.0
+
+
+@PROPERTY
+@given(INTERVALS, st.integers(1, 40))
+def test_speech_ratio_is_the_covered_share_of_the_clip(words, duration_ms):
+    assert speech_ratio(words, duration_ms) == sum(covers(words, ms) for ms in range(duration_ms)) / duration_ms

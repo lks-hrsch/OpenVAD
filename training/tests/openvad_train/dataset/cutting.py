@@ -3,14 +3,44 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from itertools import pairwise
+from itertools import accumulate, pairwise
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from openvad_train.dataset.cutting import Chunk, cut_long, rebase, split_over
 from openvad_train.dataset.labels import apply_gap_rule
 from openvad_train.dataset.schema import Timing
 from synthetic_support import words
+
+
+PROPERTY = settings(derandomize=True, database=None, deadline=None, max_examples=500)
+
+
+def word_lists(
+    gaps: st.SearchStrategy[int], lengths: st.SearchStrategy[int]
+) -> st.SearchStrategy[list[tuple[int, int]]]:
+    """One to 30 words in order that never overlap; the first gap is the silence before the first word."""
+
+    def lay_out(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        ends = list(accumulate(gap + length for gap, length in pairs))
+        return [(end - length, end) for end, (_, length) in zip(ends, pairs, strict=True)]
+
+    return st.lists(st.tuples(gaps, lengths), min_size=1, max_size=30).map(lay_out)
+
+
+# Both sides of G = 200 ms, of the 1 s floor and of the 6.6 s budget.
+CUT_LONG_WORDS = word_lists(
+    st.sampled_from([0, 199, 200, 201]) | st.integers(0, 25_000),
+    st.sampled_from([999, 1000, 6599, 6600, 6601]) | st.integers(1, 2000),
+)
+# Both sides of the 30 s limit, where a first word or silence of that length puts an edge.
+SPLIT_OVER_WORDS = word_lists(
+    st.sampled_from([0, 199, 200, 201, 29_999, 30_000, 30_001]) | st.integers(0, 90_000),
+    st.sampled_from([29_999, 30_000, 30_001]) | st.integers(1, 40_000),
+)
+TAILS = st.none() | st.sampled_from([0, 499, 500, 501, 999, 1000]) | st.integers(0, 90_000)
 
 
 def timing(speech, mask=()) -> Timing:
@@ -141,6 +171,57 @@ def test_unsorted_and_overlapping_words_count_once():
     assert speech_in(chunks[0], t) == 2000
 
 
+def words_in(chunk: Chunk, speech: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    return [(s, e) for s, e in speech if chunk.start_ms <= s and e <= chunk.end_ms]
+
+
+@PROPERTY
+@given(CUT_LONG_WORDS)
+def test_cut_long_chunks_are_disjoint_and_hold_every_word_whole_with_half_of_g_or_a_shared_cut_beside_it(speech):
+    chunks = cut_long(timing(speech))
+    held = [words_in(c, speech) for c in chunks]
+    assert all(held)
+    assert [w for inside in held for w in inside] == speech
+    assert all(left.end_ms <= right.start_ms for left, right in pairwise(chunks))
+    edges = [max(0, speech[0][0] - 100)]
+    for left, right in pairwise(held):
+        last, first = left[-1][1], right[0][0]
+        # Only a budget cut falls into a gap of up to G; both chunks end at its midpoint.
+        edges += [(last + first) // 2] * 2 if first - last <= 200 else [last + 100, first - 100]
+    assert [edge for c in chunks for edge in c] == [*edges, speech[-1][1] + 100]
+
+
+@PROPERTY
+@given(CUT_LONG_WORDS)
+def test_cut_long_puts_at_most_the_budget_of_speech_in_a_chunk_of_several_words(speech):
+    for chunk in cut_long(timing(speech)):
+        held = words_in(chunk, speech)
+        assert len(held) == 1 or sum(e - s for s, e in held) <= 6600
+
+
+@pytest.mark.parametrize(
+    ("speech", "edges"),
+    [
+        pytest.param([(1000, 4300), (5000, 8300)], [(900, 8400)], id="runs-of-6.6-s-of-speech-are-one-chunk"),
+        pytest.param([(1000, 4300), (5000, 8301)], [(900, 4400), (4900, 8401)], id="runs-of-one-ms-more-are-two"),
+        pytest.param(
+            [(0, 3300), (3400, 6700), (6800, 8000)],
+            [(0, 6750), (6750, 8100)],
+            id="words-of-6.6-s-of-speech-are-one-piece",
+        ),
+        pytest.param(
+            [(0, 3300), (3400, 6701), (6800, 8000)], [(0, 3350), (3350, 8100)], id="words-of-one-ms-more-are-two"
+        ),
+        pytest.param([(1000, 2000), (19_800, 20_800)], [(900, 20_900)], id="a-span-of-20-s-is-one-chunk"),
+        pytest.param(
+            [(1000, 2000), (19_801, 20_801)], [(900, 2100), (19_701, 20_901)], id="a-span-of-one-ms-more-is-two"
+        ),
+    ],
+)
+def test_cut_long_fills_a_chunk_up_to_exactly_its_limits(speech, edges):
+    assert cut_long(timing(speech)) == [Chunk(*edge) for edge in edges]
+
+
 def test_rebase_cuts_at_the_bounds_and_counts_from_the_start():
     assert rebase([(0, 100), (150, 250), (400, 500)], 100, 200) == [(50, 100)]
     assert rebase([(90, 110)], 100, 200) == [(0, 10)]
@@ -239,3 +320,30 @@ def test_split_over_does_not_leave_a_last_piece_under_one_second():
 )
 def test_split_over_keeps_the_limit_at_the_edges_of_a_silence(speech, end_ms, edges):
     assert split_over(timing(speech), end_ms=end_ms) == [Chunk(s, e) for s, e in pairwise(edges)]
+
+
+def test_split_over_keeps_a_clip_of_exactly_the_limit_whole():
+    speech = [(0, 10_000), (20_000, 25_000)]
+    assert split_over(timing(speech), end_ms=30_000) == [Chunk(0, 30_000)]
+    assert split_over(timing(speech), end_ms=30_001) == [Chunk(0, 15_000), Chunk(15_000, 30_001)]
+
+
+@PROPERTY
+@given(SPLIT_OVER_WORDS, TAILS)
+def test_split_over_tiles_the_timeline_and_holds_every_word_whole(speech, tail):
+    end = speech[-1][1] + (tail or 0)
+    chunks = split_over(timing(speech), end_ms=None if tail is None else end)
+    assert all(c.start_ms < c.end_ms for c in chunks)
+    assert [c.start_ms for c in chunks] == [0, *(c.end_ms for c in chunks[:-1])]
+    assert chunks[-1].end_ms == end
+    assert [w for c in chunks for w in words_in(c, speech)] == speech
+
+
+@PROPERTY
+@given(SPLIT_OVER_WORDS, TAILS)
+def test_split_over_passes_the_limit_only_for_a_word_across_it_or_a_last_piece_under_a_second(speech, tail):
+    chunks = split_over(timing(speech), end_ms=None if tail is None else speech[-1][1] + tail)
+    for chunk in chunks:
+        limit = chunk.start_ms + 30_000
+        latest = next((e + 500 for s, e in speech if s < limit < e), limit)
+        assert chunk.end_ms <= latest + (999 if chunk is chunks[-1] else 0)
