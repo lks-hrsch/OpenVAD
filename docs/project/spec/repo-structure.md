@@ -37,7 +37,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 - `training/src/openvad_train/sources/<source>/`: one package per data source, its fetcher `fetch.py` (`just fetch <dataset>`) and, for the speech corpora, its adapter `adapter.py`; `sources/audio.py` and `sources/noise_frames.py` are shared by several sources.
 - `training/src/openvad_train/`: `fetch.py` (the fetch command line) and `raw.py` (paths, downloads, manifests and locks shared by the fetchers and the pipeline).
 - `training/src/openvad_train/dataset/`: the construction pipeline, one module per stage (`just dataset <stage>`); the stages are listed in [data/README.md](../../../data/README.md).
-- `training/src/openvad_train/train/`: the training run, `cache.py` (the local training cache, `just train-cache`), `data.py` (batches from it), `step.py` (loss, update and checkpoints) and `run.py` (`just train`).
+- `training/src/openvad_train/train/`: the training run, `cache.py` (the local training cache, `just train-cache`), `data.py` (batches from it), `line.py` (optional line settings of the simulated calls), `step.py` (loss, update and checkpoints) and `run.py` (`just train`).
 - `training/src/openvad_train/`: `export_smoke.py` (the parity fixture), `export_docs.py` (`just docs-generated`) and `design_resampler.py`.
 - `training/tests/openvad_train/` mirrors `training/src/openvad_train/` file by file; helpers shared across test files live in `training/tests/support/`. No `__init__.py` under a tests tree.
 
