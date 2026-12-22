@@ -27,16 +27,16 @@ PACKET_MS = 20
 _P_LOSSLESS = 0.5
 _RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
 _RATE_SHARES = (0.35, 0.25, 0.20, 0.12, 0.08)  # of the calls that lose packets
-_P_SHORT_BURST = 0.9
 LONGEST_BURST = 50  # packets, 1 s
 BURSTS_FILE = Path(__file__).with_name("packet_loss_bursts.json")
 
 
 @cache
-def _bursts() -> dict[float, tuple[float, float]]:
-    """The mean short and long burst in packets of each of the `_RATES`, from `packet_loss_bursts.json`."""
+def _bursts() -> dict[float, tuple[float, float, float]]:
+    """For each of the `_RATES` the share of calls with short bursts and the mean short and long burst in packets, from
+    `packet_loss_bursts.json`."""
     fits = json.loads(BURSTS_FILE.read_text(encoding="utf-8"))["rates"]
-    return {float(rate): (fit["short"], fit["long"]) for rate, fit in fits.items()}
+    return {float(rate): (fit["short_share"], fit["short"], fit["long"]) for rate, fit in fits.items()}
 
 
 def burst_loss(
@@ -67,9 +67,9 @@ def burst_loss(
 
 
 def draw_mean_burst(rate: float, rng: np.random.Generator) -> float:
-    """The mean burst length of one call at one of the `_RATES`: short in 90 % of them, long in the others. One draw."""
-    short, long = _bursts()[rate]
-    return short if rng.random() < _P_SHORT_BURST else long
+    """The mean burst length of one call at one of the `_RATES`: one draw picks the short or the long kind."""
+    short_share, short, long = _bursts()[rate]
+    return short if rng.random() < short_share else long
 
 
 def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:

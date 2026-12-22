@@ -106,9 +106,9 @@ def test_the_second_draw_picks_the_rate_by_the_shares(pick, rate):
 
 
 @pytest.mark.parametrize(("pick", "rate"), list(zip(PICKS[::2], RATES, strict=True)))
-@pytest.mark.parametrize(("draw", "kind"), [(0.0, "short"), (0.8999, "short"), (0.9, "long"), (0.9999, "long")])
-def test_one_draw_picks_the_mean_burst_of_the_rate(pick, rate, draw, kind):
-    mean_burst = FITS[str(rate)][kind]
+@pytest.mark.parametrize(("past_the_share", "kind"), [(-0.5, "short"), (-1e-9, "short"), (0.0, "long"), (0.3, "long")])
+def test_one_draw_picks_the_mean_burst_of_the_rate(pick, rate, past_the_share, kind):
+    mean_burst, draw = FITS[str(rate)][kind], FITS[str(rate)]["short_share"] + past_the_share
     assert draw_mean_burst(rate, fixed(draw)) == mean_burst
     # `draw_loss` takes it third: after a lost packet the next one is lost when its draw is below 1 - 1 / mean_burst.
     stay = 1 - 1 / mean_burst
@@ -126,11 +126,11 @@ def test_a_burst_ends_after_one_second():
     assert burst_lengths(lost).tolist() == [50, 50, 50, 47]
 
 
-def test_a_mean_burst_is_short_in_nine_of_ten_calls():
+def test_the_mean_bursts_are_drawn_by_their_fitted_shares():
     g = rng()
     bursts = [draw_mean_burst(0.05, g) for _ in range(5000)]
-    assert bursts.count(FITS["0.05"]["short"]) / len(bursts) == pytest.approx(0.9, abs=0.02)
-    assert bursts.count(FITS["0.05"]["long"]) / len(bursts) == pytest.approx(0.1, abs=0.02)
+    assert bursts.count(FITS["0.05"]["short"]) / len(bursts) == pytest.approx(FITS["0.05"]["short_share"], abs=0.02)
+    assert set(bursts) == {FITS["0.05"]["short"], FITS["0.05"]["long"]}
 
 
 def test_draw_loss_is_lossless_half_the_time_and_otherwise_draws_the_rates_and_bursts_by_their_shares():
@@ -145,7 +145,8 @@ def test_draw_loss_is_lossless_half_the_time_and_otherwise_draws_the_rates_and_b
     assert [shares[nearest == i].mean() for i in range(len(RATES))] == pytest.approx(RATES, rel=0.1)
     between = np.array([(FITS[str(rate)]["short"] + FITS[str(rate)]["long"]) / 2 for rate in RATES])
     long = np.array([burst_lengths(lost).mean() for lost in lossy]) > between[nearest]
-    assert long.mean() == pytest.approx(0.1, abs=0.04)
+    long_share = sum(s * (1 - FITS[str(rate)]["short_share"]) for s, rate in zip(SHARES, RATES, strict=True))
+    assert long.mean() == pytest.approx(long_share, abs=0.05)
     assert long[nearest <= 1].any()
     assert long[nearest > 1].any()
 

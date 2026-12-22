@@ -109,12 +109,11 @@ def _placeholders(cfg: BuildConfig) -> dict[str, tuple[str, str]]:
             "ADR 0021: a design choice with the shares of the lossy samples (owner, 2026-12-22)",
         ),
         "loss_bursts": (
-            ", ".join(f"{r:.0%}: {short} or {long}" for r, (short, long) in packet_loss._bursts().items()),
-            "ADR 0021: mean bursts in packets, fitted to the 2022 PLC Challenge training traces (packet_loss_fit.py)",
-        ),
-        "p_short_burst": (
-            str(packet_loss._P_SHORT_BURST),
-            "ADR 0021: a placeholder, the share of lossy samples with short bursts; no measurement was found",
+            ", ".join(
+                f"{r:.0%}: {short} ({share:.0%}) or {long}" for r, (share, short, long) in packet_loss._bursts().items()
+            ),
+            "ADR 0021: mean short (with their share) and long bursts in packets, fitted to the training traces of the"
+            " 2022 PLC Challenge (packet_loss_fit.py)",
         ),
         "callhome_16khz": (
             f"16 kHz file, band {callhome.BAND}",

@@ -140,8 +140,6 @@ def fit_bin(lost: np.ndarray, rng: np.random.Generator) -> dict:
         "one_chain": log_likelihood(unseen, one).mean(),
         "gilbert_elliott": log_likelihood(unseen, bad, p_lost).mean(),
         "two_chains": two(share, short, long).mean(),
-        "two_chains_at_90_10": two(0.9, short, long).mean(),
-        "two_chains_1.4_4.5_at_90_10": two(0.9, 1.4, 4.5).mean(),
     }
     rates = unseen.mean(1).tolist()
     drawn = {
@@ -158,9 +156,9 @@ def fit_bin(lost: np.ndarray, rng: np.random.Generator) -> dict:
     print("  held-out log-likelihood per clip:", ", ".join(f"{k} {v:.2f}" for k, v in held_out.items()))
     share, short, long = fit_two(lost)
     return {
+        "short_share": round(share, 2),
         "short": round(short, 2),
         "long": round(long, 2),
-        "short_share_in_archive": round(share, 2),
         "clips": len(lost),
         "held_out_log_likelihood": {name: round(float(value), 2) for name, value in held_out.items()},
     }
@@ -183,9 +181,9 @@ def main(archive: Path) -> None:
                 "clips_fitted": sum(fit["clips"] for fit in fits.values()),
                 "fit": "openvad_train.dataset.packet_loss_fit: per bin of the clips' loss rate two kinds of clips, each"
                 " a two-state chain; short and long are the mean bursts in packets",
-                "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so the shares of"
-                " the two kinds say nothing about calls and the means inherit the strata; at rates of 0.01 and 0.03 the"
-                " long mean comes out too low, because a clip is sorted by its own loss",
+                "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so they hold more"
+                " long bursts than normal calls, in the shares and in the means; at rates of 0.01 and 0.03 the long"
+                " mean comes out too low, because a clip is sorted by its own loss",
                 "bins": {str(r): bounds for r, bounds in BINS.items()},
                 "rates": fits,
             },

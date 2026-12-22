@@ -9,7 +9,7 @@
   "clips": 23184,
   "clips_fitted": 18395,
   "fit": "openvad_train.dataset.packet_loss_fit: per bin of the clips' loss rate two kinds of clips, each a two-state chain; short and long are the mean bursts in packets",
-  "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so the shares of the two kinds say nothing about calls and the means inherit the strata; at rates of 0.01 and 0.03 the long mean comes out too low, because a clip is sorted by its own loss",
+  "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so they hold more long bursts than normal calls, in the shares and in the means; at rates of 0.01 and 0.03 the long mean comes out too low, because a clip is sorted by its own loss",
   "bins": {
     "0.01": [
       0.0,
@@ -34,68 +34,58 @@
   },
   "rates": {
     "0.01": {
+      "short_share": 0.69,
       "short": 1.08,
       "long": 2.51,
-      "short_share_in_archive": 0.69,
       "clips": 3442,
       "held_out_log_likelihood": {
         "one_chain": -25.86,
         "gilbert_elliott": -25.74,
-        "two_chains": -25.1,
-        "two_chains_at_90_10": -25.21,
-        "two_chains_1.4_4.5_at_90_10": -25.53
+        "two_chains": -25.1
       }
     },
     "0.03": {
+      "short_share": 0.62,
       "short": 1.14,
       "long": 3.05,
-      "short_share_in_archive": 0.62,
       "clips": 2869,
       "held_out_log_likelihood": {
         "one_chain": -59.12,
         "gilbert_elliott": -58.7,
-        "two_chains": -56.16,
-        "two_chains_at_90_10": -56.4,
-        "two_chains_1.4_4.5_at_90_10": -56.87
+        "two_chains": -56.16
       }
     },
     "0.05": {
+      "short_share": 0.59,
       "short": 1.2,
       "long": 3.41,
-      "short_share_in_archive": 0.59,
       "clips": 3033,
       "held_out_log_likelihood": {
         "one_chain": -92.54,
         "gilbert_elliott": -91.74,
-        "two_chains": -87.19,
-        "two_chains_at_90_10": -87.48,
-        "two_chains_1.4_4.5_at_90_10": -87.83
+        "two_chains": -87.19
       }
     },
     "0.1": {
+      "short_share": 0.57,
       "short": 1.28,
       "long": 4.15,
-      "short_share_in_archive": 0.57,
       "clips": 4312,
       "held_out_log_likelihood": {
         "one_chain": -147.49,
         "gilbert_elliott": -146.16,
-        "two_chains": -135.31,
-        "two_chains_at_90_10": -135.66,
-        "two_chains_1.4_4.5_at_90_10": -135.9
+        "two_chains": -135.31
       }
     },
     "0.2": {
+      "short_share": 0.65,
       "short": 1.49,
       "long": 4.72,
-      "short_share_in_archive": 0.65,
       "clips": 4739,
       "held_out_log_likelihood": {
         "one_chain": -232.37,
         "gilbert_elliott": -229.38,
-        "two_chains": -215.56,
-        "two_chains_at_90_10": -215.78,
-        "two_chains_1.4_4.5_at_90_10": -216.2
+        "two_chains": -215.56
       }
     }
   }

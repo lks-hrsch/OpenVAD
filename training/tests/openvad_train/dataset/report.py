@@ -180,7 +180,7 @@ def test_every_proposal_and_provisional_value_has_a_key():
     for n in range(1, 17):
         assert any(r.startswith(f"item {n}:") for r in reasons), n
     assert {"p_narrow", "codec_shares", "p_alaw", "bar_max_failure_rate"} <= set(PLACEHOLDER_KEYS)
-    assert {"p_lossless", "loss_rates", "loss_bursts", "p_short_burst"} <= set(PLACEHOLDER_KEYS)
+    assert {"p_lossless", "loss_rates", "loss_bursts"} <= set(PLACEHOLDER_KEYS)
     assert "bar_max_drop_share" not in PLACEHOLDER_KEYS
     assert "competing_tir_coverage" in PLACEHOLDER_KEYS
     texts = {k: reason for k, (_, reason) in _placeholders(FULL).items()}
