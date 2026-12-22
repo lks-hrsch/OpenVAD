@@ -43,6 +43,7 @@ Three conditions over validation and test (owner, 2026-11-06):
 - 8 kHz: derived from the same test set with the OpenVAD resampler (decimate, interpolate; no G.711), so bandwidth is the only variable.
 - Telephone: decimate, G.711, interpolate, a labelled third condition for the target domain.
   Nothing is stored at 8 kHz, so the condition is rendered to files before prediction, since prediction and scoring are separate steps ([0021](0021-telephone-channel-simulation.md)).
+- Telephone with 5 % packet loss, a fourth condition (proposed): the telephone condition with 20 ms packets lost in bursts and concealed on the 8 kHz signal after G.711, by the loss and concealment steps of training ([0021](0021-telephone-channel-simulation.md)); the mean burst length is drawn per file. Every frame keeps its label, also where the concealment is silent. It shows what packet loss costs each system, and whether training with loss helps. It is rendered and scored like the telephone condition, own dev threshold included.
 
 The harness renders the 8 kHz and telephone conditions for the LibriVAD `medium` and `openvad-medium` test sets, each as its own dataset (owner, 2026-12-11); the rules are in the [harness spec](../spec/benchmark-harness.md). The telephone condition uses A-law for every file until the gateway query of [0021](0021-telephone-channel-simulation.md) has run (owner, 2026-12-11).
 
