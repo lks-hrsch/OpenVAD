@@ -39,8 +39,10 @@ def test_a_clean_notebook_passes(tmp_path, capsys):
 def test_a_cell_that_keeps_something_is_reported(tmp_path, capsys, cell):
     path = notebook(tmp_path / "a.ipynb", CLEAN, cell)
     assert notebook_outputs.main([path]) == 1
-    (line,) = capsys.readouterr().out.splitlines()
+    line, hint = capsys.readouterr().out.splitlines()
     assert line.startswith(f"{path}:")
+    assert "jupyter nbconvert --clear-output --inplace FILE" in hint
+    assert "attachments" in hint
 
 
 def test_every_offending_file_gets_one_line(tmp_path, capsys):
@@ -49,7 +51,9 @@ def test_every_offending_file_gets_one_line(tmp_path, capsys):
     clean = notebook(tmp_path / "b.ipynb", CLEAN)
     last = notebook(tmp_path / "c.ipynb", ran)
     assert notebook_outputs.main([first, clean, last]) == 1
-    assert [line.split(":")[0] for line in capsys.readouterr().out.splitlines()] == [first, last]
+    *lines, hint = capsys.readouterr().out.splitlines()
+    assert [line.split(":")[0] for line in lines] == [first, last]
+    assert "--clear-output" in hint  # once, after the files
 
 
 def test_no_arguments_is_success(capsys):

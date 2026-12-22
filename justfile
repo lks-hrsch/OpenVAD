@@ -28,7 +28,9 @@ check: lint-py lint-rs guard-engine
     done)
     [ -z "$big" ] || { echo "tracked files over 500 kB:" >&2; echo "$big" >&2; exit 1; }
     # no tracked notebook keeps outputs (the flake's notebook-outputs hook)
-    git ls-files -z '*.ipynb' | xargs -0 uv run python training/src/openvad_train/notebook_outputs.py
+    git ls-files -z '*.ipynb' | while IFS= read -r -d '' f; do
+        if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+    done | xargs -0 uv run python training/src/openvad_train/notebook_outputs.py
     # the committed parity fixture is not stale
     just fixtures
     git diff --exit-code inferencing/fixtures

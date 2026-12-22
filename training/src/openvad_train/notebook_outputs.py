@@ -21,6 +21,11 @@ def main(argv: list[str]) -> int:
     found = [name for name in argv if any(map(_keeps_something, json.loads(Path(name).read_bytes())["cells"]))]
     for name in found:
         print(f"{name}: has outputs, execution counts or attachments")
+    if found:
+        print(
+            "clear with: uv run --group notebooks jupyter nbconvert --clear-output --inplace FILE"
+            " (remove attachments by hand)"
+        )
     return 1 if found else 0
 
 
