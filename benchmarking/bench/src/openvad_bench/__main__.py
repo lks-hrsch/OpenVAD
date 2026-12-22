@@ -324,7 +324,7 @@ def cmd_difference(args: argparse.Namespace) -> int:
     rows = systems.load_rows(systems.ADAPTERS_ROOT)
     pairs = [(systems.find_row(rows, first), systems.find_row(rows, second)) for first, second in args.pair]
     entries = thresholds.load_thresholds(args.thresholds, rows) if args.thresholds else []
-    found = difference.compare(
+    found, levels = difference.compare(
         pairs, args.benchmark, entries=entries, chunk_samples=schedule.CHUNK_SAMPLES[args.chunk_ms],
         drop=args.drop, resamples=RESAMPLES,
     )  # fmt: skip
@@ -337,7 +337,7 @@ def cmd_difference(args: argparse.Namespace) -> int:
             for row in chosen
         )
         print(f"Thresholds on {dataset}: {', '.join(used)}")
-    print(f"\n{difference.render(found, pairs)}")
+    print(f"\n{difference.render(found, levels, pairs)}")
     return 0
 
 
