@@ -10,6 +10,7 @@ gives a frame-level ROC AUC per SNR on the validation clips.
 """
 
 import os
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME
 MASKED = 2
 L2 = 1e-2  # on the mean loss: at 1e-4 a representation with 514 dimensions over-fits the train clips, -0.05 AUC
 THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")  # the last for macOS
+CUTS = 16  # points in time at which `require_causal` replaces the future
 
 
 class Labelled(Protocol):
@@ -153,14 +155,14 @@ def require_causal(represent: Represent, audio: np.ndarray) -> None:
 
     Raises `ValueError` naming the first frame that saw the future. Two things are not caught: use of the clip's
     length, which stays the same, such as a frame's relative position; and a look-ahead confined to a short stretch
-    between the 16 points in time that are tried, spread evenly over the clip.
+    between the `CUTS` points in time that are tried, spread evenly over the clip.
     """
     features = represent(audio.copy())
     inside = features.ends[features.ends < len(audio)]  # a later end claims the whole clip, which cannot be wrong
     if not len(inside):
         raise ValueError("no frame ends inside the audio, so there is nothing to check")
     noise = np.random.default_rng(0).standard_normal(len(audio)).astype(audio.dtype)  # as loud as full scale
-    for t in np.unique(inside[np.linspace(0, len(inside) - 1, 16).astype(int)]):
+    for t in np.unique(inside[np.linspace(0, len(inside) - 1, CUTS).astype(int)]):
         for future in (noise, np.zeros_like(audio)):  # noise moves a maximum over the clip, silence a minimum
             changed = represent(np.concatenate([audio[:t], future[t:]]))
             for frame, (before, after) in enumerate(zip_longest(_known(features, t), _known(changed, t))):
@@ -173,10 +175,13 @@ def cpu_ms_per_second(represent: Represent, audio: np.ndarray) -> float:
 
     It compares Python implementations with each other and is not an RTF of the engine.
     Process time counts every thread, spinning BLAS workers included, so it needs `THREAD_VARS` set to 1 before
-    Python starts.
+    Python starts, and torch, if it is imported, at one thread.
     """
     if any(os.environ.get(name) != "1" for name in THREAD_VARS):
         raise RuntimeError(f"set {', '.join(THREAD_VARS)} to 1 before Python starts, as `just notebooks` does")
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.get_num_threads() != 1:
+        raise RuntimeError("call torch.set_num_threads(1) first: the process time counts every thread of torch")
     runs = []
     for _ in range(5):
         data = audio.copy()

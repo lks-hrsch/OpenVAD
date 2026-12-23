@@ -10,6 +10,7 @@ from functools import partial
 import numpy as np
 import polars as pl
 import pytest
+import torch
 from polars.testing import assert_frame_equal
 from scipy.optimize import minimize
 
@@ -273,6 +274,7 @@ def test_require_causal_refuses_to_pass_with_nothing_to_check():
 def one_thread(monkeypatch):
     for name in THREAD_VARS:
         monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 1)
 
 
 @pytest.mark.usefixtures("one_thread")
@@ -316,4 +318,11 @@ def test_cpu_ms_per_second_refuses_more_than_one_thread(monkeypatch, name, value
     else:
         monkeypatch.setenv(name, value)
     with pytest.raises(RuntimeError, match="just notebooks"):
+        cpu_ms_per_second(_energy, _audio())
+
+
+@pytest.mark.usefixtures("one_thread")
+def test_cpu_ms_per_second_refuses_torch_with_more_than_one_thread(monkeypatch):
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 2)
+    with pytest.raises(RuntimeError, match="set_num_threads"):
         cpu_ms_per_second(_energy, _audio())
