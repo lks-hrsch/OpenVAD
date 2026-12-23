@@ -78,7 +78,7 @@ bit the first 59 of the 66 that `alkove.process(models, pcm, cue=True, trace=Tru
 last 7 rows come from the zeros that `process` appends at the end. Audio that has no power over 4 kHz (decimated to 8
 kHz and interpolated back with the package's own resampler) also gave the same probabilities at 512 and at 97 samples.
 The probabilities of `alkove-8k` are bit for bit those of `alkove` on `alkove.resample(audio, 8000, 16000)`, which
-`tests/openvad_adapter_alkove/_placement.py` pins.
+`tests/openvad_adapter_alkove/_placement.py` pins in `just check-adapters`.
 
 ## Setup and checks
 
@@ -129,8 +129,19 @@ synthetic files of 20 s. No run on a benchmark dataset has measured this version
   compiled code. On 10 files of `librivad-small`, taken and rendered the same way, it gives what the shipped `Band`
   gave: never on, and a mean that ends between -76.4 and -74.4 dB. It was on at some point in 58 of the 61 `simsamu`
   recordings, for a median of 2.1 % and at most 18.2 % of the sounding time, and on `speech.wav` and `enroll.wav` for
-  0 % and 16 to 28 %. Behind Alkove's own resampler, as in `alkove-8k`, it is on for 96 to 99 % of the sounding time of
+  0 % and 16 to 26 %. Behind Alkove's own resampler, as in `alkove-8k`, it is on for 96 to 99 % of the sounding time of
   the same 10 files, which is every frame after the first 7, and for 97 to 98 % of the two clips.
+- The shipped `Band` agrees with the reimplementation where the stage is on. On 2026-12-23 the sdist's `band.rs`,
+  compiled with `rustc` beside its `math.rs` and `js.rs` and given a printout per frame in a scratch copy, set the same
+  flag as the reimplementation on every sounding frame of these, with running means within 1e-10 dB:
+  - `simsamu/dj_2022_voisin_covid`, the recording with the largest share behind the OpenVAD interpolator: 11,642 frames
+    of the 16 kHz audio, on for 18.2 %, the flag changing 86 times, and 11,632 frames of the audio of
+    `simsamu-8k-native` through `alkove.resample`, on for 99.9 %;
+  - `LibriSpeech/test-clean/Babble_noise/-5/1089-134686-0000` and
+    `LibriSpeechConcat/test-clean/Transport_noise/5/908-31957-0006_+_0007` of `librivad-small`, the 8 kHz condition
+    through `alkove.resample`: 652 and 913 frames, on for 98.9 % and 99.2 %.
+
+  This runs the package's source, not the binary of its wheel, which does not give the flag out.
 - Threads: the engine's pool defaults to one thread (`THREADS` in `crates/engine/src/pool.rs`) and the Python package
   has no call to change it, so every row runs on the calling thread, as the standard test requires.
 - Speed: the timed `push` includes the package's own work per call, which turns the result into Python objects (the
