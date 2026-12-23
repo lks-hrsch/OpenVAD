@@ -180,7 +180,8 @@ def main(archive: Path) -> None:
                 "clips": len(lost),
                 "clips_fitted": sum(fit["clips"] for fit in fits.values()),
                 "fit": "openvad_train.dataset.packet_loss_fit: per bin of the clips' loss rate two kinds of clips, each"
-                " a two-state chain; short and long are the mean bursts in packets",
+                " a two-state chain; short and long are the mean bursts in packets, short_share is the share of the clips"
+                " of the short kind",
                 "limits": "10 s segments of Teams calls, drawn in strata of longest burst and loss, so they hold more"
                 " long bursts than normal calls, in the shares and in the means; at rates of 0.01 and 0.03 the long"
                 " mean comes out too low, because a clip is sorted by its own loss",

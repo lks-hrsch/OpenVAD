@@ -37,7 +37,7 @@ def test_a_file_draws_its_mean_burst_from_the_training_mixture():
         lost = lost_packets(f"f/{i}", 60 * SECOND)
         bursts.append(lost.sum() / np.count_nonzero(np.diff(lost, prepend=False) & lost))
     long = np.array(bursts) > (fit["short"] + fit["long"]) / 2
-    assert long.mean() == pytest.approx(1 - fit["short_share"], abs=0.08)
+    assert long.mean() == pytest.approx(1 - fit["short_share"], abs=0.04)
     assert np.mean(np.array(bursts)[~long]) == pytest.approx(fit["short"], rel=0.05)
     assert np.mean(np.array(bursts)[long]) == pytest.approx(fit["long"], rel=0.15)
 

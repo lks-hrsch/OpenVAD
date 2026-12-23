@@ -98,6 +98,7 @@ def test_main_writes_the_numbers_and_no_trace(monkeypatch, tmp_path):
     assert written["clips"] == len(lost)
     assert [float(rate) for rate in written["rates"]] == list(BINS)
     assert all(1.0 < fit["short"] < fit["long"] for fit in written["rates"].values())
+    assert all(0.0 < fit["short_share"] < 1.0 for fit in written["rates"].values())
     assert (tmp_path / "bursts.json").stat().st_size < 5000
 
 
