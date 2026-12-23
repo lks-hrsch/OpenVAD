@@ -198,7 +198,7 @@ def test_every_variant_is_saved_and_loaded(tmp_path: Path, representation: str, 
     with safe_open(tmp_path / "w.safetensors", framework="pt") as file:
         assert file.metadata() == {**METADATA, "representation": representation, "backbone": backbone}
     # The output only: the unfolded model is no reference of the engine, and per layer the logarithms exceed `1e-6`
-    # at the first convolution (ADR 0002 gives log-mel its own limits).
+    # at the first convolution (ADR 0002 gives log-mel its own limits, `log_stft` has none).
     assert_parity({"head": layers(loaded, audio)["head"]}, {"head": layers(model.eval(), audio)["head"]})
 
 
