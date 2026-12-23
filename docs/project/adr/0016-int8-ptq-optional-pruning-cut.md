@@ -25,7 +25,7 @@ The way the engine is built matters more than the format. A measuring tool in Ru
 | Front end, log-mel with 40 bands | 4.9 µs | 0.27 µs |
 | The model's first layer | 13.3 µs | 0.23 µs |
 
-A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16 alike. A real run takes about 24 ms per step, which is what the data loader needs for a batch, so the format does not limit it. Every run uses PyTorch's default: everything is stored in FP32, and cuDNN computes the GRU in TF32.
+A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16 alike. A real run takes about 24 ms per step. The data loader limits it, which alone needs 24 to 33 ms for a batch, and not the format. Every run uses PyTorch's default: everything is stored in FP32, and cuDNN computes the GRU in TF32.
 
 ## Decision
 
