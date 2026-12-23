@@ -25,7 +25,7 @@ The engine is hand-written ([0001](0001-no-onnx-in-engine.md)), so every layer n
   | Each later layer, up to the end probability | PyTorch's input of the layer and, for a recurrence, PyTorch's state before each frame | `5e-6 * max(1, \|value\|)` | `3.0e-6` |
   | End probability, whole path | audio with speech | `2e-4` | `1.5e-4` |
 
-  Pure tones go through the whole path as well; their difference is reported, without a limit.
+  Pure tones go through the whole path as well; their difference is reported, without a limit. No test applies these limits yet: they come with the engine's front end and layers, which are not written.
 - The smoke fixture is the committed test file `inferencing/fixtures/smoke/linear.safetensors`.
 
 Golden vectors check parity with PyTorch. Golden checksums check bitwise determinism across tiers and machines ([0026](0026-engine-determinism-and-kernel-tiers.md)).

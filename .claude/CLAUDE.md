@@ -144,7 +144,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
 - `just dataset <stage>`: run one dataset construction stage (`python -m openvad_train.dataset`); every stage is listed in `data/README.md`.
 - `just train-cache [split ...] [--tier medium]`: copy the published train and validation samples of a tier (default Small) to the local training cache (`data/README.md`).
-- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. `--representation` (`stft`, `log_stft`, `log_mel`, `pcen`) and `--backbone` (`conv`, `gru`, `lstm`) pick the model variant. It refuses uncommitted code without `--allow-dirty`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
+- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. `--representation` (`stft`, `log_stft`, `log_mel`, `pcen`; default `log_mel`) and `--backbone` (`conv`, `gru`, `lstm`; default `gru`) pick the model variant. It refuses uncommitted code without `--allow-dirty`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
 - `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
 - `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
 - `just check-files`: the part of `just check` for lockfiles, file sizes, notebook outputs and the parity fixture.

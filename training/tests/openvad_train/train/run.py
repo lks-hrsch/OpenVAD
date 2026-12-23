@@ -22,7 +22,7 @@ from openvad.weights import load_weights
 from openvad_train.raw import file_hash, take_share_lock
 from openvad_train.train import cache as train_cache
 from openvad_train.train import run
-from openvad_train.train.data import SmallSegments
+from openvad_train.train.data import CachedSegments
 
 
 SNRS = [None, 0.0, None, -5.0]
@@ -228,7 +228,7 @@ def test_the_kept_weights_are_the_best_ones_of_the_metrics(
     assert max(line["auc"] for line in later) < best["auc"] - 0.1
     assert [line["best"] for line in (best, *later)] == [True, False, False]
     kept = load_weights(folder / "model.safetensors")
-    scores = run.evaluate(kept, SmallSegments(cache, "validation", 0), ["0"] * 8, 2)
+    scores = run.evaluate(kept, CachedSegments(cache, "validation", 0), ["0"] * 8, 2)
     assert scores["auc"] == pytest.approx(best["auc"], abs=1e-4)
     assert scores["loss"] == pytest.approx(best["loss"], abs=1e-4)
 
@@ -252,7 +252,7 @@ def test_the_auc_of_a_single_class_is_null() -> None:
 
 def test_each_snr_is_scored_on_its_own_rows(cache: Path) -> None:
     torch.manual_seed(0)
-    model, segments = run.OpenVAD(), SmallSegments(cache, "validation", 0)
+    model, segments = run.OpenVAD(), CachedSegments(cache, "validation", 0)
     groups = ["clean", "0", "competing", "-5"]
     scores = run.evaluate(model, segments, groups * 2, 4)
     for first, key in enumerate(groups):
@@ -282,7 +282,7 @@ def test_the_scores_count_every_frame_of_every_clip_once_whatever_the_batch(cach
         with torch.no_grad():
             alone.append((model(audio)[0, : len(centres)], torch.from_numpy(mine[centres // 160])))
     for batch_size in (1, 2, 100):
-        scores = run.evaluate(model, SmallSegments(cache, "validation", 0), groups, batch_size)
+        scores = run.evaluate(model, CachedSegments(cache, "validation", 0), groups, batch_size)
         by_snr = scores.pop("snr")
         assert scores == pytest.approx(run.score(*map(torch.cat, zip(*alone, strict=True))), abs=1e-6)
         assert list(by_snr) == ["-5", "0", "clean", "competing"]
@@ -425,7 +425,7 @@ def test_an_audio_option_changes_the_training_and_is_recorded_only_when_on(tmp_p
 def test_validation_is_the_same_without_the_phone_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     heard = []
 
-    def evaluate(_model: object, segments: SmallSegments, *_: object) -> dict:
+    def evaluate(_model: object, segments: CachedSegments, *_: object) -> dict:
         heard.append([segments[i][0].numpy().tobytes() for i in range(len(segments))])
         return {"auc": 0.5}
 

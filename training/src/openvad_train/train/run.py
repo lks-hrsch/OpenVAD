@@ -36,7 +36,7 @@ from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
 from openvad_train.train.cache import cached_tier, lock_cache, train_cache_dir
-from openvad_train.train.data import SEGMENT, EpochBatches, SmallSegments, pad_clips
+from openvad_train.train.data import SEGMENT, CachedSegments, EpochBatches, pad_clips
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
 
@@ -61,7 +61,7 @@ def score(logits: Tensor, targets: Tensor) -> dict:
     return {"loss": masked_bce(logits, targets).item(), "auc": auc, "frames": positive + negative}
 
 
-def evaluate(model: OpenVAD, clips: SmallSegments, groups: Sequence[str], batch_size: int) -> dict:
+def evaluate(model: OpenVAD, clips: CachedSegments, groups: Sequence[str], batch_size: int) -> dict:
     """The `score` over the frames of all clips, and under `snr` over those of each group; `groups` names that of each
     clip. A batch has no more audio than `batch_size` train segments, or is one clip.
     """
@@ -113,8 +113,8 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
 
     line = {"gain_db": args.gain, "line_noise": args.line_noise, "low_pass": args.low_pass}
     channel = {"phone_line": not args.no_phone_line, "packet_loss": args.packet_loss, "loudness": args.loudness, **line}
-    segments = SmallSegments(cache, "train", args.seed, **channel)
-    validation = SmallSegments(cache, "validation", args.seed)
+    segments = CachedSegments(cache, "train", args.seed, **channel)
+    validation = CachedSegments(cache, "validation", args.seed)
     rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
     # A row without an SNR is clean, has a competing talker or is used as it is: three groups, not one.
     groups = [condition if snr is None else f"{snr:g}" for condition, snr in rows.iter_rows()]
@@ -275,7 +275,7 @@ def _uncommitted() -> bytes:
     return "\n".join([*status_lines(REPO, limit=1000), "", ""]).encode() + diff
 
 
-def _loader(segments: SmallSegments, **batches) -> DataLoader:
+def _loader(segments: CachedSegments, **batches) -> DataLoader:
     return DataLoader(
         segments,
         num_workers=WORKERS,

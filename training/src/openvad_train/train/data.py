@@ -47,7 +47,7 @@ def pad_clips(clips: list[tuple[torch.Tensor, torch.Tensor]]) -> tuple[torch.Ten
     return pad_sequence(audio, batch_first=True), pad_sequence(targets, batch_first=True, padding_value=2)
 
 
-class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
+class CachedSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     """The samples of one split of the cache: `(audio float32 (256 * frames,), targets uint8 (frames,))`.
 
     `train` takes the keys of `EpochBatches` and gives a random crop of 4 s, 250 frames. `validation` takes the row
