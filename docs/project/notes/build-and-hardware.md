@@ -69,7 +69,7 @@ Rules:
   2. `neon` (aarch64; part of the baseline on Apple): for development on the Mac.
   3. `avx2` (`avx2` + `fma`): portable x86 path.
   4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`): production candidate for the company cluster.
-  5. `avx512vnni` INT8: optional extension (quantisation). It is the production-relevant low-precision path because VNNI is the only AI acceleration Cascade Lake has.
+  5. `avx512vnni` INT8: the final precision ([ADR 0016](../adr/0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23). It is the production-relevant low-precision path because VNNI is the only AI acceleration Cascade Lake has.
 - **No BF16, FP16 or AMX kernels.** The production CPU (Cascade Lake) lacks them and they conflict with the FP32 reproducibility goal. Ask the owner before adding any. BF16 may still be studied in PyTorch ([ADR 0016](../adr/0016-int8-ptq-optional-pruning-cut.md)).
 - The common denominator of all x86 machines is x86-64-v4 + AVX512_VNNI, but kernels are selected at **runtime** (`is_x86_feature_detected!`, `std::arch::is_aarch64_feature_detected!`, `#[target_feature(enable = "...")]` on the kernel functions), never via `target-cpu` at compile time. **Never commit `-C target-cpu=native`**: a binary built on Zen 4/5 can crash with SIGILL on Cascade Lake (VBMI, AVX-VNNI, ...). Local experiments with the `target-cpu` names above are fine but must not leak into committed config, and reported numbers must state it.
 - Provide a forced-tier override for tests and benchmarks (e.g. env var `OPENVAD_KERNEL=scalar|neon|avx2|avx512|auto`). Requesting an unsupported tier is an error, not a silent fallback. The selected tier is exposed via the API and logged, so every benchmark reports it.
@@ -87,7 +87,7 @@ Rules:
 - One stream = one thread. No thread-count-dependent reductions anywhere in the engine.
 - The 2:1 decimator and the 2:1 interpolator in `openvad-core` follow the same rules: committed coefficients, the canonical reduction order, bitwise identical across tiers. They are covered by the golden checksum (the known vector in `inferencing/openvad-core/tests/resample.rs`) and, once a second tier exists, by the tier-vs-scalar bitwise test (there is no PyTorch mirror of the resampler).
 - Required tests: (a) every tier available on the current machine against `scalar`, bitwise; (b) committed golden checksums for a fixed test file, verified on every machine (and CI runner, if CI is added); (c) PyTorch parity per layer, offline and streaming.
-- **INT8 (optional):** integer accumulation is exact, so INT8 outputs must also be bitwise identical across tiers. x86 `vpdpbusd` is u8 × s8, NEON `sdot` is s8 × s8: use the +128 activation offset with a precomputed correction term, document it, use the non-saturating instruction and prove the i32 accumulators cannot overflow.
+- **INT8:** integer accumulation is exact, so INT8 outputs must also be bitwise identical across tiers. x86 `vpdpbusd` is u8 × s8, NEON `sdot` is s8 × s8: use the +128 activation offset with a precomputed correction term, document it, use the non-saturating instruction and prove the i32 accumulators cannot overflow.
 - GPU training determinism is covered in [ADR 0015](../adr/0015-gpu-training-cpu-timing.md). Bitwise claims for training hold only per hardware class.
 
 ## Benchmarking rules
@@ -98,7 +98,7 @@ Rules:
 - Linux: pin with `taskset` or cgroups, one thread per stream. Report single-thread RTF, per-frame time p50/p99, algorithmic latency and peak RAM (full metric list in the work plan). On a 9950X3D, pin to one CCD and say which (V-cache CCD or not). On the TU Dresden HPC use Slurm with `--exclusive`; CPU timing on Barnard, not on Capella.
 - macOS: pinning is impossible, so set the thread QoS to user-interactive, use more repetitions and report the spread; note P vs E cores.
 - Speed baselines: Silero VAD 6.3 on ONNX Runtime with `intra_op_num_threads = 1` (its graph shrank from 689 to 163 nodes in 6.3, so a speed figure of another Silero version is not this baseline); PyTorch CPU numbers with `torch.set_num_threads(1)`.
-- Production-like scenario on the company cluster: N concurrent streams on a fully loaded node, `avx2` vs `avx512` tiers (and `avx512vnni` if INT8 exists).
+- Production-like scenario on the company cluster: N concurrent streams on a fully loaded node, `avx2` vs `avx512` tiers and `avx512vnni`.
 - Decision (owner, 2026-10-30): the reference CPU for the formal "RTF < 1 on one core" requirement is the workstation CPU at the time of the final benchmark (Ryzen 9 7900X for now). All headline RTF numbers come from that one CPU; a hardware change is dated in the reports. The company cluster is a production-like scenario under load, not a pass/fail criterion.
 - The resampler's group delay counts towards algorithmic latency and is reported.
 

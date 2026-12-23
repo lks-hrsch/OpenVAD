@@ -36,7 +36,7 @@ In implementation order:
 2. `neon` (aarch64).
 3. `avx2` (`avx2` + `fma`).
 4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`).
-5. `avx512vnni`: optional INT8 extension ([0016](0016-int8-ptq-optional-pruning-cut.md)).
+5. `avx512vnni`: INT8, the final precision ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23).
 
 - Tiers are selected at runtime by feature detection, never by `target-cpu` at compile time. Release artefacts (wheels) target the generic baselines.
 - `target-cpu` is never committed. Local `target-cpu` experiments are fine, but must be stated with any reported number.
@@ -54,7 +54,6 @@ In implementation order:
 
 - Pure-Rust `libm` per lane, or one shared polynomial for the transcendentals? The notes allow either; accuracy of a polynomial is checked against `libm`.
 - Which CPU model(s) does the company cluster have, and are the nodes homogeneous? This decides which tiers matter.
-- Does bitwise identity apply to W8A32 ([0016](0016-int8-ptq-optional-pruning-cut.md))?
 
 ## References
 
