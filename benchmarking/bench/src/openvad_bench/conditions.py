@@ -141,15 +141,21 @@ def split(dataset: str) -> tuple[str, str]:
     raise ValueError(f"{dataset!r} is not a condition dataset: expected <base>-<condition>, condition in {conditions}")
 
 
-def _render_item(job: tuple[str, str, dict]) -> Built:
-    """Render one base file (`job` is the base, the condition and the base manifest row); module level for the pool."""
-    base, condition, row = job
+def read_base(base: str, row: dict) -> np.ndarray:
+    """The cached audio of the prepared base's manifest row `row`, held to its `sha256`."""
     path = cache_dir() / row["path"]
     audio = _read_cached(path, SAMPLE_RATE)
     if audio is None:
         raise FileNotFoundError(f"{path}: the base audio is missing or unreadable; run: just bench-prepare {base}")
     if samples_sha256(audio) != row["sha256"]:
         raise ValueError(f"{path}: the base audio differs from the manifest; run: just bench-prepare {base}")
+    return audio
+
+
+def _render_item(job: tuple[str, str, dict]) -> Built:
+    """Render one base file (`job` is the base, the condition and the base manifest row); module level for the pool."""
+    base, condition, row = job
+    audio = read_base(base, row)
     file_id = row["file_id"]
     record = {k: v for k, v in row.items() if k not in FILLED} | {"law": law_of(condition, file_id)}
     lost = None

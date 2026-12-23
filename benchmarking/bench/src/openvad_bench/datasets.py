@@ -43,6 +43,7 @@ DATASETS: dict[str, Dataset] = {
         Dataset("librivad-small-8k-native", "librivad-small", 8_000, "8k-native", True, False),  # for `verify`
         Dataset("ava", "ava", 16_000, "16k", True, False),
         Dataset("simsamu", "simsamu", 16_000, "8k", True, False),  # native 8 kHz, upsampled by prepare
+        Dataset("simsamu-8k-native", "simsamu", 8_000, "8k-native", True, False),  # the same, at its own rate
         Dataset("picovoice", "picovoice", 16_000, "16k", True, False),
     )
 }
@@ -66,6 +67,7 @@ PREPARERS: dict[str, str] = {
     "librivad-small-8k-native": "openvad_bench.conditions",
     "ava": "openvad_bench.ava",
     "simsamu": "openvad_bench.simsamu",
+    "simsamu-8k-native": "openvad_bench.simsamu",
     "picovoice": "openvad_bench.picovoice",
 }
 

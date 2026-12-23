@@ -45,8 +45,8 @@ delay is the dataset's `resampler_delay_ms` (2.0625 ms, a column of its own) and
 `alkove-8k` carries the delay of its resampler in `lookahead_ms`, and its datasets have no `resampler_delay_ms`. To
 compare the pair, add `resampler_delay_ms` to the latency of `alkove`: 60.1 ms (58 and 2.1) against 60 ms at chunks of
 32 ms, 42.1 ms (40 and 2.1) against 50 ms at 20 ms. The two rows never stand in one table: compare `alkove` in the
-results of `<base>-8k` or `<base>-tel` with `alkove-8k` in those of `<base>-8k-native` or `<base>-tel-native`, which
-have the same files, labels and bootstrap units.
+results of `<base>-8k` or `<base>-tel` with `alkove-8k` in those of `<base>-8k-native` or `<base>-tel-native`, and
+`simsamu` with `simsamu-8k-native`; each pair has the same files, labels and bootstrap units.
 
 The model's features leave out the last 40 samples (2.5 ms) of a step, so a probability does not react to the very end
 of the audio before its `end_sample`, in either row; the declared figures count the whole step.
@@ -98,8 +98,8 @@ uv run --project benchmarking/adapters/alkove ruff format --check benchmarking/a
 
 `just bench-verify alkove` runs the driver's end-sample test (chunk sizes 512, 320 and 97) with the real weights;
 `just bench-verify alkove-8k` runs it on `librivad-small-8k-native` (256, 160 and 97 samples at 8 kHz). Both rows use
-the one weights file. `alkove-8k` runs only on the native 8 kHz datasets (`<base>-8k-native`, `<base>-tel-native`), so
-`just bench --system alkove-8k` needs a `--dataset`.
+the one weights file. `alkove-8k` runs only on the native 8 kHz datasets (`<base>-8k-native`, `<base>-tel-native`,
+`simsamu-8k-native`), so `just bench --system alkove-8k` needs a `--dataset`.
 
 ## Measured
 

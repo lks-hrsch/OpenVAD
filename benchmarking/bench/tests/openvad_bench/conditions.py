@@ -753,7 +753,8 @@ def test_registered_condition_datasets_match_their_names():
 
 
 def test_registered_native_datasets_match_their_names():
-    found = {name: entry for name, entry in DATASETS.items() if entry.rate == 8_000}
+    # `simsamu-8k-native` is cut, not rendered: its own preparer, tested with simsamu
+    found = {name: entry for name, entry in DATASETS.items() if entry.rate == 8_000 and entry.family != "simsamu"}
     assert set(found) == {f"{base}-{c}" for base in BASES for c in NATIVE_CONDITIONS} | {"librivad-small-8k-native"}
     for name, entry in found.items():
         assert conditions.split(name) == (entry.family, entry.condition)
