@@ -1,0 +1,20 @@
+upstream = "https://github.com/lks-hrsch/OpenVAD"
+pin = "the model source of this repository (inferencing/openvad, part of the run id) and one local weights file"
+version = "0.1.0"
+code_licence = "MPL-2.0"
+weights_licence = "MPL-2.0"
+weights_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+needs_weights = true
+causal = true
+binary = false
+lookahead_ms = 0.0
+lookahead_source = "inferencing/openvad/src/openvad/model.py: OpenVAD.forward, output k sees the audio before sample (k + 1) * STRIDE and no more"
+default_threshold = 0.5
+default_threshold_source = "none tuned yet: 0.5; a threshold tuned on dev enters through `just bench --thresholds`"
+peak_rss_mb = 310
+module = "openvad_adapter_openvad"
+model_source = "../../../inferencing/openvad"
+
+[[row]]
+name = "openvad-pytorch"
+variant = {}
