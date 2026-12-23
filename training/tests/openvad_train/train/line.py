@@ -1,0 +1,114 @@
+# Copyright (c) 2026 Lukas Hirsch
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import numpy as np
+import pytest
+from scipy import signal
+
+from openvad_train.train.line import apply_line
+
+
+N = 64_000
+ALL = {"gain_db": (-8, 0), "line_noise": (-66, -54), "low_pass": (3300, 3500)}
+
+
+def noisy(rms: float = 0.05) -> np.ndarray:
+    return (rms * np.random.default_rng(0).standard_normal(N)).astype(np.float32)
+
+
+def level(audio: np.ndarray) -> float:
+    return float(10 * np.log10(np.mean(audio.astype(np.float64) ** 2)))
+
+
+def test_the_gain_is_uniform_in_db_and_the_same_for_the_whole_sample() -> None:
+    audio, gains = noisy(), []
+    for seed in range(200):
+        out = apply_line(audio, seed % 2 == 0, np.random.default_rng(seed), gain_db=(-8, 0))
+        gains.append(level(out) - level(audio))
+        np.testing.assert_allclose(out, audio * 10 ** (gains[-1] / 20), rtol=1e-4)
+    assert -8 <= min(gains) < -7.5
+    assert -0.5 < max(gains) <= 0
+    assert abs(np.mean(gains) + 4) < 0.5
+
+
+def test_the_line_noise_is_white_and_within_its_range() -> None:
+    levels = []
+    for seed in range(100):
+        out = apply_line(np.zeros(N, np.float32), True, np.random.default_rng(seed), line_noise=(-66, -54))
+        levels.append(level(out))
+        density = signal.welch(out, 16_000, nperseg=256)[1][1:-1]
+        assert 10 * np.log10(density.max() / density.min()) < 3
+    assert -66.1 < min(levels) < -65
+    assert -55 < max(levels) < -53.9
+
+
+def test_half_of_the_samples_get_the_low_pass_and_its_edge_lies_in_the_range() -> None:
+    impulse = np.zeros(N, np.float32)
+    impulse[0] = 0.5
+    edges = []
+    for seed in range(200):
+        out = apply_line(impulse, True, np.random.default_rng(seed), low_pass=(3300, 3500))
+        if np.array_equal(out, impulse):
+            continue
+        response = 20 * np.log10(np.abs(np.fft.rfft(out[:16_000])) / 0.5)  # one bin per Hz
+        assert np.abs(response[:3300]).max() < 0.6
+        assert response[3800:].max() < -29
+        edges.append(int(np.flatnonzero(response > -0.6).max()))
+    assert 80 <= len(edges) <= 120
+    assert 3295 <= min(edges) < 3330
+    assert 3470 < max(edges) <= 3510
+
+
+def test_the_low_pass_delays_speech_by_less_than_a_millisecond() -> None:
+    impulse = np.zeros(N, np.float32)
+    impulse[0] = 0.5
+    outs = [apply_line(impulse, True, np.random.default_rng(seed), low_pass=(3300, 3300)) for seed in range(20)]
+    out = next(out for out in outs if not np.array_equal(out, impulse))
+    phase = np.unwrap(np.angle(np.fft.rfft(out[:16_000])))
+    delay_ms = -np.diff(phase) / (2 * np.pi) * 1000
+    assert delay_ms[100:3100].max() < 0.8
+
+
+def test_the_low_pass_also_filters_the_line_noise() -> None:
+    silence, filtered = np.zeros(N, np.float32), 0
+    for seed in range(20):
+        noise = apply_line(silence, True, np.random.default_rng(seed), line_noise=(-66, -54))
+        out = apply_line(silence, True, np.random.default_rng(seed), line_noise=(-66, -54), low_pass=(3300, 3500))
+        if np.array_equal(out, noise):
+            continue
+        power = np.abs(np.fft.rfft(out[:16_000])) ** 2  # one bin per Hz
+        assert 10 * np.log10(power[3800:].mean() / power[100:3300].mean()) < -28
+        filtered += 1
+    assert filtered > 5
+
+
+def test_noise_and_low_pass_are_for_the_narrowband_path_only() -> None:
+    audio = noisy()
+    for seed in range(20):
+        out = apply_line(audio, False, np.random.default_rng(seed), line_noise=(-66, -54), low_pass=(3300, 3500))
+        assert out.tobytes() == audio.tobytes()
+
+
+def test_a_setting_keeps_its_value_when_the_others_are_switched_on() -> None:
+    audio = np.zeros(N, np.float32)
+    for seed in range(20):
+        alone = apply_line(audio, True, np.random.default_rng(seed), line_noise=(-66, -54))
+        with_gain = apply_line(audio, True, np.random.default_rng(seed), line_noise=(-66, -54), gain_db=(-8, 0))
+        assert with_gain.tobytes() == alone.tobytes()  # the gain is the talker's, the noise is the line's
+        audio_alone = apply_line(noisy(), True, np.random.default_rng(seed), gain_db=(-8, 0))
+        both = apply_line(noisy(), True, np.random.default_rng(seed), line_noise=(-66, -54), gain_db=(-8, 0))
+        np.testing.assert_allclose(both - audio_alone, alone, atol=1e-7)
+
+
+@pytest.mark.parametrize("rms", [0.0, 0.05, 1.0])
+def test_the_result_is_new_finite_float32_within_full_scale(rms: float) -> None:
+    audio = np.clip(noisy(rms), -1, 1)
+    before = audio.tobytes()
+    for seed in range(20):
+        out = apply_line(audio, True, np.random.default_rng(seed), **ALL)
+        assert (out.dtype, out.shape) == (np.float32, (N,))
+        assert np.isfinite(out).all()
+        assert np.abs(out).max() <= 1
+    assert audio.tobytes() == before

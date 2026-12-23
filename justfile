@@ -58,6 +58,8 @@ lint-py:
 # run Rust tests
 test-rs:
     cargo test --workspace --locked
+    # without optimisation the compiler does not vectorise the resampler's AVX2 and FMA path, as it does in the wheel
+    cargo test --release --locked -p openvad-core --test resample
 
 # check Rust formatting and clippy
 lint-rs:
@@ -106,6 +108,14 @@ fetch dataset:
 dataset stage *args:
     uv run python -m openvad_train.dataset {{stage}} {{args}}
 
+# copy the Small tier's train and validation samples (or the named splits) to $OPENVAD_TRAIN_CACHE
+train-cache *splits:
+    uv run python -m openvad_train.train.cache {{splits}}
+
+# train the model on the local cache into $OPENVAD_DATA_DIR/runs/<name>, e.g. `just train --name first`; `--resume` continues a stopped run
+train *args:
+    OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}" uv run python -m openvad_train.train.run {{args}}
+
 # run the benchmark systems on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead (see docs/project/spec/benchmark-harness.md)
 bench *args:
     uv run python -m openvad_bench run {{args}}
@@ -131,15 +141,17 @@ check-adapters:
     #!/usr/bin/env bash
     set -euo pipefail
     export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=""
-    export OPENVAD_ADAPTER_REQUIRE_WEIGHTS=1
     for project in benchmarking/adapters/*/pyproject.toml; do
         dir=$(dirname "$project")
         echo "== $dir"
+        # weights that are not pinned yet (all zeros) match no file: without a data directory the standard tests skip
+        require=1 data="${OPENVAD_DATA_DIR:-}"
+        if grep -qx 'weights_sha256 = "0\{64\}"' "$dir/system.toml"; then require= data=/nonexistent; fi
         cmp benchmarking/adapters/_template/test_adapter.py.tmpl "$dir"/tests/*/adapter.py
         uv lock --check --project "$dir"
         uv run --locked --project "$dir" ruff check "$dir"
         uv run --locked --project "$dir" ruff format --check "$dir"
-        uv run --locked --project "$dir" pytest -rs "$dir/tests"
+        OPENVAD_DATA_DIR=$data OPENVAD_ADAPTER_REQUIRE_WEIGHTS=$require uv run --locked --project "$dir" pytest -rs "$dir/tests"
     done
 
 # build Kaldi into tools/kaldi/dist and the MFA environment in tools/mfa (see tools/README.md)

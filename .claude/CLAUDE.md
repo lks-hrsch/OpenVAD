@@ -48,7 +48,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
 
 ## Environment
 
-- Data paths come from `OPENVAD_DATA_DIR` (default `./data`). `OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`) holds the benchmark harness's cached audio: temporary local copies, never on the share.
+- Data paths come from `OPENVAD_DATA_DIR` (default `./data`). `OPENVAD_BENCH_CACHE` (default `/tmp/openvad-bench`) holds the benchmark harness's cached audio and `OPENVAD_TRAIN_CACHE` (default `/tmp/openvad-train`) the training cache: temporary local copies, never on the share.
 - Machines:
   - NixOS x86_64 with CUDA, Ryzen 9 7900X + RTX 4090 (main dev),
   - macOS aarch64 M3 Pro,
@@ -74,11 +74,11 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
   - Explicit `mul_add`/FMA in every tier; no fast-math or reassociation.
   - No platform libm for transcendentals.
   - No FTZ/DAZ changes without asking the owner.
-- Required tests: every tier vs `scalar` bitwise, golden checksums, and PyTorch parity per layer at `1e-6` (ADR 0002), offline and streaming.
+- Required tests: every tier vs `scalar` bitwise, golden checksums, and PyTorch parity per layer within `1e-6 * max(1, |value|)` of the exported model (ADR 0002), offline and streaming.
 - Timing and RTF are measured on CPU only, never GPU. On the TU Dresden HPC, CPU timing runs on Barnard (Sapphire Rapids CPU nodes), not Capella (GPU nodes); headline RTF comes from the reference CPU (the workstation, see the notes).
 - Every benchmark report records machine, CPU, flags, tier, versions, commit, governor/boost, threads and pinning (fields in the notes).
 - The engine runs one stream on one thread; benchmarks pin one thread per stream on Linux.
-- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements only scalar code with a single `mul_add` accumulator chain: the 2:1 resampler, `linear` and the safetensors loader `load_f32`; the streaming API, rate checks, multi-accumulator pairwise summation tree, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
+- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements the 2:1 resampler, `linear` and the safetensors loader `load_f32`, with a single `mul_add` accumulator chain per output, scalar except that the resampler computes several outputs side by side on x86-64 with AVX2 and FMA (detected at run time, same bits); the streaming API, rate checks, multi-accumulator pairwise summation tree, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
 - Speed baselines: Silero VAD 6.3 on ONNX Runtime with `intra_op_num_threads = 1`; PyTorch with `torch.set_num_threads(1)`.
 
 ## Working rules
@@ -112,7 +112,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `inferencing/openvad-core`: Rust inference engine.
 - `inferencing/openvad-rs`: PyO3 bindings.
 - `inferencing/fixtures`: parity fixtures.
-- `training/`: the `openvad_train` package: `sources/<name>/` (each data source's fetcher and, for the speech corpora, its adapter), `raw.py` (shared download, manifest and lock helpers), the `dataset/` construction pipeline (`just dataset`), the smoke fixture and docs exports.
+- `training/`: the `openvad_train` package: `sources/<name>/` (each data source's fetcher and, for the speech corpora, its adapter), `raw.py` (shared download, manifest and lock helpers), the `dataset/` construction pipeline (`just dataset`), the `train/` package (`just train`), the smoke fixture and docs exports.
 - `tools/`: MFA and Kaldi as shallow submodules, `tools/mfa` (the uv project that builds them), `tools/README.md`.
 - `benchmarking/`: the benchmark harness: `bench/` (the front, package `openvad_bench`: preparation, scheduling, scoring), `driver/` (the shared driver, package `openvad_bench_driver`), `adapters/<adapter>/` (one uv project per adapter; an adapter may serve several rows) and `CLAUDE.md`.
 - `docs/`: thesis and shared LaTeX sources; see `docs/README.md`.
@@ -132,7 +132,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
 - `just bench-meta [flags]`: add `upstream`, `pin`, `runtime_versions` and `upsampling` to the `meta.json` of every current run that lacks them; refuses next to a bench command or a leftover driver.
-- `just check-adapters`: lock-check, lint and test every benchmark adapter in its own environment, with the weights required; not part of `just check`.
+- `just check-adapters`: lock-check, lint and test every benchmark adapter in its own environment, with the weights required (except for an adapter with no pin yet); not part of `just check`.
 - `just fixtures`: regenerate the parity fixture (`just check` fails if the committed one is stale).
 - `just lint-py`: lint, format-check and type-check Python.
 - `just test-rs`: run Rust tests.
@@ -143,6 +143,8 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just watch <doc>`: rebuild a document on every save.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
 - `just dataset <stage>`: run one dataset construction stage (`python -m openvad_train.dataset`); every stage is listed in `data/README.md`.
+- `just train-cache [split ...]`: copy the published Small train and validation samples to the local training cache (`data/README.md`).
+- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. `--representation` (`stft`, `log_stft`, `log_mel`, `pcen`) and `--backbone` (`conv`, `gru`, `lstm`) pick the model variant. It refuses uncommitted code without `--allow-dirty`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
 - `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
 - `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
 - `just check-files`: the part of `just check` for lockfiles, file sizes, notebook outputs and the parity fixture.
