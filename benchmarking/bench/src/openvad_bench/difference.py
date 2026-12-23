@@ -8,8 +8,9 @@
 The difference is the mean over the pairs (one per training seed) of the mean over the benchmarks, each benchmark
 counting the same. Its interval has two parts, added in quadrature (`interval`): a bootstrap over the units and a t
 interval over the pairs. A resample draws the units of the whole group once, by name, so a unit is drawn for both
-systems and for every benchmark that holds it. The pairs are not drawn, because an interval from three pairs drawn from
-three runs from the smallest to the largest, which covers the truth in only 75% of the cases when only the seeds vary.
+systems and for every benchmark that holds it. The pairs are not drawn, because three pairs drawn from three give an
+interval from the smallest to the largest difference, and that covers the truth in only 75% of the cases when only the
+seeds vary.
 """
 
 import argparse
