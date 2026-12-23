@@ -300,7 +300,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule; PCEN takes ten times it"
     )
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--representation", choices=REPRESENTATIONS, default="stft", help="the input of the model")
+    parser.add_argument("--representation", choices=REPRESENTATIONS, default="log_mel", help="the input of the model")
     parser.add_argument("--backbone", choices=BACKBONES, default="gru", help="what follows the first convolutions")
     parser.add_argument("--no-phone-line", action="store_true", help="leave out the 8 kHz and G.711 step in training")
     parser.add_argument("--packet-loss", action="store_true", help="add lost and concealed packets to the train audio")

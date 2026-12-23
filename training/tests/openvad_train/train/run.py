@@ -131,10 +131,10 @@ def test_a_run_writes_its_files(tmp_path: Path, cache: Path) -> None:
         "batch_size": 2,
         "lr": 1e-3,
         "seed": 5,
-        "representation": "stft",
+        "representation": "log_mel",
         "backbone": "gru",
     }
-    assert config["parameters"] == 86_785  # folded, as in the exported file and notebook 08
+    assert config["parameters"] == 45_121  # folded, as in the exported file
     assert config["validation"] == "whole clips"
     assert config["cache"] == {
         "tier": "small",
@@ -220,10 +220,11 @@ def test_the_kept_weights_are_the_best_ones_of_the_metrics(
     tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(run, "CHECK_EVERY", 1)
-    train(tmp_path, "a", "--lr", "0.3", stop=StopAfter(1))
-    folder = train(tmp_path, "a", "--lr", "0.3", "--resume", stop=StopAfter(2))
+    options = ("--lr", "0.3", "--representation", "stft")  # this rate wrecks the STFT model in the second step
+    train(tmp_path, "a", *options, stop=StopAfter(1))
+    folder = train(tmp_path, "a", *options, "--resume", stop=StopAfter(2))
     best, *later = metrics(folder, "validation")
-    # This rate wrecks the model in the second step. The best value must also survive the resume.
+    # The best value must also survive the resume.
     assert max(line["auc"] for line in later) < best["auc"] - 0.1
     assert [line["best"] for line in (best, *later)] == [True, False, False]
     kept = load_weights(folder / "model.safetensors")
@@ -331,7 +332,7 @@ def test_resume_without_a_run_is_an_error(tmp_path: Path) -> None:
 
 def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path, cache: Path) -> None:
     train(tmp_path, "a", stop=StopAfter(1))
-    for other in (("--lr", "0.1"), ("--representation", "log_mel"), ("--backbone", "lstm")):
+    for other in (("--lr", "0.1"), ("--representation", "stft"), ("--backbone", "lstm")):
         with pytest.raises(SystemExit, match="other arguments"):
             train(tmp_path, "a", "--resume", *other)
     with (cache / "train.pcm").open("r+b") as pcm:  # the same rows with one other sample

@@ -15,23 +15,33 @@ The framing (window and stride) is open in [0006](0006-window-and-stride.md).
 - Su et al. 2026: MFCC vs. FBANK is a small, metric-dependent difference for small VADs.
 - Mohamed et al. 2012 / Purwins et al. 2019: no discrete cosine transform before neural nets.
 
+Measured on 2026-12-23: log-mel against PCEN with trained parameters, both on 40 mel energies, in the GRU model. Three seeds each of 50,000 steps on Medium, with a random gain of -30 to +10 dB on every training clip. AUC per frame on whole clips, Small's validation split ([0017](0017-experiment-budget.md)). The difference is PCEN minus log-mel with its 95 % interval (pooled t interval, 4 degrees of freedom).
+
+| Gain on the validation clips | Checkpoint | Log-mel | PCEN | Difference |
+|---|---|---|---|---|
+| none | exported (best validation AUC) | 0.97762 | 0.97650 | -0.00112 (-0.00229 to +0.00005) |
+| none | last step | 0.97684 | 0.97526 | -0.00158 (-0.00279 to -0.00036) |
+| -40 dB, outside the trained range | exported | 0.97499 | 0.97197 | -0.00302 (-0.00655 to +0.00051) |
+
+The rule was fixed before the first run. PCEN is taken if its interval lies above 0 without a gain, for both checkpoints, or, after a tie there, at -40 dB for the exported one. It did neither. The rule reads validation data only, no benchmark. Its limits: three seeds, differences under about 0.002 to 0.003 stay invisible, and Medium's additional sources are judged on Small's clips.
+
 ## Proposal
 
-- Fixed frontend (STFT magnitude or log-mel) as the baseline.
-- Ablations: (1) compression log vs. cube root vs. PCEN (PCEN is causal, cheap, suits telephone level variation); (2) mel vs. equivalent rectangular bandwidth (gammatone) weighting in the FFT domain (same cost); (3) MFCC vs. FBANK (discrete cosine transform on/off).
-- PCEN with trained parameters on 40 mel energies is explored in training, beside the STFT magnitude and the logarithms (owner, 2026-12-22).
-- Log-mel and PCEN both go on to OpenVAD Medium, both with random loudness in training ([0021](0021-telephone-channel-simulation.md)); the choice between them follows then (owner, 2026-12-22).
+- The model's input is log-mel (owner, 2026-12-23): the natural logarithm of 40 mel band energies, as measured above.
+- Ablations: (1) compression log vs. cube root, with PCEN measured above; (2) mel vs. equivalent rectangular bandwidth (gammatone) weighting in the FFT domain (same cost); (3) MFCC vs. FBANK (discrete cosine transform on/off).
+- The STFT magnitude, its logarithm and PCEN stay in the training code as variants for comparison.
 - LEAF and SincNet are only cited, not implemented in Rust. Both use symmetric (non-causal) filters.
 
 ## Consequences
 
 - One frontend at 16 kHz serves both input rates, because the engine upsamples 8 kHz input ([0009](0009-native-16khz-and-one-resampler.md)).
-- Engine output is bitwise identical across kernel tiers and uses no platform libm for transcendentals ([0026](0026-engine-determinism-and-kernel-tiers.md)). Log, cube-root and PCEN power functions therefore need a shared deterministic implementation in the Rust engine.
+- Engine output is bitwise identical across kernel tiers and uses no platform libm for transcendentals ([0026](0026-engine-determinism-and-kernel-tiers.md)). The logarithm therefore needs a shared deterministic implementation in the Rust engine.
+- Log-mel keeps no state between frames: the front end holds only the samples of its window.
+- The parity limit of [0002](0002-safetensors-weights.md) cannot hold for log-mel. Which limit replaces it is an open question there, to be answered before the port to Rust.
 
 ## Open questions
 
-- Is the baseline STFT magnitude or log-mel?
-- Which further frontends, beyond the baseline and the three ablations, are explored in PyTorch?
+- Which further frontends, beyond log-mel and the three ablations, are explored in PyTorch?
 
 ## References
 
