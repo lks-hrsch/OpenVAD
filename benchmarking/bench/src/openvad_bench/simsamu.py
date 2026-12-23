@@ -216,13 +216,16 @@ def prepare_native(workers: int) -> None:
     manifest = base / "manifest.parquet"
     if not manifest.is_file():
         raise FileNotFoundError(f"{manifest} is missing: run `just bench-prepare {DATASET}` first")
+    labels = base / "labels.parquet"
+    # the labels too: a changed label rule leaves the manifest as it was, and the two rates must share their labels
+    sources = f"base_manifest={file_sha256(manifest)}\nbase_labels={file_sha256(labels)}\nnative_offset=0"
     build(
         NATIVE_DATASET,
-        hashlib.sha256(f"base_manifest={file_sha256(manifest)}\nnative_offset=0".encode()).hexdigest(),
+        hashlib.sha256(sources.encode()).hexdigest(),
         pl.read_parquet(manifest).sort("file_id").to_dicts(),
         _cut,
         workers,
-        labels_from=base / "labels.parquet",
+        labels_from=labels,
         rate=NATIVE_RATE,
     )
 

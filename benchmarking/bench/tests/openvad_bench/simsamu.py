@@ -465,8 +465,12 @@ def test_prepare_cuts_the_native_dataset_from_the_prepared_base(stubbed, monkeyp
     assert "upsampling" not in metadata  # no system hears an upsample of ours, so no resampler delay is reported
     assert "resampler_delay_ms" not in metadata
     assert manifest_rate(manifest) == 8_000  # what the driver reads
-    of_base = hashlib.sha256((prepared_dir("simsamu") / "manifest.parquet").read_bytes()).hexdigest()
-    assert metadata[DIGEST_KEY] == hashlib.sha256(f"base_manifest={of_base}\nnative_offset=0".encode()).hexdigest()
+    of_base, of_labels = (
+        hashlib.sha256((prepared_dir("simsamu") / f"{name}.parquet").read_bytes()).hexdigest()
+        for name in ("manifest", "labels")
+    )
+    lines = f"base_manifest={of_base}\nbase_labels={of_labels}\nnative_offset=0"
+    assert metadata[DIGEST_KEY] == hashlib.sha256(lines.encode()).hexdigest()
     assert missing_cache(NATIVE) == []
 
 
@@ -500,6 +504,16 @@ def test_the_native_dataset_refuses_base_audio_that_differs_from_the_manifest(st
     path = cache_dir() / manifest_of()["path"][0]
     sf.write(str(path), np.zeros(2 * N8, np.float32), 16_000, subtype="FLOAT")
     with pytest.raises(ValueError, match=r"differs from the manifest; run: just bench-prepare simsamu"):
+        simsamu.prepare(NATIVE, 1)
+
+
+def test_the_native_dataset_refuses_to_keep_labels_that_changed_in_the_base(stubbed):
+    write_raw()
+    simsamu.prepare("simsamu", 1)
+    simsamu.prepare(NATIVE, 1)
+    labels = prepared_dir("simsamu") / "labels.parquet"  # the manifest does not name them, so it stays the same
+    pl.read_parquet(labels).with_columns(label=1 - pl.col("label")).write_parquet(labels)
+    with pytest.raises(ValueError, match=r"built from other source files"):
         simsamu.prepare(NATIVE, 1)
 
 
