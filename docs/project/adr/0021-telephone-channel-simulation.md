@@ -57,9 +57,11 @@ Train-time narrowband (owner, 2026-11-06):
 - Validation and test draw with a seed derived from `sample_id`, so scoring is repeatable. The scoring conditions are in [0020](0020-evaluation-benchmarks.md).
 - Decimator and interpolator together delay 4.125 ms at 67 taps, which rounds to 0 on the 10 ms grid. The transform computes the shift from the coefficients, and a test asserts the result.
 
+A training can leave the narrowband step out for every sample (`--no-phone-line`, off by default) to be compared with one that has it (proposed). Rows with a stored codec leg keep it, and `narrow_leg` rows keep the narrow band of theirs, so the comparison is about the train-time step and not about every trace of a telephone. Validation keeps the step. Packet loss and the line settings below need it, so each of them is refused together with `--no-phone-line`.
+
 Train-time packet loss (proposed):
 
-- For training, the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
+- For a training with packet loss (`packet_loss=True`, off by default), the data loader runs the narrowband step and packet loss with concealment as one step, `apply_channel` in `openvad_train.dataset.packet_loss`. Nothing of it is stored.
 - Packets are 20 ms. The loss pattern is a two-state Gilbert model: the Gilbert-Elliott model with no loss in the good state and every packet lost in the bad one. Each sample draws its rate and its mean burst length (owner, 2026-12-22):
 
   | Number | Value | Basis |
@@ -77,6 +79,8 @@ Train-time packet loss (proposed):
 - Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
 - Training, and only training, ignores the frames that concealment fills with silence, from 60 ms into a gap on and before the first received packet (owner, 2026-12-22). `apply_channel` returns them; every other concealed frame keeps its label ([0022](0022-frame-labels.md#channel-effects)).
 - Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)), whose rate of 5% is a design choice (proposed).
+
+Train-time line settings (proposed): a training can add a gain, line noise and a low-pass in front of the narrowband step (`apply_line` in `openvad_train.train.line`). All three are off by default, and none touches `narrow_native`, validation or test. The gain applies to every other sample, also to a `wide` one that skips the narrowband step; line noise and low-pass apply only on the narrowband path. A gain without line noise turns more of a quiet background into digital silence in G.711, so the two belong together.
 
 ### Tools
 
