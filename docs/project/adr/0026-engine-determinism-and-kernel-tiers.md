@@ -40,9 +40,9 @@ In implementation order:
 
 What is written by hand, and what the compiler does (owner, 2026-12-22):
 
-- The engine gets a second build of its plain code with AVX2 and FMA allowed, chosen at run time. On the generic x86-64 baseline every `mul_add` is a function call, which keeps the compiler from vectorising.
-- The compiler comes first: the plain code is written in a form that it can vectorise, and no kernel is written by hand unless the finished model turns out too slow. Over the compiler's code with AVX2 and FMA a kernel by hand gains about 1.3x for the FFT, 1.0x to 1.5x for matrix products with 40 inputs or more, and about 2x for shorter rows (notebook 09, Zen 4).
-- A speed test notices when a compiler update loses the speed of the second build. The bitwise tests cannot: slow code gives the same bits.
+- The engine gets a second build of its plain code with AVX2 and FMA allowed, chosen at run time: the same source compiled twice into one binary, once inside `#[target_feature(enable = "avx2,fma")]` functions, and picked by feature detection. No compiler flag changes. On the generic x86-64 baseline every `mul_add` is a function call, which keeps the compiler from vectorising.
+- The compiler comes first: the plain code is written in a form that it can vectorise, and no kernel is written by hand unless the finished model turns out too slow. Over the compiler's code with AVX2 and FMA a kernel by hand gains about 1.3x for the FFT, 1.0x to 1.5x for matrix products with 40 inputs or more, and about 2x for shorter rows (notebook 09, Zen 4, load average 7.3 on 12 cores at the start of the run).
+- A speed test is to notice when a compiler update loses the speed of the second build, since the bitwise tests cannot: slow code gives the same bits. What it compares and where it runs is open (see Open questions).
 - The rule on bits stays: the second build is bitwise identical to `scalar`, like every tier, and test 1 covers it.
 
 None of this is built yet, except that the resampler has such a path for its own code (see Consequences). The measurements behind it are in [notebook 09](../../../training/notebooks/09_speed.ipynb).
