@@ -126,6 +126,7 @@ $OPENVAD_DATA_DIR/
     voxpopuli/                annotations/asr_<lang>.tsv.gz, raw_audios/   session .ogg files
     voxcommunis/              textgrids/<archive>.zip   one zip of <clip_id>.TextGrid per language, kept packed
     ami/                      annotations/, audio/<meeting>/<meeting>.Headset-<n>.wav
+    plc-challenge-2022/       test_train.tar.gz, test_train.tar.gz.sha256   placed by hand, kept packed
     speech-commands/          speech_commands_v0.02/<word>/*.wav, speech_commands_test_set_v0.02/
   datasets/manual/            hand labels (ADR 0025): README.md, index.json, clips/hNNNN.wav, <USER>/hNNNN.{wav,TextGrid}
   datasets/processed/

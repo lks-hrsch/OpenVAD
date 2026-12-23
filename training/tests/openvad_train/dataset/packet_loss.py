@@ -317,12 +317,12 @@ def test_apply_channel_rejects_what_apply_narrowband_rejects(band, p_narrow, mat
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf])
-def test_concealing_the_wideband_signal_rejects_non_finite_audio(bad):
+def test_concealing_the_wideband_signal_rejects_non_finite_audio(monkeypatch, bad):
     x = noise(16000)
     x[100] = bad
-    seed = next(s for s in range(100) if draws(s, len(x))[1].any())
+    choose_loss(monkeypatch, np.arange(50) == 4)
     with pytest.raises(ValueError, match="1 non-finite"):
-        apply_channel(x, "wide", rng(seed), 0.0)
+        apply_channel(x, "wide", rng(), 0.0)
 
 
 @pytest.mark.parametrize("n", [16_000, 15_890])  # 15 890: the last packet and the last frame are partial
