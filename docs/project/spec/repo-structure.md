@@ -13,7 +13,7 @@ The rules that bind work in each part are in the `CLAUDE.md` files ([root](../..
 | `benchmarking/` | the benchmark harness: `bench/` (the front), `driver/` (the shared driver), `adapters/<adapter>/` (one uv project per adapter; an adapter may serve several rows), `adapters/_template/` and `adapters/README.md` (adding an adapter) and `CLAUDE.md`; see the [benchmark harness spec](benchmark-harness.md) |
 | `docs/` | the thesis, its shared sources and the project documents ([docs/README.md](../../README.md)) |
 | `data/` | git-ignored data and weights; only [data/README.md](../../../data/README.md) is committed |
-| `.claude/` | the project `CLAUDE.md` and settings |
+| `.claude/` | the project `CLAUDE.md`, the settings, the hookify rules and the skill `lanes` |
 | `justfile`, `pyproject.toml`, `Cargo.toml`, `rust-toolchain.toml`, `.cargo/config.toml`, `flake.nix`, `.envrc`, `.env.example` | build and environment |
 | `uv.lock`, `Cargo.lock`, `flake.lock`, `skills-lock.json` | lockfiles |
 
