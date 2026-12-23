@@ -7,13 +7,13 @@ from itertools import pairwise
 
 import numpy as np
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from openvad_train.dataset.labels import apply_gap_rule, rasterise, speech_ratio
+from synthetic_support import PROPERTY
 
 
-PROPERTY = settings(derandomize=True, database=None, deadline=None, max_examples=500)
 # Around a clip of up to 40 ms: out of range on both sides, unsorted, overlapping, touching, empty and reversed.
 INTERVALS = st.lists(
     st.tuples(st.integers(-20, 50), st.integers(-3, 20)).map(lambda w: (w[0], w[0] + w[1])), max_size=4
@@ -62,7 +62,9 @@ def test_tie_is_non_speech():
 
 @PROPERTY
 @given(INTERVALS, INTERVALS, N_SAMPLES, st.integers(-20, 20))
-@example([], [], 80, 0)  # half a frame rounds to even: no frame
+@example([], [], 80, 0)  # half a frame rounds to even: no frame, and in the spec's examples 10 and 12 frames
+@example([], [], 1_680, 0)
+@example([], [], 1_840, 0)
 def test_rasterise_is_its_definition_per_millisecond(speech, mask, n_samples, shift_ms):
     expected = []
     for frame in range(round(n_samples / 160)):

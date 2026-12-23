@@ -6,16 +6,13 @@
 from itertools import accumulate, pairwise
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from openvad_train.dataset.cutting import Chunk, cut_long, rebase, split_over
 from openvad_train.dataset.labels import apply_gap_rule
 from openvad_train.dataset.schema import Timing
-from synthetic_support import words
-
-
-PROPERTY = settings(derandomize=True, database=None, deadline=None, max_examples=500)
+from synthetic_support import PROPERTY, words
 
 
 def word_lists(
