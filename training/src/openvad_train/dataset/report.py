@@ -31,7 +31,7 @@ from typing import NamedTuple
 import numpy as np
 import polars as pl
 
-from openvad_train.dataset import align, construct, mix
+from openvad_train.dataset import align, construct, mix, packet_loss
 from openvad_train.dataset.config import (
     ALIGN_SPEAKER_CAP_HOURS,
     CONFIGS,
@@ -100,6 +100,21 @@ def _placeholders(cfg: BuildConfig) -> dict[str, tuple[str, str]]:
         "suppression_p": (str(cfg.suppression_p), "item 3: a placeholder chain probability"),
         "transient_p": (str(cfg.transient_p), "item 3: a placeholder chain probability"),
         "p_alaw": (str(_P_ALAW), "ADR 0021: a placeholder until the gateway log query has run"),
+        "p_lossless": (
+            str(packet_loss._P_LOSSLESS),
+            "ADR 0021: the share of samples without packet loss at train time, after Skype and video measurements",
+        ),
+        "loss_rates": (
+            ", ".join(f"{r:.0%}: {s}" for r, s in zip(packet_loss._RATES, packet_loss._RATE_SHARES, strict=True)),
+            "ADR 0021: a design choice with the shares of the lossy samples (owner, 2026-12-22)",
+        ),
+        "loss_bursts": (
+            ", ".join(
+                f"{r:.0%}: {short} ({share:.0%}) or {long}" for r, (share, short, long) in packet_loss._bursts().items()
+            ),
+            "ADR 0021: mean short (with their share) and long bursts in packets, fitted to the training traces of the"
+            " 2022 PLC Challenge (packet_loss_fit.py)",
+        ),
         "callhome_16khz": (
             f"16 kHz file, band {callhome.BAND}",
             "item 4: CallHome stays at 16 kHz with its 8 kHz content (sources/callhome/adapter.py)",

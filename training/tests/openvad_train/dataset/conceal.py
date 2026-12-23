@@ -6,7 +6,7 @@
 import numpy as np
 import pytest
 
-from openvad_train.dataset.conceal import conceal, silent_frames
+from openvad_train.dataset.conceal import conceal, fill_zeros, silent_frames
 
 
 RATES = pytest.mark.parametrize("rate", [8000, 16000])
@@ -226,17 +226,19 @@ def test_empty_audio_stays_empty():
     assert len(conceal(np.zeros(0, np.float32), np.zeros(0, bool), 16000)) == 0
 
 
+@pytest.mark.parametrize("fill", [conceal, fill_zeros])
 @pytest.mark.parametrize("rate", [0, 11025, 44100, 48000])
-def test_other_rates_raise(rate):
+def test_other_rates_raise(fill, rate):
     with pytest.raises(ValueError, match="sample_rate"):
-        conceal(noise(1600), losing(5), rate)
+        fill(noise(1600), losing(5), rate)
 
 
 @RATES
+@pytest.mark.parametrize("fill", [conceal, fill_zeros])
 @pytest.mark.parametrize("n_lost", [0, 5, 7])
-def test_a_wrong_length_of_lost_raises(rate, n_lost):
+def test_a_wrong_length_of_lost_raises(rate, fill, n_lost):
     with pytest.raises(ValueError, match="6 packets"):
-        conceal(noise(rate // 10 + 1), np.zeros(n_lost, bool), rate)
+        fill(noise(rate // 10 + 1), np.zeros(n_lost, bool), rate)
 
 
 @RATES
@@ -258,3 +260,15 @@ def test_the_frames_silenced_by_concealment(rate, lost_packets, silent):
     assert np.flatnonzero(silent_frames(lost)).tolist() == silent
     frames = conceal(noise(rate * 2 // 5), lost, rate).reshape(40, -1)
     assert np.flatnonzero((frames == 0).all(axis=1)).tolist() == silent
+
+
+@RATES
+def test_fill_zeros_silences_the_lost_packets_and_nothing_else(rate):
+    x, packet = noise(rate // 10 + 7), rate // 50  # the last packet is a partial one
+    before = x.copy()
+    out = fill_zeros(x, losing(6, 0, 3, 5), rate)
+    assert out.dtype == np.float32
+    assert np.array_equal(x, before)
+    for i in range(6):
+        part = slice(i * packet, (i + 1) * packet)
+        assert np.array_equal(out[part], np.zeros_like(x[part]) if i in (0, 3, 5) else x[part])

@@ -3,11 +3,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Packet-loss concealment by pitch repetition: what a telephone receiver plays when packets are missing.
+"""Packet-loss concealment: what a telephone receiver plays when packets are missing.
 
-It works in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour and not from any
-implementation. The appendix delays its output to smooth the audio before a gap. This version adds no delay: it only
-smooths inside the gap and after it.
+`fill_zeros` plays silence, `conceal` repeats the last pitch period. The repetition works in the manner of ITU-T G.711
+Appendix I, written from a description of the behaviour and not from any implementation. The appendix delays its output
+to smooth the audio before a gap. This version adds no delay: it only smooths inside the gap and after it.
 """
 
 import numpy as np
@@ -58,6 +58,25 @@ def silent_frames(lost: np.ndarray) -> np.ndarray:
     return silent
 
 
+def _packet_length(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> int:
+    """The samples of a 20 ms packet, after a check of the rate and of one entry in `lost` per packet of `audio`."""
+    if sample_rate not in (8000, 16000):
+        raise ValueError(f"sample_rate must be 8000 or 16000, got {sample_rate}")
+    packet = sample_rate // 50
+    n_packets = -(-len(audio) // packet)
+    if len(lost) != n_packets:
+        raise ValueError(f"{len(audio)} samples are {n_packets} packets, but lost has {len(lost)}")
+    return packet
+
+
+def fill_zeros(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> np.ndarray:
+    """`audio` with its lost 20 ms packets set to zero, as a new float32 array; the arguments are those of `conceal`."""
+    packet = _packet_length(audio, lost, sample_rate)
+    out = np.array(audio, np.float32)
+    out[np.repeat(lost, packet)[: len(out)]] = 0
+    return out
+
+
 def conceal(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> np.ndarray:
     """`audio` with its lost 20 ms packets filled by repeating the last pitch period, as a new float32 array.
 
@@ -66,16 +85,11 @@ def conceal(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> np.ndarray
     it are cross-faded from the repetition. Loss before any received audio gives zeros. There is no delay: a sample
     of the output depends on no later sample of the input.
     """
-    if sample_rate not in (8000, 16000):
-        raise ValueError(f"sample_rate must be 8000 or 16000, got {sample_rate}")
-    packet = sample_rate // 50
-    n_packets = -(-len(audio) // packet)
-    if len(lost) != n_packets:
-        raise ValueError(f"{len(audio)} samples are {n_packets} packets, but lost has {len(lost)}")
+    packet = _packet_length(audio, lost, sample_rate)
     ms = sample_rate // 1000
     out = np.array(audio, np.float32)
     fade_in = np.arange(1, _FADE_MS * ms + 1, dtype=np.float32) / (_FADE_MS * ms + 1)
-    first_received = int(np.argmin(lost)) * packet if n_packets else 0
+    first_received = int(np.argmin(lost)) * packet if len(lost) else 0
     for begin, end in _gaps(lost) * packet:
         after = out[end : end + len(fade_in)]
         n = min(end, len(out)) - begin + len(after)

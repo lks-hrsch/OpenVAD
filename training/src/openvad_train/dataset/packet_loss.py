@@ -5,9 +5,14 @@
 
 """Train-time packet loss (ADR 0021): which packets of a call are lost, and the channel step that applies it.
 
-The rates and the bursts, with their sources, are those of ADR 0021. Training ignores the frames that concealment fills
+The rates and their shares, with their sources, are those of ADR 0021; the bursts of each rate are fitted to real traces
+by `packet_loss_fit.py`, which writes `packet_loss_bursts.json`. Training ignores the frames that concealment fills
 with silence (ADR 0022).
 """
+
+import json
+from functools import cache
+from pathlib import Path
 
 import numpy as np
 
@@ -22,15 +27,26 @@ PACKET_MS = 20
 _P_LOSSLESS = 0.5
 _RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
 _RATE_SHARES = (0.35, 0.25, 0.20, 0.12, 0.08)  # of the calls that lose packets
-_SHORT_BURST, _LONG_BURST = 1.4, 4.5  # mean lengths in packets
-_P_SHORT_BURST = 0.9
+LONGEST_BURST = 50  # packets, 1 s
+BURSTS_FILE = Path(__file__).with_name("packet_loss_bursts.json")
 
 
-def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst: float) -> np.ndarray:
+@cache
+def _bursts() -> dict[float, tuple[float, float, float]]:
+    """For each of the `_RATES` the share of calls with short bursts and the mean short and long burst in packets, from
+    `packet_loss_bursts.json`."""
+    fits = json.loads(BURSTS_FILE.read_text(encoding="utf-8"))["rates"]
+    return {float(rate): (fit["short_share"], fit["short"], fit["long"]) for rate, fit in fits.items()}
+
+
+def burst_loss(
+    n_packets: int, rate: float, rng: np.random.Generator, mean_burst: float, longest: int | None = None
+) -> np.ndarray:
     """Two-state Gilbert model, True is lost: the stationary loss probability is `rate`, bursts average `mean_burst`.
 
     Takes `n_packets` draws from `rng`. A `rate` outside [0, 1), a `mean_burst` below 1 and a pair that would need a
-    good-to-bad probability above 1 raise `ValueError`.
+    good-to-bad probability above 1 raise `ValueError`. After `longest` lost packets in a row the next one is received.
+    That lowers the rate and the mean burst; at a mean of 10 packets and `longest` of 50 by less than 1 %.
     """
     if not 0.0 <= rate < 1.0:
         raise ValueError(f"rate must be in [0, 1), got {rate}")
@@ -41,16 +57,19 @@ def burst_loss(n_packets: int, rate: float, rng: np.random.Generator, mean_burst
         raise ValueError(f"rate {rate} with mean_burst {mean_burst} needs a good to bad probability of {enter} > 1")
     stay = 1.0 - 1.0 / mean_burst
     lost = np.empty(n_packets, bool)
+    run = 0
     threshold = rate  # the first state comes from the stationary distribution
     for i, u in enumerate(rng.random(n_packets).tolist()):
-        lost[i] = bad = u < threshold
+        lost[i] = bad = u < threshold and run != longest
+        run = run + 1 if bad else 0
         threshold = stay if bad else enter
     return lost
 
 
-def draw_mean_burst(rng: np.random.Generator) -> float:
-    """The mean burst length of one call that loses packets: short in 90 % of them, long in the others. One draw."""
-    return _SHORT_BURST if rng.random() < _P_SHORT_BURST else _LONG_BURST
+def draw_mean_burst(rate: float, rng: np.random.Generator) -> float:
+    """The mean burst length of one call at one of the `_RATES`: one draw picks the short or the long kind."""
+    short_share, short, long = _bursts()[rate]
+    return short if rng.random() < short_share else long
 
 
 def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
@@ -59,9 +78,9 @@ def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
     Takes `n_packets + 3` draws from `rng` whatever the outcome, so a sample's later draws do not depend on it.
     """
     lossless, pick = rng.random(2)
-    mean_burst = draw_mean_burst(rng)
-    rate = 0.0 if lossless < _P_LOSSLESS else _RATES[np.searchsorted(np.cumsum(_RATE_SHARES[:-1]), pick, "right")]
-    return burst_loss(n_packets, rate, rng, mean_burst)
+    rate = _RATES[np.searchsorted(np.cumsum(_RATE_SHARES[:-1]), pick, "right")]
+    mean_burst = draw_mean_burst(rate, rng)
+    return burst_loss(n_packets, 0.0 if lossless < _P_LOSSLESS else rate, rng, mean_burst, LONGEST_BURST)
 
 
 def apply_channel(
