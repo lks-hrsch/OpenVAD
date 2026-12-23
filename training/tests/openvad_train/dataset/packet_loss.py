@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from openvad_rs import decimate_2x, interpolate_2x
+from openvad_train.dataset import packet_loss
 from openvad_train.dataset.conceal import conceal, silent_frames
 from openvad_train.dataset.g711 import alaw_roundtrip, mulaw_roundtrip
 from openvad_train.dataset.labels import frame_count
@@ -63,10 +64,22 @@ def test_a_cap_ends_a_burst_and_changes_nothing_before_it():
     free, capped = burst_loss(200_000, 0.1, rng(), 10.0), burst_loss(200_000, 0.1, rng(), 10.0, longest=50)
     assert burst_lengths(free).max() > 50
     assert burst_lengths(capped).max() == 50
-    assert capped.mean() == pytest.approx(0.1, rel=0.1)
     differs = int(np.argmax(free != capped))
     assert free[differs - 50 : differs + 1].all()  # the first change is the packet after 50 lost ones
     assert not capped[differs]
+
+
+def test_a_cap_of_50_at_a_mean_of_10_costs_less_than_one_percent_of_the_rate_and_the_mean_burst():
+    # The same draws with and without the cap, so the difference is the cap's alone; about 100 bursts reach it.
+    free, capped = burst_loss(2_000_000, 0.1, rng(), 10.0), burst_loss(2_000_000, 0.1, rng(), 10.0, longest=50)
+    assert 0.99 < capped.mean() / free.mean() < 1
+    assert 0.99 < burst_lengths(capped).mean() / burst_lengths(free).mean() < 1
+
+
+@pytest.mark.parametrize("longest", [0, -1])
+def test_a_cap_below_one_raises(longest):
+    with pytest.raises(ValueError, match="longest"):
+        burst_loss(10, 0.1, rng(), 2.0, longest)
 
 
 def test_a_cap_takes_no_further_draws():
@@ -262,14 +275,18 @@ def test_real_calls_are_never_touched():
         assert not silent.any()
 
 
+def choose_loss(monkeypatch: pytest.MonkeyPatch, lost: np.ndarray) -> None:
+    """Every later `apply_channel` loses these packets, whatever its generator."""
+    monkeypatch.setattr(packet_loss, "draw_loss", lambda *_: lost)
+
+
 @pytest.mark.parametrize("p_narrow", [0.0, 1.0])
-def test_the_fill_of_a_lost_packet_lands_in_its_frames(p_narrow):
+def test_the_fill_of_a_lost_packet_lands_in_its_frames(monkeypatch, p_narrow):
     x = noise(3200)
-    # A seed that loses one packet, neither the first nor the last.
-    seed = next(s for s in range(1000) if (lost := draws(s, len(x))[1]).sum() == 1 and lost[1:-1].any())
-    packet = int(np.argmax(draws(seed, len(x))[1]))
-    out, _ = apply_channel(x, "wide", rng(seed), p_narrow)
-    clean = apply_narrowband(x, "wide", rng(seed), p_narrow)
+    packet = 4
+    choose_loss(monkeypatch, np.arange(10) == packet)
+    out, _ = apply_channel(x, "wide", rng(), p_narrow)
+    clean = apply_narrowband(x, "wide", rng(), p_narrow)
     delay = label_shift_samples() if p_narrow else 0
     begin, end = 320 * packet, 320 * (packet + 1)
     changed = np.flatnonzero(out != clean)
@@ -310,18 +327,20 @@ def test_concealing_the_wideband_signal_rejects_non_finite_audio(bad):
 
 @pytest.mark.parametrize("n", [16_000, 15_890])  # 15 890: the last packet and the last frame are partial
 @pytest.mark.parametrize("p_narrow", [0.0, 1.0])
-def test_the_frames_reported_silent_are_those_with_more_than_half_their_samples_silenced(p_narrow, n):
+def test_the_frames_reported_silent_are_those_with_more_than_half_their_samples_silenced(monkeypatch, p_narrow, n):
     x = noise(n)
-    frames, at_start, at_end = 0, False, False
-    ends_silent = next(s for s in range(100_000) if silent_frames(draws(s, n)[1])[frame_count(n) - 1])
-    for seed in (*range(600), ends_silent):
+
+    def checked(seed: int) -> np.ndarray:
         out, silent = apply_channel(x, "wide", rng(seed), p_narrow)
         zeros = [np.mean(out[160 * i : 160 * (i + 1)] == 0) > 0.5 for i in range(frame_count(n))]
         assert silent.dtype == np.bool_
         assert silent.tolist() == zeros
-        frames += int(silent.sum())
-        at_start |= bool(silent[0])
-        at_end |= bool(silent[-1])
-    assert frames > 0
-    assert at_start
-    assert at_end
+        return silent
+
+    assert sum(int(checked(seed).sum()) for seed in range(600)) > 0
+    lost = np.zeros(-(-n // 320), bool)
+    lost[:1] = lost[-5:] = True  # silence at both ends
+    choose_loss(monkeypatch, lost)
+    silent = checked(0)
+    assert silent[0]
+    assert silent[-1]

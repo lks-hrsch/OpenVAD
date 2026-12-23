@@ -15,6 +15,7 @@ A clip is one flag per 20 ms packet. Its own loss rate is taken as given, so the
 
 import hashlib
 import json
+import math
 import sys
 import tarfile
 from pathlib import Path
@@ -23,7 +24,7 @@ from typing import IO
 import numpy as np
 from scipy.optimize import minimize
 
-from openvad_train.dataset.packet_loss import BURSTS_FILE, burst_loss
+from openvad_train.dataset.packet_loss import BURSTS_FILE, LONGEST_BURST, burst_loss
 
 
 SOURCE = "https://github.com/microsoft/PLC-Challenge"
@@ -111,23 +112,27 @@ def fit_gilbert_elliott(lost: np.ndarray) -> tuple[float, float]:
     return numbers(min(fits, key=lambda fit: fit.fun).x)
 
 
-def _tails(clips: np.ndarray) -> str:
-    """The shares of the bursts longer than 1, 3, 6 and 10 packets and of the gaps longer than 2, 10 and 50."""
+def _bursts_and_gaps(clips: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The lengths in packets of all bursts and of all gaps between two bursts of a clip."""
     bursts, gaps = [], []
     for lost in clips:
         edges = np.flatnonzero(np.diff(lost, prepend=False, append=False)).reshape(-1, 2)
         bursts.append(edges[:, 1] - edges[:, 0])
         gaps.append(edges[1:, 0] - edges[:-1, 1])
-    burst, gap = np.concatenate(bursts), np.concatenate(gaps)
-    return " | ".join(
-        "".join(f"{np.mean(lengths > n):8.3f}" for n in limits)
-        for lengths, limits in ((burst, (1, 3, 6, 10)), (gap, (2, 10, 50)))
-    )
+    return np.concatenate(bursts), np.concatenate(gaps)
+
+
+def _shares(lengths: np.ndarray, limits: tuple[int, ...]) -> str:
+    return "".join(f"{np.mean(lengths > n):8.3f}" for n in limits)
 
 
 def fit_bin(lost: np.ndarray, rng: np.random.Generator) -> dict:
-    """The numbers of one loss-rate bin: `short`, `long` and the share of the short kind from all clips, and the mean
-    log-likelihood per clip of every model on one half of them after a fit to the other. Prints the comparison."""
+    """The numbers of one loss-rate bin: `short`, `long` and the share of the short kind from all clips.
+
+    From a fit to one half of them, on the other half: every model's mean log-likelihood per clip, the lead of two
+    chains over one with its 95% interval over clips, and the shares of long bursts and gaps in the traces and in calls
+    drawn from each model with the cap of `packet_loss.py`. Prints the comparison.
+    """
     first = rng.random(len(lost)) < 0.5
     seen, unseen = lost[first], lost[~first]
     one, (share, short, long), (bad, p_lost) = fit_one(seen), fit_two(seen), fit_gilbert_elliott(seen)
@@ -136,24 +141,31 @@ def fit_bin(lost: np.ndarray, rng: np.random.Generator) -> dict:
         kinds = np.log(share) + log_likelihood(unseen, short), np.log(1.0 - share) + log_likelihood(unseen, long)
         return np.logaddexp(*kinds)
 
-    held_out = {
-        "one_chain": log_likelihood(unseen, one).mean(),
-        "gilbert_elliott": log_likelihood(unseen, bad, p_lost).mean(),
-        "two_chains": two(share, short, long).mean(),
+    per_clip = {
+        "one_chain": log_likelihood(unseen, one),
+        "gilbert_elliott": log_likelihood(unseen, bad, p_lost),
+        "two_chains": two(share, short, long),
     }
+    held_out = {name: values.mean() for name, values in per_clip.items()}
+    lead = per_clip["two_chains"] - per_clip["one_chain"]
+    interval = 1.96 * lead.std(ddof=1) / math.sqrt(lead.size)
     rates = unseen.mean(1).tolist()
-    drawn = {
-        "one chain": [burst_loss(PACKETS, rate, rng, one) for rate in rates],
-        "Gilbert-Elliott": [
-            burst_loss(PACKETS, min(rate / p_lost, 0.5), rng, bad) & (rng.random(PACKETS) < p_lost) for rate in rates
-        ],
-        "two chains": [burst_loss(PACKETS, rate, rng, short if rng.random() < share else long) for rate in rates],
+
+    def draw(rate: float, mean_burst: float) -> np.ndarray:
+        return burst_loss(PACKETS, rate, rng, mean_burst, LONGEST_BURST)
+
+    clips = {
+        "traces": unseen,
+        "one_chain": [draw(rate, one) for rate in rates],
+        "gilbert_elliott": [draw(min(rate / p_lost, 0.5), bad) & (rng.random(PACKETS) < p_lost) for rate in rates],
+        "two_chains": [draw(rate, short if rng.random() < share else long) for rate in rates],
     }
+    lengths = {name: _bursts_and_gaps(np.array(drawn)) for name, drawn in clips.items()}
     print(f"{len(lost)} clips, mean rate {lost.mean():.3f}; bursts > 1, 3, 6, 10 | gaps > 2, 10, 50")
-    print(f"  {'traces':16s}{_tails(unseen)}")
-    for name, clips in drawn.items():
-        print(f"  {name:16s}{_tails(np.array(clips))}")
+    for name, (burst, gap) in lengths.items():
+        print(f"  {name:16s}{_shares(burst, (1, 3, 6, 10))} | {_shares(gap, (2, 10, 50))}")
     print("  held-out log-likelihood per clip:", ", ".join(f"{k} {v:.2f}" for k, v in held_out.items()))
+    print(f"  two chains over one: {lead.mean():.2f} +- {interval:.3f}")
     share, short, long = fit_two(lost)
     return {
         "short_share": round(share, 2),
@@ -161,6 +173,9 @@ def fit_bin(lost: np.ndarray, rng: np.random.Generator) -> dict:
         "long": round(long, 2),
         "clips": len(lost),
         "held_out_log_likelihood": {name: round(float(value), 2) for name, value in held_out.items()},
+        "two_chains_over_one": {"lead": round(float(lead.mean()), 2), "interval_95": round(float(interval), 3)},
+        "bursts_over_120_ms": {name: round(float(np.mean(burst > 6)), 3) for name, (burst, _) in lengths.items()},
+        "gaps_over_200_ms": {name: round(float(np.mean(gap > 10)), 3) for name, (_, gap) in lengths.items()},
     }
 
 

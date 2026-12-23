@@ -110,7 +110,7 @@ def _placeholders(cfg: BuildConfig) -> dict[str, tuple[str, str]]:
         ),
         "loss_bursts": (
             ", ".join(
-                f"{r:.0%}: {short} ({share:.0%}) or {long}" for r, (share, short, long) in packet_loss._bursts().items()
+                f"{r:.0%}: {b.short} ({b.short_share:.0%}) or {b.long}" for r, b in packet_loss._bursts().items()
             ),
             "ADR 0021: mean short (with their share) and long bursts in packets, fitted to the training traces of the"
             " 2022 PLC Challenge (packet_loss_fit.py)",

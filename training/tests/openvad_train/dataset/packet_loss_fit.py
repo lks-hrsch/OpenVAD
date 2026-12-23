@@ -15,6 +15,7 @@ from openvad_train.dataset.packet_loss import burst_loss
 from openvad_train.dataset.packet_loss_fit import (
     BINS,
     PACKETS,
+    fit_bin,
     fit_gilbert_elliott,
     fit_one,
     fit_two,
@@ -99,7 +100,27 @@ def test_main_writes_the_numbers_and_no_trace(monkeypatch, tmp_path):
     assert [float(rate) for rate in written["rates"]] == list(BINS)
     assert all(1.0 < fit["short"] < fit["long"] for fit in written["rates"].values())
     assert all(0.0 < fit["short_share"] < 1.0 for fit in written["rates"].values())
+    for fit in written["rates"].values():
+        log_likelihoods, lead = fit["held_out_log_likelihood"], fit["two_chains_over_one"]
+        difference = log_likelihoods["two_chains"] - log_likelihoods["one_chain"]
+        assert lead["lead"] == pytest.approx(difference, abs=0.02)
+        assert lead["interval_95"] > 0.0
+        models = ["traces", "one_chain", "gilbert_elliott", "two_chains"]
+        assert list(fit["bursts_over_120_ms"]) == list(fit["gaps_over_200_ms"]) == models
     assert (tmp_path / "bursts.json").stat().st_size < 5000
+
+
+def test_the_drawn_comparison_has_the_cap_of_the_generator(monkeypatch):
+    longest = []
+
+    def recording(n_packets, rate, rng, mean_burst, cap=None):
+        longest.append(cap)
+        return burst_loss(n_packets, rate, rng, mean_burst, cap)
+
+    monkeypatch.setattr(packet_loss_fit, "burst_loss", recording)
+    fit_bin(clips(60, 0.1, 2.0), np.random.default_rng(0))
+    assert longest
+    assert set(longest) == {packet_loss.LONGEST_BURST}
 
 
 def test_the_committed_fit_covers_every_rate_of_training():

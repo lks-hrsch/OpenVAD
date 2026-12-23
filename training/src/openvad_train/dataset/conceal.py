@@ -70,7 +70,10 @@ def _packet_length(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> int
 
 
 def fill_zeros(audio: np.ndarray, lost: np.ndarray, sample_rate: int) -> np.ndarray:
-    """`audio` with its lost 20 ms packets set to zero, as a new float32 array; the arguments are those of `conceal`."""
+    """`audio` with its lost 20 ms packets set to zero, as a new float32 array; the arguments are those of `conceal`.
+
+    No caller yet: ADR 0021 holds it as the second concealment, of the test grid and of a later training.
+    """
     packet = _packet_length(audio, lost, sample_rate)
     out = np.array(audio, np.float32)
     out[np.repeat(lost, packet)[: len(out)]] = 0

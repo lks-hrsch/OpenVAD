@@ -42,6 +42,22 @@
         "one_chain": -25.86,
         "gilbert_elliott": -25.74,
         "two_chains": -25.1
+      },
+      "two_chains_over_one": {
+        "lead": 0.76,
+        "interval_95": 0.082
+      },
+      "bursts_over_120_ms": {
+        "traces": 0.012,
+        "one_chain": 0.0,
+        "gilbert_elliott": 0.0,
+        "two_chains": 0.009
+      },
+      "gaps_over_200_ms": {
+        "traces": 0.755,
+        "one_chain": 0.873,
+        "gilbert_elliott": 0.836,
+        "two_chains": 0.863
       }
     },
     "0.03": {
@@ -53,6 +69,22 @@
         "one_chain": -59.12,
         "gilbert_elliott": -58.7,
         "two_chains": -56.16
+      },
+      "two_chains_over_one": {
+        "lead": 2.96,
+        "interval_95": 0.217
+      },
+      "bursts_over_120_ms": {
+        "traces": 0.021,
+        "one_chain": 0.001,
+        "gilbert_elliott": 0.001,
+        "two_chains": 0.017
+      },
+      "gaps_over_200_ms": {
+        "traces": 0.617,
+        "one_chain": 0.784,
+        "gilbert_elliott": 0.722,
+        "two_chains": 0.756
       }
     },
     "0.05": {
@@ -64,6 +96,22 @@
         "one_chain": -92.54,
         "gilbert_elliott": -91.74,
         "two_chains": -87.19
+      },
+      "two_chains_over_one": {
+        "lead": 5.35,
+        "interval_95": 0.371
+      },
+      "bursts_over_120_ms": {
+        "traces": 0.027,
+        "one_chain": 0.003,
+        "gilbert_elliott": 0.003,
+        "two_chains": 0.025
+      },
+      "gaps_over_200_ms": {
+        "traces": 0.482,
+        "one_chain": 0.665,
+        "gilbert_elliott": 0.603,
+        "two_chains": 0.622
       }
     },
     "0.1": {
@@ -75,6 +123,22 @@
         "one_chain": -147.49,
         "gilbert_elliott": -146.16,
         "two_chains": -135.31
+      },
+      "two_chains_over_one": {
+        "lead": 12.18,
+        "interval_95": 0.563
+      },
+      "bursts_over_120_ms": {
+        "traces": 0.033,
+        "one_chain": 0.009,
+        "gilbert_elliott": 0.008,
+        "two_chains": 0.034
+      },
+      "gaps_over_200_ms": {
+        "traces": 0.306,
+        "one_chain": 0.472,
+        "gilbert_elliott": 0.438,
+        "two_chains": 0.409
       }
     },
     "0.2": {
@@ -86,6 +150,22 @@
         "one_chain": -232.37,
         "gilbert_elliott": -229.38,
         "two_chains": -215.56
+      },
+      "two_chains_over_one": {
+        "lead": 16.8,
+        "interval_95": 0.939
+      },
+      "bursts_over_120_ms": {
+        "traces": 0.037,
+        "one_chain": 0.013,
+        "gilbert_elliott": 0.01,
+        "two_chains": 0.036
+      },
+      "gaps_over_200_ms": {
+        "traces": 0.133,
+        "one_chain": 0.21,
+        "gilbert_elliott": 0.201,
+        "two_chains": 0.184
       }
     }
   }

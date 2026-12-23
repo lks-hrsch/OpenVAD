@@ -13,6 +13,7 @@ with silence (ADR 0022).
 import json
 from functools import cache
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -31,12 +32,17 @@ LONGEST_BURST = 50  # packets, 1 s
 BURSTS_FILE = Path(__file__).with_name("packet_loss_bursts.json")
 
 
+class _Bursts(NamedTuple):
+    short_share: float  # of the calls, those with short bursts
+    short: float  # mean burst in packets
+    long: float
+
+
 @cache
-def _bursts() -> dict[float, tuple[float, float, float]]:
-    """For each of the `_RATES` the share of calls with short bursts and the mean short and long burst in packets, from
-    `packet_loss_bursts.json`."""
+def _bursts() -> dict[float, _Bursts]:
+    """The bursts of each of the `_RATES`, from `packet_loss_bursts.json`."""
     fits = json.loads(BURSTS_FILE.read_text(encoding="utf-8"))["rates"]
-    return {float(rate): (fit["short_share"], fit["short"], fit["long"]) for rate, fit in fits.items()}
+    return {float(rate): _Bursts(*(fit[name] for name in _Bursts._fields)) for rate, fit in fits.items()}
 
 
 def burst_loss(
@@ -45,13 +51,16 @@ def burst_loss(
     """Two-state Gilbert model, True is lost: the stationary loss probability is `rate`, bursts average `mean_burst`.
 
     Takes `n_packets` draws from `rng`. A `rate` outside [0, 1), a `mean_burst` below 1 and a pair that would need a
-    good-to-bad probability above 1 raise `ValueError`. After `longest` lost packets in a row the next one is received.
+    good-to-bad probability above 1 raise `ValueError`, as does a `longest` below 1. After `longest` lost packets in a
+    row the next one is received.
     That lowers the rate and the mean burst; at a mean of 10 packets and `longest` of 50 by less than 1 %.
     """
     if not 0.0 <= rate < 1.0:
         raise ValueError(f"rate must be in [0, 1), got {rate}")
     if not mean_burst >= 1.0:
         raise ValueError(f"mean_burst must be at least 1, got {mean_burst}")
+    if longest is not None and longest < 1:
+        raise ValueError(f"longest must be at least 1 or None, got {longest}")
     enter = rate / (1.0 - rate) / mean_burst
     if rate * (1.0 + mean_burst) > mean_burst:  # enter > 1, but an exact 1 does not round above it
         raise ValueError(f"rate {rate} with mean_burst {mean_burst} needs a good to bad probability of {enter} > 1")
@@ -68,8 +77,8 @@ def burst_loss(
 
 def draw_mean_burst(rate: float, rng: np.random.Generator) -> float:
     """The mean burst length of one call at one of the `_RATES`: one draw picks the short or the long kind."""
-    short_share, short, long = _bursts()[rate]
-    return short if rng.random() < short_share else long
+    bursts = _bursts()[rate]
+    return bursts.short if rng.random() < bursts.short_share else bursts.long
 
 
 def draw_loss(n_packets: int, rng: np.random.Generator) -> np.ndarray:
