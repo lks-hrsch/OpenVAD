@@ -15,8 +15,13 @@ fmt:
     cargo fmt --all
     @if command -v nixfmt >/dev/null; then nixfmt flake.nix; fi
 
-# lint and type-check, check the lockfile, file sizes, notebook outputs, fixtures and engine dependencies, run all tests (the codec tests fail, not skip, without the pinned ffmpeg)
-check: lint-py lint-rs guard-engine
+# lint and type-check, check the lockfile, file sizes, notebook outputs, fixtures and engine dependencies (all of this side by side), then run all tests (the codec tests fail, not skip, without the pinned ffmpeg)
+[parallel]
+check: lint-py lint-rs guard-engine check-files
+    OPENVAD_REQUIRE_FFMPEG=1 just test
+
+# check the lockfiles, file sizes, notebook outputs and the parity fixture (part of `just check`)
+check-files:
     #!/usr/bin/env bash
     set -euo pipefail
     # uv.lock, and the tools/mfa lock when MFA is checked out at a tag, which its locked version comes from (the flake's uv-lock hook checks only uv.lock)
@@ -34,11 +39,11 @@ check: lint-py lint-rs guard-engine
     # the committed parity fixture is not stale
     just fixtures
     git diff --exit-code inferencing/fixtures
-    OPENVAD_REQUIRE_FFMPEG=1 just test
 
 # run all tests, Python ones in parallel (without the pinned ffmpeg, some codec and construct tests skip and the rest fail)
 test: test-rs
-    uv run pytest -n auto
+    # without a limit every worker's BLAS takes all cores
+    OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 POLARS_MAX_THREADS=2 uv run pytest -n auto
 
 # regenerate the parity fixture
 fixtures:

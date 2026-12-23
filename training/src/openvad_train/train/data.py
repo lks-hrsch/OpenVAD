@@ -161,8 +161,9 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         elif self._phone_line:
             audio = apply_narrowband(audio, band, rng, _P_NARROW)
         if self._loudness is not None:  # the level at which a device hands over the audio, so behind the whole call
-            rng = np.random.default_rng([self._seed, epoch, index, 2])
-            audio = apply_line(audio, False, rng, gain_db=self._loudness)
+            audio = apply_line(
+                audio, False, np.random.default_rng([self._seed, epoch, index, 2]), gain_db=self._loudness
+            )
         targets = frame_targets(labels, size // STRIDE)
         targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
         return torch.from_numpy(audio), torch.from_numpy(targets)
