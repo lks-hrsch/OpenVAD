@@ -105,8 +105,9 @@ the one weights file. `alkove-8k` runs only on the native 8 kHz datasets (`<base
 
 Peak resident memory on 2026-12-22 (streaming `predict` on 6 files cut from upstream's `speech.wav` and `enroll.wav`):
 83.1 MB for `alkove` at chunk 512, 76.4 MB for `alkove-8k` at chunk 160. The package alone peaks at 39.4 MB over 20
-synthetic files of 20 s. No run on a benchmark dataset has measured this version yet. `peak_rss_mb` is 300 MB, from
-292.6 MB on `librivad-medium` with `alkove` 0.6.1.
+synthetic files of 20 s. In the benchmark runs of 2026-12-23 (phobos) `alkove` peaks at 282.2 MB and `alkove-8k` at
+281.4 MB, except on `ava`, whose long recordings take every system over 1 GB (`alkove`: 1,614 MB). `peak_rss_mb` is
+300 MB, from 292.6 MB on `librivad-medium` with `alkove` 0.6.1.
 
 ## Notes
 
@@ -129,7 +130,7 @@ synthetic files of 20 s. No run on a benchmark dataset has measured this version
   compiled code. On 10 files of `librivad-small`, taken and rendered the same way, it gives what the shipped `Band`
   gave: never on, and a mean that ends between -76.4 and -74.4 dB. It was on at some point in 58 of the 61 `simsamu`
   recordings, for a median of 2.1 % and at most 18.2 % of the sounding time, and on `speech.wav` and `enroll.wav` for
-  0 % and 16 to 26 %. Behind Alkove's own resampler, as in `alkove-8k`, it is on for 96 to 99 % of the sounding time of
+  0 % and 16 to 26 %. Behind Alkove's own resampler, as in `alkove-8k`, it is on for 95 to 99 % of the sounding time of
   the same 10 files, which is every frame after the first 7, and for 97 to 98 % of the two clips.
 - The shipped `Band` agrees with the reimplementation where the stage is on. On 2026-12-23 the sdist's `band.rs`,
   compiled with `rustc` beside its `math.rs` and `js.rs` and given a printout per frame in a scratch copy, set the same
