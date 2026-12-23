@@ -7,7 +7,7 @@ from itertools import pairwise
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from openvad_train.dataset.labels import apply_gap_rule, rasterise, speech_ratio
@@ -62,6 +62,7 @@ def test_tie_is_non_speech():
 
 @PROPERTY
 @given(INTERVALS, INTERVALS, N_SAMPLES, st.integers(-20, 20))
+@example([], [], 80, 0)  # half a frame rounds to even: no frame
 def test_rasterise_is_its_definition_per_millisecond(speech, mask, n_samples, shift_ms):
     expected = []
     for frame in range(round(n_samples / 160)):
