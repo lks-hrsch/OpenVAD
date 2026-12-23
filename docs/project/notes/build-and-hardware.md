@@ -69,7 +69,7 @@ Rules:
   2. `neon` (aarch64; part of the baseline on Apple): for development on the Mac.
   3. `avx2` (`avx2` + `fma`): portable x86 path.
   4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`): production candidate for the company cluster.
-  5. `avx512vnni` INT8: the final precision ([ADR 0016](../adr/0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23). It is the production-relevant low-precision path because VNNI is the only AI acceleration Cascade Lake has.
+  5. `avx512vnni`: the INT8 dot product in one instruction. Every tier computes INT8, the final precision ([ADR 0016](../adr/0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23). The tier is the production-relevant one because VNNI is the only AI acceleration Cascade Lake has.
 - **No BF16, FP16 or AMX kernels.** The production CPU (Cascade Lake) lacks them and they conflict with the FP32 reproducibility goal. Ask the owner before adding any. BF16 may still be studied in PyTorch ([ADR 0016](../adr/0016-int8-ptq-optional-pruning-cut.md)).
 - The common denominator of all x86 machines is x86-64-v4 + AVX512_VNNI, but kernels are selected at **runtime** (`is_x86_feature_detected!`, `std::arch::is_aarch64_feature_detected!`, `#[target_feature(enable = "...")]` on the kernel functions), never via `target-cpu` at compile time. **Never commit `-C target-cpu=native`**: a binary built on Zen 4/5 can crash with SIGILL on Cascade Lake (VBMI, AVX-VNNI, ...). Local experiments with the `target-cpu` names above are fine but must not leak into committed config, and reported numbers must state it.
 - Provide a forced-tier override for tests and benchmarks (e.g. env var `OPENVAD_KERNEL=scalar|neon|avx2|avx512|auto`). Requesting an unsupported tier is an error, not a silent fallback. The selected tier is exposed via the API and logged, so every benchmark reports it.
@@ -77,7 +77,7 @@ Rules:
 - At VAD size (hidden size 64–128) per-call overhead dominates; wide SIMD only pays off with a **batch API across concurrent streams** (matrix-matrix instead of matrix-vector). Design `openvad-core` so that a batched step can be added later without breaking the single-stream API.
 - The model size budget is **bytes, not parameters**: weights + state + activations should fit the 1 MB/core L2 (2 MB on the 8470). Details in [ADR 0008](../adr/0008-byte-size-budget.md).
 
-## Determinism rules (FP32 engine)
+## Determinism rules
 
 - Goal: **bitwise identical outputs across all kernel tiers and all machines in [Machines](#machines)** for the Rust engine. PyTorch-to-Rust parity is checked within `1e-6 * max(1, |value|)` (ADR 0002) against golden vectors (inputs, outputs, per-layer activations).
 - **Canonical reduction order:** every dot product and reduction uses a fixed number of partial accumulators (e.g. 16) and a fixed final pairwise summation tree; tail handling is part of the definition. Scalar (16 accumulators), NEON (4 × 4 lanes), AVX2 (2 × 8) and AVX-512 (1 × 16) implement exactly the same order.

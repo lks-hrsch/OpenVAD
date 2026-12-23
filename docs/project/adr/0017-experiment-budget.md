@@ -22,7 +22,7 @@ Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-
   The training loop has less: the first 4 s of each of Small's 3,842 validation clips, 4.2 h of their 11.3 h.
 - Retune the 2 or 3 best configurations on the tier of the full training (learning rate, width, epochs) before their seeds.
 - Compare runs by steps or frames seen, not by epochs.
-- Number formats only on the final model.
+- Every model that is compared with another is scored in FP32 and in INT8 ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23). Other number formats only on the final model.
 
 ## Open questions
 

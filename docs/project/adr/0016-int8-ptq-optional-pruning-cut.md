@@ -8,17 +8,24 @@ Status: Accepted (2026-10-30)
 - INT8 is the relevant format for production: the Xeon Gold 6230 has AVX-512 VNNI. It has no BF16 and no FP16 arithmetic.
 - Unstructured sparsity gives the dense Rust GEMV no speed-up.
 
-Measured on 2026-12-23 with the log-mel GRU model (45 k parameters, three seeds of 10,000 steps on Small). AUC is the change against FP32 on Small's whole validation clips, the mean of the seeds; at -40 dB the audio is 40 dB quieter. Speed is the network without the front end, per step of 16 ms, on one core of the Ryzen 9 7900X (boost on, governor `powersave`), in a C program with AVX-512 kernels written by hand and built with `-march=znver4`.
+Measured on 2026-12-23 with the log-mel GRU model (45 k parameters, three seeds of 10,000 steps on Small). AUC is the change against FP32 on Small's whole validation clips, the mean of the seeds; at -40 dB the audio is 40 dB quieter. Speed is the network without the front end, per step of 16 ms, on one core of the Ryzen 9 7900X (boost on, governor `powersave`), in a C program with AVX-512 kernels written by hand and built with `-march=znver4`. The INT4 time is from a second run, in which FP32 took 1.12 µs.
 
-| Format | AUC at 0 dB | AUC at -40 dB | Time per step | Weights |
+| Format | AUC at 0 dB | AUC at -40 dB | Time per step | Weight matrices |
 |---|---|---|---|---|
-| FP32 | 0.9722 | 0.9674 | 1.13 µs | 174 KB |
-| BF16 | 0.0000 | -0.0001 | 0.61 µs | 87 KB |
-| INT8, one activation scale per frame | 0.0000 | 0.0000 | 0.39 µs | 44 KB |
-| INT8, fixed activation scales | -0.0001 | -0.0002 | not measured | 44 KB |
-| INT4 weights, INT8 activations | -0.0024 | -0.0074 | 0.42 µs | 22 KB |
+| FP32 | 0.9722 | 0.9674 | 1.13 µs | 174 KiB |
+| BF16 | 0.0000 | 0.0000 | 0.61 µs | 87 KiB |
+| INT8, one activation scale per frame | 0.0000 | 0.0000 | 0.39 µs | 44 KiB |
+| INT8, fixed activation scales | -0.0001 | -0.0002 | not measured | 44 KiB |
+| INT4 weights, INT8 activations | -0.0024 | -0.0074 | 0.42 µs | 22 KiB |
 
-A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16 alike, and the data loader limits a real run to about 24 ms per step.
+The way the engine is built matters more than the format. A measuring tool in Rust, one step on the same machine:
+
+| Part | Generic x86-64 baseline | AVX2 and FMA allowed |
+|---|---|---|
+| Front end, log-mel with 40 bands | 4.9 µs | 0.27 µs |
+| The model's first layer | 13.3 µs | 0.23 µs |
+
+A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16 alike. A real run takes about 24 ms per step, so the format does not limit it. Every run uses PyTorch's default: everything is stored in FP32, and cuDNN computes the GRU in TF32.
 
 ## Decision
 
@@ -37,9 +44,9 @@ A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16
 
 ## Consequences
 
-- The INT8 path is part of the engine, no longer an extension: `scalar` defines its result, and every tier has to give the same bits. The integer sums are exact; the scales and everything in FP32 follow the FP32 rules of [0026](0026-engine-determinism-and-kernel-tiers.md).
-- The front end decides the total time first: as shipped it takes about 18 µs per step, about 0.5 µs when compiled with AVX2 and FMA. INT8 is worth its work only after that second build.
-- A CPU without VNNI gains less: INT8 then takes several instructions per product.
+- INT8 belongs to the engine, not to the optional extensions. No INT8 kernel exists yet. `scalar` defines the result, and every tier has to give the same bits. The integer sums are exact; the scales and everything in FP32 follow the FP32 rules of [0026](0026-engine-determinism-and-kernel-tiers.md).
+- INT8 is worth its work only in an engine whose plain code is also built with AVX2 and FMA and chosen at run time. Without that, the front end and the first layer alone take 18 µs per step, and INT8 saves less than 1 µs.
+- An x86 CPU without VNNI should gain less, because INT8 then takes several instructions per product. This is not measured.
 
 ## Open questions
 
@@ -47,6 +54,6 @@ A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16
 - Which loss of AUC counts as noticeable, so that QAT follows? The three seeds differ by 0.0005 at 0 dB.
 - Does the compiler reach the speed of the INT8 kernel written by hand, or does INT8 need a kernel by hand?
 - How fast is INT8 on the Xeon Gold 6230? Only Zen 4 is measured.
-- One activation scale per frame, or fixed scales? Fixed scales save the search for the largest value; their speed is not measured.
+- How much time would fixed activation scales save? They need no search for the largest value of a frame.
 - Are the weights quantised at export, as INT8 tensors in the safetensors file, or by the engine when it loads FP32?
 - Does the higher-precision rule apply if the final model is Mamba ([0012](0012-classifier-backbone.md) is Proposed)? The measured GRU keeps its state in FP32.
