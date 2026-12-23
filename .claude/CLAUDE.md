@@ -74,7 +74,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
   - Explicit `mul_add`/FMA in every tier; no fast-math or reassociation.
   - No platform libm for transcendentals.
   - No FTZ/DAZ changes without asking the owner.
-- Required tests: every tier vs `scalar` bitwise, golden checksums, and PyTorch parity per layer within `1e-6 * max(1, |value|)` of the exported model (ADR 0002), offline and streaming.
+- Required tests: every tier vs `scalar` bitwise, golden checksums, and PyTorch parity per layer within the limits of ADR 0002 of the exported model (`1e-6 * max(1, |value|)`; for log-mel in parts), offline and streaming.
 - Timing and RTF are measured on CPU only, never GPU. On the TU Dresden HPC, CPU timing runs on Barnard (Sapphire Rapids CPU nodes), not Capella (GPU nodes); headline RTF comes from the reference CPU (the workstation, see the notes).
 - Every benchmark report records machine, CPU, flags, tier, versions, commit, governor/boost, threads and pinning (fields in the notes).
 - The engine runs one stream on one thread; benchmarks pin one thread per stream on Linux.

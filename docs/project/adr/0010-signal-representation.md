@@ -37,7 +37,7 @@ The rule was fixed before the first run. PCEN is taken if its interval lies abov
 - One frontend at 16 kHz serves both input rates, because the engine upsamples 8 kHz input ([0009](0009-native-16khz-and-one-resampler.md)).
 - Engine output is bitwise identical across kernel tiers and uses no platform libm for transcendentals ([0026](0026-engine-determinism-and-kernel-tiers.md)). The logarithm therefore needs a shared deterministic implementation in the Rust engine.
 - Log-mel keeps no state between frames: the front end holds only the samples of its window.
-- The parity limit of [0002](0002-safetensors-weights.md) cannot hold for log-mel. Which limit replaces it is an open question there, to be answered before the port to Rust.
+- The parity limit of `1e-6` cannot hold for log-mel from the audio to the output. [0002](0002-safetensors-weights.md) sets the limits for its parts.
 
 ## Open questions
 
