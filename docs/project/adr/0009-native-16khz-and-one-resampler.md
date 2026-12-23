@@ -22,7 +22,7 @@ The engine design follows from this: it runs natively at 16 kHz and upsamples 8 
 - The input rate is set once at stream creation (for example `Stream::new(model, sample_rate)`) and fixed for the stream's lifetime.
 - The streaming API accepts any block length (for example `Stream::push(samples)`) and buffers internally up to the model's stride.
 - One resampler for 8 and 16 kHz conversion: `openvad-core` provides a 2:1 decimator and a 2:1 interpolator, exposed via `openvad-rs`. The engine, training and the benchmarks all use it. It is fixed and documented. Other rates in data preparation use ffmpeg, with the version recorded in the manifest (owner, 2026-11-04).
-  - One exception: the benchmark row `alkove-8k` gets the 8 kHz signal and upsamples it with Alkove's own resampler, because only then does Cue's fix for narrowband audio switch on; its 8 kHz audio is a temporary local copy (owner, 2026-12-22).
+  - One exception: the benchmark row `alkove-8k` gets the 8 kHz signal and upsamples it with Alkove's own resampler, because only then is Cue's fix for narrowband audio on almost all the time; its 8 kHz audio is a temporary local copy (owner, 2026-12-22).
 - The filter is fixed in the dataset construction phase (owner, 2026-11-06): a half-band decimator and interpolator, causal and linear-phase, 67 taps, at least 70 dB stopband, with committed coefficients and explicit `mul_add` in the canonical order.
   - 67 taps reach -73.3 dB, where 63 taps reach only -69.6 dB, short of the 70 dB stopband.
   - A committed script designs the coefficients, and the hash of the coefficients goes in the dataset manifest.
