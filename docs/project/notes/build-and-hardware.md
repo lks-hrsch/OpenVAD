@@ -79,7 +79,7 @@ Rules:
 
 ## Determinism rules (FP32 engine)
 
-- Goal: **bitwise identical outputs across all kernel tiers and all machines in [Machines](#machines)** for the Rust engine. PyTorch-to-Rust parity is checked within an absolute tolerance of `1e-6` (ADR 0002) against golden vectors (inputs, outputs, per-layer activations).
+- Goal: **bitwise identical outputs across all kernel tiers and all machines in [Machines](#machines)** for the Rust engine. PyTorch-to-Rust parity is checked within `1e-6 * max(1, |value|)` (ADR 0002) against golden vectors (inputs, outputs, per-layer activations).
 - **Canonical reduction order:** every dot product and reduction uses a fixed number of partial accumulators (e.g. 16) and a fixed final pairwise summation tree; tail handling is part of the definition. Scalar (16 accumulators), NEON (4 × 4 lanes), AVX2 (2 × 8) and AVX-512 (1 × 16) implement exactly the same order.
 - Use `f32::mul_add` / FMA intrinsics **explicitly and in every tier**, including scalar, so all tiers round identically. Rust never contracts mul+add on its own; do not rely on either behaviour implicitly. No fast-math intrinsics (`fadd_fast` etc.), no reassociation.
 - **Transcendentals** (exp, tanh, sigmoid, log in the frontend): never the platform libm (macOS libm and glibc differ). Either the pure-Rust `libm` crate evaluated per lane, or one shared polynomial approximation written with the same `mul_add` sequence in every tier (accuracy checked against `libm`). The same choice in all tiers.
@@ -112,7 +112,7 @@ Where the repo differed from the owner prompt, and what was recorded here:
 - The repo uses `LD_LIBRARY_PATH`, not nix-ld.
 - No CI: there is no `.github/` directory, and the owner decided against CI for now.
 - No `target-cpu` or `RUSTFLAGS` exists in `.cargo/config.toml`, `flake.nix` or `justfile`; nothing was removed.
-- Parity tolerance stays at `1e-6` (ADR 0002); the looser tolerance in the prompt was not adopted.
+- Parity tolerance is `1e-6 * max(1, |value|)` (ADR 0002); the looser tolerance in the prompt was not adopted.
 
 ## Open questions
 

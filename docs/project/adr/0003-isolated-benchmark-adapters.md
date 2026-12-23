@@ -14,6 +14,7 @@ Each adapter pins the exact upstream version and documents the licence and upstr
 A reference adapter may depend on one package of ours, the shared `benchmarking/driver` (the `Detector` protocol, the chunk loop and causal hold), and imports nothing else of ours; adapters and the front exchange data through files only, as defined in the [benchmark prediction spec](../spec/benchmark-predictions.md) and the [benchmark harness spec](../spec/benchmark-harness.md) (owner, 2026-12-04).
 The driver and the front (`benchmarking/bench`) are workspace members.
 Adapters read audio prepared offline and never import `openvad-rs`.
+The adapter of our own model, `openvad`, also imports the canonical model package `inferencing/openvad` by path, because that model must not be duplicated; its source digest is part of the adapter's run ids (proposed).
 
 Reference systems:
 

@@ -151,6 +151,30 @@ def test_current_run_id_hashes_the_files_on_disk(tmp_path):
     )
 
 
+def test_a_row_without_model_source_keeps_the_id_it_had():
+    # stored runs are found by this hash: a change of it predicts every row again
+    row = make_row()
+    parts = ["m", "512", "16000", "silero", "1.0", "ab" * 32, "l", "a", "d"]
+    assert run_id("m", 512, 16_000, row, "l", "a", "d") == hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def test_current_run_id_hashes_the_model_source(tmp_path):
+    adapters = tmp_path / "adapters"
+    write_adapter(adapters, "openvad")
+    write_manifest_stub("librivad-medium")
+    plain = load_rows(adapters)[0]
+    model = tmp_path / "model"
+    (model / "src" / "openvad").mkdir(parents=True)
+    (model / "src" / "openvad" / "model.py").write_text("STRIDE = 256\n")
+    row = replace(plain, model_source=model)
+
+    first = current_run_id(row, "librivad-medium", 512)
+    assert first != current_run_id(plain, "librivad-medium", 512)
+    assert first == current_run_id(row, "librivad-medium", 512)
+    (model / "src" / "openvad" / "model.py").write_text("STRIDE = 128\n")
+    assert current_run_id(row, "librivad-medium", 512) != first
+
+
 def test_current_run_id_hashes_the_dataset_rate(tmp_path):
     adapters = tmp_path / "adapters"
     adapter = write_adapter(adapters, "silero")

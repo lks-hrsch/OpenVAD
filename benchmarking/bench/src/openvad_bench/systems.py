@@ -64,6 +64,7 @@ class Row:
     weights_sha256: str
     upstream: str
     pin: str
+    model_source: Path | None = None  # code of ours that the adapter imports: its source is in the run id
 
 
 def load_rows(adapters_root: Path) -> list[Row]:
@@ -81,6 +82,9 @@ def load_rows(adapters_root: Path) -> list[Row]:
             raise ValueError(f"{where}: no [[row]] table")
         if not isinstance(tables, list) or not all(isinstance(table, dict) for table in tables):
             raise ValueError(f"{where}: row must be a list of [[row]] tables, got {tables!r}")
+        model_source = system.get("model_source")
+        if model_source is not None and not _text(model_source):
+            raise ValueError(f"{where}: model_source must be a non-empty string, got {model_source!r}")
         for table in tables:
             name = table.get("name")
             if not _text(name):
@@ -117,6 +121,7 @@ def load_rows(adapters_root: Path) -> list[Row]:
                 weights_sha256=table.get("weights_sha256", system["weights_sha256"]),
                 upstream=system["upstream"],
                 pin=system["pin"],
+                model_source=None if model_source is None else adapter_dir / model_source,
             )
     if not rows:
         raise SystemExit(f"no rows: no */system.toml under {adapters_root}")
