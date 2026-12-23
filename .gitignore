@@ -1,6 +1,7 @@
 .agents/
 # restored by `just skills` from skills-lock.json
-.claude/skills/
+.claude/skills/*
+!.claude/skills/lanes/
 .venv
 target/
 .direnv/
@@ -18,5 +19,6 @@ graphify-out/
 
 # Working files of the superpowers skills (plans, ledgers, review packages)
 .superpowers/
-# machine-local Claude files (CLAUDE.local.md, hookify rules)
+# machine-local Claude files; the hookify rules are tracked, because hookify reads them from the current worktree only
 *.local.md
+!.claude/hookify.*.local.md

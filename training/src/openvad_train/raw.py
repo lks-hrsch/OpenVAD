@@ -183,7 +183,8 @@ def stop_on_signals() -> None:
     """Make SIGTERM (a shutdown) and SIGHUP (a closed terminal) stop the run as Ctrl+C does, so the `finally` blocks
     release its locks. The first of them ignores both from then on: a systemd scope stop sends SIGTERM and then SIGHUP,
     and a second `KeyboardInterrupt` would cut that cleanup short. A SIGHUP ignored at start (`nohup`) stays ignored.
-    For the stage entry points (`python -m openvad_train.dataset` and `python -m openvad_train.fetch`) only.
+    For the entry points that fetch or build data (`python -m openvad_train.dataset`, `openvad_train.fetch` and
+    `openvad_train.train.cache`); `openvad_train.train.run` finishes its step on a signal and has its own handlers.
 
     The kernel hands a process signal to any thread that does not block it, such as numpy's BLAS pool, and CPython's C
     handler on that thread only flags the main thread, which sleeps on in a blocking call (a restarted

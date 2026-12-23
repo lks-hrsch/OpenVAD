@@ -40,7 +40,7 @@ Published Picovoice curves are cited only; Cobra is commercial and is not run.
 
 ### Conditions
 
-Three conditions over validation and test (owner, 2026-11-06):
+Three conditions over validation and test (owner, 2026-11-06), and a proposed fourth:
 
 - 16 kHz: the stored audio.
 - 8 kHz: derived from the same test set with the OpenVAD resampler (decimate, interpolate; no G.711), so bandwidth is the only variable.
