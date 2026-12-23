@@ -215,6 +215,16 @@ def test_split_over_takes_the_longest_gap_in_the_second_half_not_the_latest():
     assert split_over(t) == [Chunk(0, 17_000), Chunk(17_000, 40_000)]
 
 
+def test_split_over_takes_a_gap_with_its_midpoint_exactly_at_the_limit():
+    t = timing([(0, 20_000), (20_400, 29_000), (31_000, 50_000)])  # midpoints 20.2 s and 30 s, the longer gap last
+    assert split_over(t) == [Chunk(0, 30_000), Chunk(30_000, 50_000)]
+
+
+def test_split_over_counts_a_midpoint_exactly_half_way_to_the_limit_to_the_first_half():
+    t = timing([(0, 14_000), (16_000, 20_000), (20_400, 50_000)])  # midpoints 15 s and 20.2 s, the longer gap first
+    assert split_over(t) == [Chunk(0, 20_200), Chunk(20_200, 50_000)]
+
+
 def test_split_over_counts_unsorted_and_overlapping_words_once():
     assert split_over(timing([(20_000, 40_000), (0, 21_000)])) == [Chunk(0, 40_000)]
 
