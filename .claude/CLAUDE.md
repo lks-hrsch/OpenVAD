@@ -87,6 +87,11 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - Conventional Commits.
 - Commit inside `nix develop` (`nix develop -c git commit ...`): the pre-commit hooks come from `git-hooks.nix` in `flake.nix` and run only there. Never bypass them with `PRE_COMMIT_ALLOW_NO_CONFIG`.
 - Never use the em dash character.
+- Before a commit, run the test files of every module that imports what you changed, in `training/tests` and in `benchmarking/bench/tests`: the benchmark front imports `openvad_train`, so a changed constant there breaks tests here.
+- A test that needs a random event (a lost packet, a long burst) uses an input on which the event is practically certain, not a seed on which it happens to occur.
+- One heavy job at a time on a machine: a full check, a training, a cache build or a benchmark. A timing needs the machine to itself.
+- After a squash merge, a branch stacked on the merged one conflicts with `main`. If the squash commit's tree equals the merged branch's last commit (`git diff` is empty), run `git merge -s ours <squash commit>` on the stacked branch, then merge `main`.
+- The hookify rules (`.claude/hookify.*.local.md`) are tracked: hookify reads them from the current worktree only.
 - Tests mirror the implementation tree and keep its file names: `training/src/openvad_train/sources/callhome/fetch.py` is tested by `training/tests/openvad_train/sources/callhome/fetch.py`, and a crate's `src/lib.rs` by its `tests/lib.rs` (or `tests/lib.py` for the PyO3 bindings). Helpers shared across test files live in `training/tests/support/` (tests of a support helper itself keep a `test_*.py` prefix so they do not collide with the helper's name). Never add an `__init__.py` under a tests tree: pytest would import it as the real package and shadow it, so code in a package's `__init__.py` keeps a `test_*.py` file.
 
 ## Language
@@ -142,4 +147,5 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. `--representation` (`stft`, `log_stft`, `log_mel`, `pcen`) and `--backbone` (`conv`, `gru`, `lstm`) pick the model variant. It refuses uncommitted code without `--allow-dirty`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
 - `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
 - `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
+- `just check-files`: the part of `just check` for lockfiles, file sizes, notebook outputs and the parity fixture.
 - `just skills`: restore the Claude skills pinned in `skills-lock.json` (needs Node).
