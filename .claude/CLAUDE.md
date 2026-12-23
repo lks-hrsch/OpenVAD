@@ -67,6 +67,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - No BF16, FP16 or AMX kernels without asking the owner (BF16 only as a PyTorch study).
 - `OPENVAD_KERNEL` forces a tier. An unsupported tier is an error, not a fallback. The selected tier is exposed and logged.
 - Never hard-code "widest wins". `avx2` vs `avx512` on the company cluster is measured under full-node load.
+- Besides the tiers, the plain code gets a second build with AVX2 and FMA, chosen at run time, and the compiler comes before kernels written by hand ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md); not built yet).
 - Keep the single-stream API extensible to a batched multi-stream step.
 - The size budget is bytes: if possible weights + state + activations fit 1 MB L2 per core.
 - Determinism: engine output is bitwise identical across tiers and machines.
@@ -124,7 +125,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 
 - `just setup`: fetch the `docs/tudcd-scr` submodule and install the Python workspace (never clones `tools/`).
 - `just fmt`: format all code.
-- `just check`: lint and type-check everything, plus the lockfile check, the large-file guard, the notebook output guard (no committed `.ipynb` keeps outputs, ADR 0024), fixtures, the engine guard and tests. It sets `OPENVAD_REQUIRE_FFMPEG=1`, so the codec tests fail, not skip, without the pinned ffmpeg (`data/README.md`).
+- `just check`: lint and type-check everything (except that the notebooks are not type-checked and the speed tool of notebook 09, behind the feature `speed-tool`, is neither compiled nor linted), plus the lockfile check, the large-file guard, the notebook output guard (no committed `.ipynb` keeps outputs, ADR 0024), fixtures, the engine guard and tests. It sets `OPENVAD_REQUIRE_FFMPEG=1`, so the codec tests fail, not skip, without the pinned ffmpeg (`data/README.md`).
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
 - `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).

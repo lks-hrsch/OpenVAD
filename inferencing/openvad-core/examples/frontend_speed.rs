@@ -7,7 +7,14 @@
 //! tiers of ADR 0026 gain. A measuring tool, not engine code.
 //!
 //! ```sh
-//! taskset -c 8 cargo run --release --locked -p openvad-core --example frontend_speed > training/notebooks/09_speed.json
+//! taskset -c 8 cargo run --release --locked -p openvad-core --features speed-tool --example frontend_speed > training/notebooks/09_speed.json
+//! ```
+//!
+//! The feature `speed-tool` keeps it out of the engine's builds, so `just check` formats it but neither compiles nor
+//! lints it. After a change, run:
+//!
+//! ```sh
+//! cargo clippy --release --locked -p openvad-core --features speed-tool --example frontend_speed -- -D warnings
 //! ```
 //!
 //! Two builds of the same plain code let the compiler use wider instructions; `avx2` and `avx512` are intrinsics. The
@@ -20,8 +27,10 @@
 //! The tables are built with the f64 functions of the standard library, so their last bit may differ between
 //! machines. That is fine for timing; the engine would need committed tables.
 
-// The workspace denies unsafe code; intrinsics need it. The contract of every `unsafe fn` here is the same: the CPU
-// has the features of the tier. Slice bounds are checked in debug builds.
+// The workspace denies unsafe code. It is lifted in this file only, which is no engine code: the intrinsics of the
+// hand-written tiers and the `target_feature` functions need it. The contract of every `unsafe fn` here is the same:
+// the CPU has the features of the tier. Slice bounds are checked in debug builds. `unsafe_op_in_unsafe_fn` is off as
+// well: nearly every `unsafe fn` here is an intrinsic or a chain of them, so a block in each would repeat its signature.
 #![allow(unsafe_code, unsafe_op_in_unsafe_fn)]
 #![allow(
     clippy::cast_possible_truncation,
