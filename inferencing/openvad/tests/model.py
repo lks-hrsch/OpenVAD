@@ -148,8 +148,8 @@ def test_every_variant_streams_what_it_computes_offline(
     model, audio = exported(eval_model(representation, backbone)), noise(2, 16_000)
     streamed, offline = layers(model, audio, stream=True), layers(model, audio)
     if representation == "log_mel":
-        # Its sums depend on the number of frames in the last bit, and the first convolution amplifies that past the
-        # limit: only the output is held to it (ADR 0002, open question).
+        # Its sums depend on the number of frames in the last bit, and the first convolution amplifies that past
+        # `1e-6`: only the output is held to it (ADR 0002 gives log-mel its own limits).
         streamed, offline = {"head": streamed["head"]}, {"head": offline["head"]}
     assert_parity(streamed, offline)
 
