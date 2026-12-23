@@ -8,7 +8,7 @@ Status: Accepted (2026-10-30)
 - INT8 is the relevant format for production: the Xeon Gold 6230 has AVX-512 VNNI. It has no BF16 and no FP16 arithmetic.
 - Unstructured sparsity gives the dense Rust GEMV no speed-up.
 
-Measured on 2026-12-23 with the log-mel GRU model (45 k parameters, three seeds of 10,000 steps on Small). AUC is the change against FP32 on Small's whole validation clips, the mean of the seeds; at -40 dB the audio is 40 dB quieter. Speed is the network without the front end, per step of 16 ms, on one core of the Ryzen 9 7900X (boost on, governor `powersave`), in a C program with AVX-512 kernels written by hand and built with `-march=znver4`. The INT4 time is from a second run, in which FP32 took 1.12 µs.
+Measured on 2026-12-23 with the log-mel GRU model (45 k parameters, three seeds of 10,000 steps on Small). AUC is on Small's whole validation clips, the mean of the seeds: the FP32 row has the AUC itself, every other row its change against FP32, where 0.0000 is a change too small for the fourth decimal place. At -40 dB the whole clip, its noise included, is made 40 dB quieter. The INT8 and INT4 rows have one weight scale per row of a matrix. Speed is the network without the front end, per step of 16 ms, on one core of the Ryzen 9 7900X (boost on, governor `powersave`), in a C program with AVX-512 kernels written by hand and built with `-march=znver4`. The INT4 time is from a second run, in which FP32 took 1.12 µs.
 
 | Format | AUC at 0 dB | AUC at -40 dB | Time per step | Weight matrices |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@ The way the engine is built matters more than the format. A measuring tool in Ru
 | Front end, log-mel with 40 bands | 4.9 µs | 0.27 µs |
 | The model's first layer | 13.3 µs | 0.23 µs |
 
-A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16 alike. A real run takes about 24 ms per step, so the format does not limit it. Every run uses PyTorch's default: everything is stored in FP32, and cuDNN computes the GRU in TF32.
+A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16 alike. A real run takes about 24 ms per step, which is what the data loader needs for a batch, so the format does not limit it. Every run uses PyTorch's default: everything is stored in FP32, and cuDNN computes the GRU in TF32.
 
 ## Decision
 
@@ -45,7 +45,7 @@ A training step on the RTX 4090 takes 2.1 to 2.2 ms in FP32, TF32, BF16 and FP16
 ## Consequences
 
 - INT8 belongs to the engine, not to the optional extensions. No INT8 kernel exists yet. `scalar` defines the result, and every tier has to give the same bits. The integer sums are exact; the scales and everything in FP32 follow the FP32 rules of [0026](0026-engine-determinism-and-kernel-tiers.md).
-- INT8 is worth its work only in an engine whose plain code is also built with AVX2 and FMA and chosen at run time. Without that, the front end and the first layer alone take 18 µs per step, and INT8 saves less than 1 µs.
+- INT8 is worth its work only in an engine whose plain code is also built with AVX2 and FMA and chosen at run time. Without that, the front end and the first layer alone take 18 µs per step (second table), and INT8 saves less than 1 µs (first table, whose kernels use AVX-512).
 - An x86 CPU without VNNI should gain less, because INT8 then takes several instructions per product. This is not measured.
 
 ## Open questions

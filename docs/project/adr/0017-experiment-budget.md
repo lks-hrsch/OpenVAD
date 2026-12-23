@@ -4,7 +4,7 @@ Status: Proposed
 
 ## Context
 
-The full grid (windows × representations × backbones × number formats × seeds) is several hundred runs, but week 10 is the only slot for variants.
+The full grid (windows × representations × backbones × seeds) is several hundred runs, but week 10 is the only slot for variants.
 A native 8 kHz model is an optional extension ([0009](0009-native-16khz-and-one-resampler.md)), not a grid axis.
 Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-representation.md) and [0012](0012-classifier-backbone.md).
 

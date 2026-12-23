@@ -36,7 +36,7 @@ In implementation order:
 2. `neon` (aarch64).
 3. `avx2` (`avx2` + `fma`).
 4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`).
-5. `avx512vnni`: the INT8 dot product in one instruction. Every tier computes INT8, the final precision ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23).
+5. `avx512vnni`: the INT8 dot product in one instruction. Every tier has to compute INT8, the final precision ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23).
 
 - Tiers are selected at runtime by feature detection, never by `target-cpu` at compile time. Release artefacts (wheels) target the generic baselines.
 - `target-cpu` is never committed. Local `target-cpu` experiments are fine, but must be stated with any reported number.
