@@ -365,7 +365,7 @@ def test_a_run_that_validated_on_the_first_4_s_does_not_resume(tmp_path: Path) -
     assert json.loads(path.read_text()) == config
 
 
-@pytest.mark.parametrize(("representation", "backbone"), [("log_mel", "conv"), ("pcen", "gru")])
+@pytest.mark.parametrize(("representation", "backbone"), [("log_stft", "conv"), ("pcen", "gru")])
 def test_a_run_trains_the_representation_and_backbone_it_is_given(
     tmp_path: Path, representation: str, backbone: str
 ) -> None:

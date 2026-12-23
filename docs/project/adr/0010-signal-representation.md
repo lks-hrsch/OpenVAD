@@ -15,7 +15,7 @@ The framing (window and stride) is open in [0006](0006-window-and-stride.md).
 - Su et al. 2026: MFCC vs. FBANK is a small, metric-dependent difference for small VADs.
 - Mohamed et al. 2012 / Purwins et al. 2019: no discrete cosine transform before neural nets.
 
-Measured on 2026-12-23: log-mel against PCEN with trained parameters, both on 40 mel energies, in the GRU model. Three seeds each of 50,000 steps on Medium, with a random gain of -30 to +10 dB on every training clip. AUC per frame on whole clips, Small's validation split ([0017](0017-experiment-budget.md)). The difference is PCEN minus log-mel with its 95 % interval (pooled t interval, 4 degrees of freedom).
+Measured on 2026-12-23: log-mel against PCEN with trained parameters, both on 40 mel energies, in the GRU model. Three seeds each of 50,000 steps on Medium, with a random gain of -30 to +10 dB on every training clip. AUC per frame on whole clips, Small's validation split ([0017](0017-experiment-budget.md)). The columns are means over the seeds; the difference is PCEN minus log-mel with its 95 % interval (pooled t interval, 4 degrees of freedom).
 
 | Gain on the validation clips | Checkpoint | Log-mel | PCEN | Difference |
 |---|---|---|---|---|
@@ -23,13 +23,13 @@ Measured on 2026-12-23: log-mel against PCEN with trained parameters, both on 40
 | none | last step | 0.97684 | 0.97526 | -0.00158 (-0.00279 to -0.00036) |
 | -40 dB, outside the trained range | exported | 0.97499 | 0.97197 | -0.00302 (-0.00655 to +0.00051) |
 
-The rule was fixed before the first run. PCEN is taken if its interval lies above 0 without a gain, for both checkpoints, or, after a tie there, at -40 dB for the exported one. It did neither. The rule reads validation data only, no benchmark. Its limits: three seeds, differences under about 0.002 to 0.003 stay invisible, and Medium's additional sources are judged on Small's clips.
+The rule was fixed before the first run. PCEN is taken if its interval lies above 0 without a gain, for both checkpoints, or, after a tie there, at -40 dB for the exported one. It did neither. The rule reads validation data only, no benchmark. Its limits: with three seeds, differences below about 0.0012 without a gain and 0.0035 at -40 dB stay invisible, and Medium's additional sources are judged on Small's clips.
 
 ## Proposal
 
-- The model's input is log-mel (owner, 2026-12-23): the natural logarithm of 40 mel band energies, as measured above.
+- The model's input is log-mel (owner, 2026-12-23): the natural logarithm of 40 mel band energies, as measured above and defined in the [model weights spec](../spec/model-weights.md).
 - Ablations: (1) compression log vs. cube root, with PCEN measured above; (2) mel vs. equivalent rectangular bandwidth (gammatone) weighting in the FFT domain (same cost); (3) MFCC vs. FBANK (discrete cosine transform on/off).
-- The STFT magnitude, its logarithm and PCEN stay in the training code as variants for comparison.
+- The STFT magnitude, the logarithm of its square and PCEN stay in the PyTorch model as variants for comparison.
 - LEAF and SincNet are only cited, not implemented in Rust. Both use symmetric (non-causal) filters.
 
 ## Consequences
