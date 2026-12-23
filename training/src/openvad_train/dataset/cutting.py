@@ -88,7 +88,8 @@ def cut_long(timing: Timing, max_speech_s: float = 6.6, gap_ms: int = 200, max_s
 def split_over(timing: Timing, max_s: float = MAX_CHUNK_S, end_ms: int | None = None) -> list[Chunk]:
     """Chunks of at most `max_s` that tile the timeline from 0 to `end_ms` (the end of the last word if not given),
     for sources that are kept as they are (no padding, so no audio is left out). Each cut is the midpoint of a gap
-    between two words, or `max_s` after the chunk's start inside or at the edge of a stretch with no word.
+    between two words, or `max_s` after the chunk's start inside or at the edge of a stretch with no word, or
+    `_PAUSE_KEPT_MS` after a word that crosses this limit.
 
     A cut goes to the longest gap in the second half of the `max_s` after a chunk's start, or in the first half if
     the second has none. If no gap has its midpoint within `max_s`, the cut is `max_s` after the start when that

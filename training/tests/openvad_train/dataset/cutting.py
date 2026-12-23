@@ -61,6 +61,13 @@ def test_a_gap_of_exactly_g_is_split_only_by_the_budget_and_one_ms_more_is_a_pau
     assert all(left.end_ms + 1 == right.start_ms for left, right in pairwise(at_pauses))
 
 
+def test_a_run_over_the_limit_is_split_by_the_budget_and_its_neighbours_stay_apart():
+    long_run = words(20, gap=100, first=10_000)
+    t = timing([(8000, 8500), *long_run, (30_000, 30_500)])
+    # 13 words of 500 ms fit the budget, and the 3500 ms left are over the 1 s floor.
+    assert [speech_in(c, t) for c in cut_long(t)] == [500, 6500, 3500, 500]
+
+
 @pytest.mark.parametrize(
     ("n_words", "speech"),
     [
