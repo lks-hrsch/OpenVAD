@@ -35,8 +35,8 @@ from openvad.weights import parameter_count, save_weights
 from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.dataset.provenance import git_state, status_lines
 from openvad_train.raw import cache_dir, data_dir, file_hash, take_share_lock, write_json_atomic, write_text_atomic
-from openvad_train.train.cache import lock_cache, train_cache_dir
-from openvad_train.train.data import EpochBatches, SmallSegments
+from openvad_train.train.cache import cached_tier, lock_cache, train_cache_dir
+from openvad_train.train.data import SEGMENT, CachedSegments, EpochBatches, pad_clips
 from openvad_train.train.step import load_checkpoint, masked_bce, save_checkpoint, seed_all, train_step
 
 
@@ -61,20 +61,26 @@ def score(logits: Tensor, targets: Tensor) -> dict:
     return {"loss": masked_bce(logits, targets).item(), "auc": auc, "frames": positive + negative}
 
 
-def evaluate(model: OpenVAD, segments: SmallSegments, groups: Sequence[str], batch_size: int) -> dict:
-    """The `score` over all segments, and under `snr` over those of each group; `groups` names that of each segment."""
+def evaluate(model: OpenVAD, clips: CachedSegments, groups: Sequence[str], batch_size: int) -> dict:
+    """The `score` over the frames of all clips, and under `snr` over those of each group; `groups` names that of each
+    clip. A batch has no more audio than `batch_size` train segments, or is one clip.
+    """
     model.eval()
     device = next(model.parameters()).device
-    logits, targets = [], []
+    names = sorted(set(groups))
+    group_of = torch.tensor([names.index(group) for group in groups])
+    batches = clips.batches(batch_size * SEGMENT)
+    logits, targets, members = [], [], []
     with torch.no_grad():
-        for audio, target in _loader(segments, batch_size=batch_size):
-            logits.append(model(audio.to(device)).cpu())
-            targets.append(target)
-    logits, targets = torch.cat(logits), torch.cat(targets)
-    by_group = {}
-    for group in sorted(set(groups)):
-        rows = torch.tensor([g == group for g in groups])
-        by_group[group] = score(logits[rows], targets[rows])
+        for batch, (audio, target) in zip(
+            batches, _loader(clips, batch_sampler=batches, collate_fn=pad_clips), strict=True
+        ):
+            keep = target < 2
+            logits.append(model(audio.to(device)).cpu()[keep])
+            targets.append(target[keep])
+            members.append(group_of[batch][:, None].expand_as(keep)[keep])
+    logits, targets, members = torch.cat(logits), torch.cat(targets), torch.cat(members)
+    by_group = {name: score(logits[members == i], targets[members == i]) for i, name in enumerate(names)}
     return {**score(logits, targets), "snr": by_group}
 
 
@@ -107,8 +113,8 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
 
     line = {"gain_db": args.gain, "line_noise": args.line_noise, "low_pass": args.low_pass}
     channel = {"phone_line": not args.no_phone_line, "packet_loss": args.packet_loss, "loudness": args.loudness, **line}
-    segments = SmallSegments(cache, "train", args.seed, **channel)
-    validation = SmallSegments(cache, "validation", args.seed)
+    segments = CachedSegments(cache, "train", args.seed, **channel)
+    validation = CachedSegments(cache, "validation", args.seed)
     rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
     # A row without an SNR is clean, has a competing talker or is used as it is: three groups, not one.
     groups = [condition if snr is None else f"{snr:g}" for condition, snr in rows.iter_rows()]
@@ -124,13 +130,17 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
             **{key: vars(args)[key] for key in AUDIO_OPTIONS if vars(args)[key]},
         },
         "cache": {
-            split: {
-                "rows": n,
-                "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
-                "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
-            }
-            for split, n in (("train", len(segments)), ("validation", len(validation)))
+            "tier": cached_tier(cache / "train.parquet"),
+            **{
+                split: {
+                    "rows": n,
+                    "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
+                    "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
+                }
+                for split, n in (("train", len(segments)), ("validation", len(validation)))
+            },
         },
+        "validation": "whole clips",  # runs without this entry had the first 4 s of each
     }
 
     seed_all(args.seed)
@@ -141,6 +151,11 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
     step, now = 0, datetime.now(UTC).isoformat(timespec="seconds")
     if args.resume:
         started = json.loads((folder / "config.json").read_text())
+        if "validation" not in started:
+            raise SystemExit(
+                f"{folder} validated on the first 4 s of each clip and a run now does on whole clips, so its scores "
+                "before and after a resume would not compare: start a new run"
+            )
         for key, value in config.items():
             if started.get(key) != value:
                 raise SystemExit(f"{folder} was started with other {key}: {started.get(key)}, now {value}")
@@ -260,7 +275,7 @@ def _uncommitted() -> bytes:
     return "\n".join([*status_lines(REPO, limit=1000), "", ""]).encode() + diff
 
 
-def _loader(segments: SmallSegments, **batches) -> DataLoader:
+def _loader(segments: CachedSegments, **batches) -> DataLoader:
     return DataLoader(
         segments,
         num_workers=WORKERS,
@@ -285,7 +300,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--lr", type=float, default=1e-3, help="the peak of the one-cycle schedule; PCEN takes ten times it"
     )
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--representation", choices=REPRESENTATIONS, default="stft", help="the input of the model")
+    parser.add_argument("--representation", choices=REPRESENTATIONS, default="log_mel", help="the input of the model")
     parser.add_argument("--backbone", choices=BACKBONES, default="gru", help="what follows the first convolutions")
     parser.add_argument("--no-phone-line", action="store_true", help="leave out the 8 kHz and G.711 step in training")
     parser.add_argument("--packet-loss", action="store_true", help="add lost and concealed packets to the train audio")

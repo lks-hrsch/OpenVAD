@@ -6,7 +6,7 @@ The tensor names are a proposal until the owner accepts them.
 
 ## File
 
-- One safetensors file with exactly the tensors of its backbone below, all float32 and row-major: about 348 kB for the default (`stft`, `gru`), 180 kB to 381 kB over the variants.
+- One safetensors file with exactly the tensors of its backbone below, all float32 and row-major: about 180 kB for the default of `just train` (`log_mel`, `gru`), up to 381 kB over the variants.
 - Batch normalisation is folded into the convolutions, so the file has no tensor for it. That gives each convolution a bias, which the training module does not have.
 - The metadata (`__metadata__`) has exactly these keys, with text values:
 

@@ -21,7 +21,7 @@ from openvad_train.dataset.audio import load_audio
 from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.parquet_io import write_parquet
 from openvad_train.train import cache as cache_module
-from openvad_train.train.cache import build_cache, main, train_cache_dir
+from openvad_train.train.cache import build_cache, cached_tier, main, train_cache_dir
 
 
 PROCESSED = Path("datasets/processed/openvad-v1")
@@ -35,6 +35,7 @@ PUBLISHED_SCHEMA = {
     "snr_db": pl.Float64,
     "band": pl.String,
     "in_small": pl.Boolean,
+    "in_medium": pl.Boolean,
     "audio_format": pl.String,
     "audio_filepath": pl.String,
     "byte_offset": pl.Int64,
@@ -64,7 +65,8 @@ def noise(n: int, seed: int) -> np.ndarray:
 def row(sample_id: str, n: int, rank: int, **changes) -> dict:
     labels = [(rank + k) % 3 for k in range(frame_count(n))]
     base = {"sample_id": sample_id, "rank": rank, "source": "swc", "language": "de", "condition": "clean"}
-    return base | {"band": "wide", "in_small": True, "duration": n / 16000, "labels": labels} | changes
+    tiers = {"in_small": True, "in_medium": True}
+    return base | tiers | {"band": "wide", "duration": n / 16000, "labels": labels} | changes
 
 
 def write_tar(path: Path, members: dict[str, np.ndarray]) -> dict[str, dict]:
@@ -166,6 +168,56 @@ def test_only_small_rows_of_the_split_are_cached(root, cache):
     assert read_pair(cache, "validation")[0]["sample_id"].to_list() == ["other"]
 
 
+@pytest.fixture
+def tiers(root):
+    """One Small row, one of Medium alone and one of neither in each split."""
+    names = [f"{split}-{tier}" for split in ("train", "validation") for tier in ("small", "medium", "large")]
+    where = write_tar(root / "a.tar", {name: noise(320, k) for k, name in enumerate(names)})
+    rows = [
+        row(name, 320, k, in_small="small" in name, in_medium="large" not in name, **where[name])
+        for k, name in enumerate(names)
+    ]
+    publish(root, "swc-train", rows[:3])
+    publish(root, "swc-validation", rows[3:])
+
+
+def test_the_tier_picks_the_train_rows_and_validation_stays_small(root, tmp_path, tiers):
+    small, medium = tmp_path / "small", tmp_path / "medium"
+    for split in ("train", "validation"):
+        build_cache(split, root, small)
+        build_cache(split, root, medium, tier="medium")
+    assert read_pair(small, "train")[0]["sample_id"].to_list() == ["train-small"]
+    assert read_pair(medium, "train")[0]["sample_id"].to_list() == ["train-small", "train-medium"]
+    assert read_pair(medium, "validation")[0]["sample_id"].to_list() == ["validation-small"]
+    for name in ("validation.parquet", "validation.pcm", "validation.pointers.sha256"):
+        assert (small / name).read_bytes() == (medium / name).read_bytes()
+
+
+def test_a_cache_tells_its_tier_and_a_small_one_has_the_columns_it_always_had(root, tmp_path, tiers):
+    small, medium = (
+        build_cache("train", root, tmp_path / "a"),
+        build_cache("train", root, tmp_path / "b", tier="medium"),
+    )
+    assert (cached_tier(small), cached_tier(medium)) == ("small", "medium")
+    assert dict(pl.read_parquet_schema(small)) == CONTRACT_SCHEMA
+
+
+def test_a_medium_cache_is_reused(root, cache, tiers, capsys):
+    build_cache("train", root, cache, tier="medium")
+    capsys.readouterr()
+    build_cache("train", root, cache, tier="medium")
+    assert "reusing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("there", "asked"), [("small", "medium"), ("medium", "small")])
+def test_the_train_split_of_the_other_tier_is_not_deleted(root, cache, tiers, there, asked):
+    build_cache("train", root, cache, tier=there)
+    before = {p.name: p.read_bytes() for p in cache.iterdir()}
+    with pytest.raises(RuntimeError, match=rf"{cache} holds the {there} train.*OPENVAD_TRAIN_CACHE"):
+        build_cache("train", root, cache, tier=asked)
+    assert {p.name: p.read_bytes() for p in cache.iterdir()} == before
+
+
 def test_every_sixteen_bit_value_survives(root, cache):
     x = np.arange(-32768, 32768).astype(np.int16)
     publish(root, "swc-train", [row("a", len(x), 1, **write_tar(root / "a.tar", {"a": x})["a"])])
@@ -261,7 +313,7 @@ def test_a_split_without_published_rows_is_refused(root, cache):
 
 def test_a_split_without_small_rows_is_refused(root, cache):
     publish(root, "swc-train", [row("s", 1600, 1, in_small=False)])
-    with pytest.raises(ValueError, match="no Small row"):
+    with pytest.raises(ValueError, match="no small row"):
         build_cache("train", root, cache)
 
 
@@ -485,3 +537,11 @@ def test_the_command_builds_both_splits_and_prints_progress(root, cache, five, m
     assert "train: 2 of 5" in out
     assert "train: 4 of 5" in out
     np.testing.assert_array_equal(read_pair(cache, "train")[1], np.concatenate(five))
+
+
+@pytest.mark.parametrize("arguments", [["--tier", "medium"], ["--tier", "medium", "train", "validation"]])
+def test_the_command_takes_the_tier(root, cache, tiers, monkeypatch, arguments):
+    monkeypatch.setenv("OPENVAD_DATA_DIR", str(root))
+    monkeypatch.setenv("OPENVAD_TRAIN_CACHE", str(cache))
+    main(arguments)
+    assert [read_pair(cache, split)[0].height for split in ("train", "validation")] == [2, 1]
