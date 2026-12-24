@@ -44,7 +44,8 @@ The latencies of the two rows are not like for like. The audio of `alkove` comes
 delay is the dataset's `resampler_delay_ms` (2.0625 ms, a column of its own) and not part of the row's latency;
 `alkove-8k` carries the delay of its resampler in `lookahead_ms`, and its datasets have no `resampler_delay_ms`. To
 compare the pair, add `resampler_delay_ms` to the latency of `alkove`: 60.1 ms (58 and 2.1) against 60 ms at chunks of
-32 ms, 42.1 ms (40 and 2.1) against 50 ms at 20 ms. The two rows never stand in one table: compare `alkove` in the
+32 ms, 42.1 ms (40 and 2.1) against 50 ms at 20 ms. The two rows never stand in one results file; the baseline results
+(`docs/project/notes/baseline-results.md`) put them in one table. Compare `alkove` in the
 results of `<base>-8k` or `<base>-tel` with `alkove-8k` in those of `<base>-8k-native` or `<base>-tel-native`, and
 `simsamu` with `simsamu-8k-native`; each pair has the same files, labels and bootstrap units.
 
