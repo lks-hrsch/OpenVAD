@@ -242,7 +242,12 @@ def as_is_row_of(raw):
             tree = make_vp_tree(raw_dir / "voxpopuli")
             clip = next(c for c in voxpopuli.clips(tree) if c.clip_id == "de_s2_1")
             (raw / clip.path).parent.mkdir(parents=True, exist_ok=True)
-            sf.write(raw / clip.path, np.random.default_rng(4).uniform(-0.5, 0.5, 160 * 16000), 16000, format="OGG")
+            noise = np.random.default_rng(4).uniform(-0.5, 0.5, 160 * 16000)
+            # Block by block: libsndfile 1.2.2 puts a whole Ogg write on the stack, 4 bytes a sample, so at 16 kHz the
+            # usual 8 MB end at 131 s. The test of `codecs.py` makes its long file with ffmpeg for the same reason.
+            with sf.SoundFile(raw / clip.path, "w", 16000, 1, format="OGG") as file:
+                for block in noise.reshape(-1, 16000):
+                    file.write(block)
             timing = Timing(clip.clip_id, "word", [(500, 3000)], [], None, "t")
         elif source == "speech-commands":
             tree = make_sc_tree(raw_dir / "speech-commands")
