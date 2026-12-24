@@ -21,6 +21,7 @@ from openvad_train.train.line import apply_line
 
 FRAMES = 250
 LINE: dict[str, Any] = {"gain_db": (-8, 0), "line_noise": (-66, -54), "low_pass": (3300, 3500)}
+LOUDNESS: dict[str, Any] = {"loudness": (-30, 10)}
 
 
 def write_cache(folder: Path, split: str, rows: list[tuple[str, str, np.ndarray, np.ndarray]]) -> Path:
@@ -239,11 +240,42 @@ def test_real_calls_keep_their_level_and_line(tmp_path: Path) -> None:
         assert line[epoch][0].numpy().tobytes() == plain[epoch][0].numpy().tobytes()
 
 
-@pytest.mark.parametrize("option", [{"packet_loss": True}, *({key: value} for key, value in LINE.items())])
-def test_validation_takes_no_packet_loss_and_no_line_setting(tmp_path: Path, option: dict) -> None:
+@pytest.mark.parametrize("option", [{"packet_loss": True}, LOUDNESS, *({key: value} for key, value in LINE.items())])
+def test_validation_takes_no_packet_loss_no_loudness_and_no_line_setting(tmp_path: Path, option: dict) -> None:
     cache = write_cache(tmp_path, "validation", [("a", "wide", noisy(1600), ones(1600))])
     with pytest.raises(ValueError, match="train split only"):
         SmallSegments(cache, "validation", seed=0, **option)
+
+
+@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True, **LINE}])
+def test_loudness_is_one_gain_on_every_band_behind_everything_else(tmp_path: Path, options: dict) -> None:
+    bands = ("wide", "narrow_leg", "narrow_native")
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
+    plain = SmallSegments(cache, "train", seed=7, **options)
+    loud = SmallSegments(cache, "train", seed=7, **options, **LOUDNESS)
+    gains = []
+    for key in range(60 * len(bands)):
+        epoch, index = divmod(key, len(bands))
+        (audio, targets), (before, expected_targets) = (tuple(part.numpy() for part in d[key]) for d in (loud, plain))
+        assert audio.dtype == np.float32
+        assert targets.tolist() == expected_targets.tolist()
+        # One factor for all samples: the other draws are the same, and no G.711 step rounds behind the gain.
+        factor = np.abs(audio).max() / np.abs(before).max()
+        np.testing.assert_allclose(audio, before * factor, rtol=1e-5)
+        gains.append(20 * np.log10(factor))
+        for used in ([7, epoch, index], [7, epoch, index, 1]):  # the streams of the sample and of its line
+            assert abs((gains[-1] + 30) / 40 - np.random.default_rng(used).random()) > 1e-5
+    assert -30.001 < min(gains) < -29
+    assert 9 < max(gains) < 10.001
+    assert abs(np.mean(gains) + 10) < 2  # uniform in dB
+
+
+def test_loudness_clips_at_full_scale(tmp_path: Path) -> None:
+    pcm = (4 * noisy(SEGMENT)).astype(np.int16)
+    cache = write_cache(tmp_path, "train", [("a", "narrow_native", pcm, ones(SEGMENT))])
+    audio = SmallSegments(cache, "train", seed=0, loudness=(10, 10))[0][0].numpy()
+    np.testing.assert_allclose(audio, np.clip(as_float(pcm) * 10**0.5, -1, 1), rtol=1e-6)
+    assert (audio.min(), audio.max()) == (-1, 1)
 
 
 def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path) -> None:
@@ -262,7 +294,7 @@ def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path
     assert 0 < processed < len(ids)  # both kinds of draw were seen
 
 
-@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True}, LINE])
+@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True}, LINE, LOUDNESS])
 def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path, options: dict) -> None:
     rows = [(f"s{i}", "wide" if i % 2 else "narrow_leg", noisy(70_000, i), ones(70_000)) for i in range(6)]
     cache = write_cache(tmp_path, "train", rows)

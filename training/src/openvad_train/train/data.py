@@ -53,9 +53,13 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     pattern of a key do not depend on them. `validation` never has any (ADR 0021), so asking for one raises
     `ValueError`.
 
-    With `phone_line=False`, `train` skips the narrowband step for every sample and gives the raw crop; the options
-    above need the line, so they raise `ValueError` with it. A codec leg that is stored in the audio (AMR-NB, AMR-WB,
-    Opus or G.722) stays, and `narrow_leg` samples keep the narrow band of theirs. `validation` keeps its channel.
+    `loudness` is the range of one more gain in dB, for `train` only and off by default too: the last step, on every
+    band, clipped to [-1, 1]. No other draw of a key depends on it.
+
+    With `phone_line=False`, `train` skips the narrowband step for every sample and gives the raw crop; packet loss
+    and the ranges of `apply_line` need the line, so they raise `ValueError` with it. A codec leg that is stored in the
+    audio (AMR-NB, AMR-WB, Opus or G.722) stays, and `narrow_leg` samples keep the narrow band of theirs. `validation`
+    keeps its channel.
     """
 
     def __init__(
@@ -69,13 +73,14 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         gain_db: Range | None = None,
         line_noise: Range | None = None,
         low_pass: Range | None = None,
+        loudness: Range | None = None,
     ) -> None:
         if split not in ("train", "validation"):
             raise ValueError(f"split must be train or validation, got {split!r}")
         line = {"gain_db": gain_db, "line_noise": line_noise, "low_pass": low_pass}
         self._line = {name: limits for name, limits in line.items() if limits is not None}
-        if (packet_loss or self._line) and split != "train":
-            raise ValueError("packet loss, gain, line noise and low-pass are for the train split only")
+        if (packet_loss or self._line or loudness is not None) and split != "train":
+            raise ValueError("packet loss, gain, line noise, low-pass and loudness are for the train split only")
         if not phone_line and split != "train":
             raise ValueError("validation keeps its phone line, so that all runs are judged on the same audio")
         if not phone_line and (packet_loss or self._line):
@@ -85,6 +90,7 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         self._train = split == "train"
         self._seed = seed
         self._packet_loss = packet_loss
+        self._loudness = loudness
         # NumPy and lists from here on: a forked DataLoader worker must not call into Polars' thread pool.
         self._ids = rows["sample_id"].to_list()
         self._bands = rows["band"].to_list()
@@ -126,14 +132,18 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             state = rng.bit_generator.state
             narrow = band == "narrow_leg" or rng.random() < _P_NARROW
             rng.bit_generator.state = state
-            # The 1 keeps this stream apart from `rng`. One more stream needs another number, but not 0: NumPy pads
-            # short seeds with zeros, so that would be `rng` again.
+            # The 1 keeps this stream apart from `rng`, the 2 below that of the loudness. One more stream needs another
+            # number, but not 0: NumPy pads short seeds with zeros, so that would be `rng` again.
             audio = apply_line(audio, narrow, np.random.default_rng([self._seed, epoch, index, 1]), **self._line)
         if self._packet_loss:
             audio, silent = apply_channel(audio, band, rng, _P_NARROW)
             labels = np.where(silent[: len(labels)], 2, labels)
         elif self._phone_line:
             audio = apply_narrowband(audio, band, rng, _P_NARROW)
+        if self._loudness is not None:  # the level at which a device hands over the audio, so behind the whole call
+            audio = apply_line(
+                audio, False, np.random.default_rng([self._seed, epoch, index, 2]), gain_db=self._loudness
+            )
         targets = frame_targets(labels, _FRAMES)
         targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
         return torch.from_numpy(audio), torch.from_numpy(targets)
