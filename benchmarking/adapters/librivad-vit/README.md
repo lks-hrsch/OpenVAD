@@ -129,7 +129,8 @@ Peak resident memory of the row `librivad-vit` (the `medium-LibriSpeech` checkpo
 librivad-vit none`, whole-file `predict` on 11 files of `librivad-small` including the longest): 358.1 MB. The other row
 shares the architecture and the features; `measure_rss.sh` was not run for it.
 `peak_rss_mb` is 710 MB: the baseline runs of `librivad-vit` on the workstation (`docs/project/notes/baseline-results.md`)
-peak at 706 MB (`librivad-medium`) and 614 MB (`openvad-medium`), rounded up to 10 MB.
+peak at 706 MB (`librivad-medium`) and 614 MB (`openvad-medium`), rounded up to 10 MB. On the condition datasets
+(phobos) it peaks at up to 701 MB.
 The budget is per adapter, so `librivad-vit-concat` uses it too: its baseline runs peak at 703 MB (`librivad-medium`)
 and 616 MB (`openvad-medium`) on the workstation and at up to 706 MB on the condition datasets (phobos).
 

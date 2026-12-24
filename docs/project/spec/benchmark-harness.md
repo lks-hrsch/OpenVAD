@@ -370,5 +370,6 @@ The decimator's delay is the channel for both kinds of row; the interpolator's d
 - OpenVAD through the same interface (PyTorch adapter and the Rust engine; ADR 0003's open question).
 - Timing under full-node load (company cluster).
 - The `peak_rss_mb` of `silero` and `webrtc`, and one margin rule for every budget (`benchmarking/adapters/_template/measure_rss.sh` prints the peak plus 20 percent; the figures in use have no margin): set with the native 8 kHz rows, which rerun both adapters (owner, 2026-12-18). `ten` and `pyannote` exceed theirs too (314 against 310, 824 against 810); neither has a native row, and when their figures are set is open.
+- The memory that the scheduler counts for a job falls short on `ava` (every row) and on `simsamu` (`rms-energy`), see [baseline results](../notes/baseline-results.md). The likely cause, not measured, is the part of up to 256 files that the driver holds in memory. When `job_memory_mb` or the size of a part changes is open.
 - BG-FAR with ADR 0022's 6 dB margin against a rendering without the competing talker.
 - False triggers per hour on noise-only and music-only audio, a study of threshold transfer across conditions beyond the transferred and own thresholds that the thresholds file holds, MACs per frame.
