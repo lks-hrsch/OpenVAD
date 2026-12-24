@@ -52,7 +52,7 @@ TEL_LAW: str | None = "A"
 TRANSFORM_FILES = (Path(narrowband.__file__), Path(g711.__file__), Path(render_rule.__file__))
 # the sources that shape the audio of `tel5` only: never add them to `TRANSFORM_FILES`, the `8k` and `tel` digests
 # would move and their finished runs would be stale
-LOSS_FILES = (Path(render_loss.__file__), Path(packet_loss.__file__), Path(conceal.__file__))
+LOSS_FILES = (Path(render_loss.__file__), Path(packet_loss.__file__), packet_loss.BURSTS_FILE, Path(conceal.__file__))
 
 
 def law_of(condition: str, file_id: str) -> str:

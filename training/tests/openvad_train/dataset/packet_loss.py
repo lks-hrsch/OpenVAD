@@ -3,21 +3,24 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import json
 from typing import cast
 
 import numpy as np
 import pytest
 
 from openvad_rs import decimate_2x, interpolate_2x
+from openvad_train.dataset import packet_loss
 from openvad_train.dataset.conceal import conceal, silent_frames
 from openvad_train.dataset.g711 import alaw_roundtrip, mulaw_roundtrip
 from openvad_train.dataset.labels import frame_count
 from openvad_train.dataset.narrowband import apply_narrowband, label_shift_samples
-from openvad_train.dataset.packet_loss import apply_channel, burst_loss, draw_loss, draw_mean_burst
+from openvad_train.dataset.packet_loss import BURSTS_FILE, apply_channel, burst_loss, draw_loss, draw_mean_burst
 
 
 RATES = (0.01, 0.03, 0.05, 0.10, 0.20)
 SHARES = (0.35, 0.25, 0.20, 0.12, 0.08)  # of the calls that lose packets
+FITS = json.loads(BURSTS_FILE.read_text())["rates"]
 
 
 def rng(seed: int = 0) -> np.random.Generator:
@@ -57,6 +60,35 @@ def test_a_good_to_bad_probability_of_exactly_one_is_valid(rate, mean_burst):
     assert lost.mean() == pytest.approx(rate, rel=0.05)
 
 
+def test_a_cap_ends_a_burst_and_changes_nothing_before_it():
+    free, capped = burst_loss(200_000, 0.1, rng(), 10.0), burst_loss(200_000, 0.1, rng(), 10.0, longest=50)
+    assert burst_lengths(free).max() > 50
+    assert burst_lengths(capped).max() == 50
+    differs = int(np.argmax(free != capped))
+    assert free[differs - 50 : differs + 1].all()  # the first change is the packet after 50 lost ones
+    assert not capped[differs]
+
+
+def test_a_cap_of_50_at_a_mean_of_10_costs_less_than_one_percent_of_the_rate_and_the_mean_burst():
+    # The same draws with and without the cap, so the difference is the cap's alone; about 100 bursts reach it.
+    free, capped = burst_loss(2_000_000, 0.1, rng(), 10.0), burst_loss(2_000_000, 0.1, rng(), 10.0, longest=50)
+    assert 0.99 < capped.mean() / free.mean() < 1
+    assert 0.99 < burst_lengths(capped).mean() / burst_lengths(free).mean() < 1
+
+
+@pytest.mark.parametrize("longest", [0, -1])
+def test_a_cap_below_one_raises(longest):
+    with pytest.raises(ValueError, match="longest"):
+        burst_loss(10, 0.1, rng(), 2.0, longest)
+
+
+def test_a_cap_takes_no_further_draws():
+    used, fresh = rng(), rng()
+    burst_loss(500, 0.2, used, 10.0, longest=3)
+    fresh.random(500)
+    assert used.random() == fresh.random()
+
+
 def test_zero_rate_loses_nothing():
     assert not burst_loss(10_000, 0.0, rng(), 2.0).any()
 
@@ -86,20 +118,32 @@ def test_the_second_draw_picks_the_rate_by_the_shares(pick, rate):
     assert draw_loss(1, fixed(0.4999, pick, 0.0, 0.0)).tolist() == [False]  # the first draw says lossless
 
 
-@pytest.mark.parametrize(("draw", "mean_burst"), [(0.0, 1.4), (0.8999, 1.4), (0.9, 4.5), (0.9999, 4.5)])
-def test_one_draw_picks_the_mean_burst(draw, mean_burst):
-    assert draw_mean_burst(fixed(draw)) == mean_burst
+@pytest.mark.parametrize(("pick", "rate"), list(zip(PICKS[::2], RATES, strict=True)))
+@pytest.mark.parametrize(("past_the_share", "kind"), [(-0.5, "short"), (-1e-9, "short"), (0.0, "long"), (0.3, "long")])
+def test_one_draw_picks_the_mean_burst_of_the_rate(pick, rate, past_the_share, kind):
+    mean_burst, draw = FITS[str(rate)][kind], FITS[str(rate)]["short_share"] + past_the_share
+    assert draw_mean_burst(rate, fixed(draw)) == mean_burst
     # `draw_loss` takes it third: after a lost packet the next one is lost when its draw is below 1 - 1 / mean_burst.
     stay = 1 - 1 / mean_burst
-    assert draw_loss(2, fixed(0.5, 0.0, draw, 0.0, stay - 1e-9)).tolist() == [True, True]
-    assert draw_loss(2, fixed(0.5, 0.0, draw, 0.0, stay + 1e-9)).tolist() == [True, False]
+    assert draw_loss(2, fixed(0.5, pick, draw, 0.0, stay - 1e-9)).tolist() == [True, True]
+    assert draw_loss(2, fixed(0.5, pick, draw, 0.0, stay + 1e-9)).tolist() == [True, False]
 
 
-def test_a_mean_burst_is_short_in_nine_of_ten_calls():
+def test_a_rate_without_a_fit_raises():
+    with pytest.raises(KeyError, match=r"0\.4"):
+        draw_mean_burst(0.4, rng())
+
+
+def test_a_burst_ends_after_one_second():
+    lost = draw_loss(200, fixed(0.5, 0.0, 0.0, *[0.0] * 200))  # every draw says lost
+    assert burst_lengths(lost).tolist() == [50, 50, 50, 47]
+
+
+def test_the_mean_bursts_are_drawn_by_their_fitted_shares():
     g = rng()
-    bursts = [draw_mean_burst(g) for _ in range(5000)]
-    assert set(bursts) == {1.4, 4.5}
-    assert bursts.count(1.4) / len(bursts) == pytest.approx(0.9, abs=0.02)
+    bursts = [draw_mean_burst(0.05, g) for _ in range(5000)]
+    assert bursts.count(FITS["0.05"]["short"]) / len(bursts) == pytest.approx(FITS["0.05"]["short_share"], abs=0.02)
+    assert set(bursts) == {FITS["0.05"]["short"], FITS["0.05"]["long"]}
 
 
 def test_draw_loss_is_lossless_half_the_time_and_otherwise_draws_the_rates_and_bursts_by_their_shares():
@@ -112,8 +156,10 @@ def test_draw_loss_is_lossless_half_the_time_and_otherwise_draws_the_rates_and_b
     nearest = np.abs(shares[:, None] - np.array(RATES)).argmin(axis=1)
     assert np.bincount(nearest, minlength=len(RATES)) / len(lossy) == pytest.approx(SHARES, abs=0.05)
     assert [shares[nearest == i].mean() for i in range(len(RATES))] == pytest.approx(RATES, rel=0.1)
-    long = np.array([burst_lengths(lost).mean() for lost in lossy]) > 2.5
-    assert long.mean() == pytest.approx(0.1, abs=0.04)
+    between = np.array([(FITS[str(rate)]["short"] + FITS[str(rate)]["long"]) / 2 for rate in RATES])
+    long = np.array([burst_lengths(lost).mean() for lost in lossy]) > between[nearest]
+    long_share = sum(s * (1 - FITS[str(rate)]["short_share"]) for s, rate in zip(SHARES, RATES, strict=True))
+    assert long.mean() == pytest.approx(long_share, abs=0.05)
     assert long[nearest <= 1].any()
     assert long[nearest > 1].any()
 
@@ -229,14 +275,18 @@ def test_real_calls_are_never_touched():
         assert not silent.any()
 
 
+def choose_loss(monkeypatch: pytest.MonkeyPatch, lost: np.ndarray) -> None:
+    """Every later `apply_channel` loses these packets, whatever its generator."""
+    monkeypatch.setattr(packet_loss, "draw_loss", lambda *_: lost)
+
+
 @pytest.mark.parametrize("p_narrow", [0.0, 1.0])
-def test_the_fill_of_a_lost_packet_lands_in_its_frames(p_narrow):
+def test_the_fill_of_a_lost_packet_lands_in_its_frames(monkeypatch, p_narrow):
     x = noise(3200)
-    # A seed that loses one packet, neither the first nor the last.
-    seed = next(s for s in range(1000) if (lost := draws(s, len(x))[1]).sum() == 1 and lost[1:-1].any())
-    packet = int(np.argmax(draws(seed, len(x))[1]))
-    out, _ = apply_channel(x, "wide", rng(seed), p_narrow)
-    clean = apply_narrowband(x, "wide", rng(seed), p_narrow)
+    packet = 4
+    choose_loss(monkeypatch, np.arange(10) == packet)
+    out, _ = apply_channel(x, "wide", rng(), p_narrow)
+    clean = apply_narrowband(x, "wide", rng(), p_narrow)
     delay = label_shift_samples() if p_narrow else 0
     begin, end = 320 * packet, 320 * (packet + 1)
     changed = np.flatnonzero(out != clean)
@@ -267,27 +317,30 @@ def test_apply_channel_rejects_what_apply_narrowband_rejects(band, p_narrow, mat
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf])
-def test_concealing_the_wideband_signal_rejects_non_finite_audio(bad):
+def test_concealing_the_wideband_signal_rejects_non_finite_audio(monkeypatch, bad):
     x = noise(16000)
     x[100] = bad
-    seed = next(s for s in range(100) if draws(s, len(x))[1].any())
+    choose_loss(monkeypatch, np.arange(50) == 4)
     with pytest.raises(ValueError, match="1 non-finite"):
-        apply_channel(x, "wide", rng(seed), 0.0)
+        apply_channel(x, "wide", rng(), 0.0)
 
 
 @pytest.mark.parametrize("n", [16_000, 15_890])  # 15 890: the last packet and the last frame are partial
 @pytest.mark.parametrize("p_narrow", [0.0, 1.0])
-def test_the_frames_reported_silent_are_those_with_more_than_half_their_samples_silenced(p_narrow, n):
+def test_the_frames_reported_silent_are_those_with_more_than_half_their_samples_silenced(monkeypatch, p_narrow, n):
     x = noise(n)
-    frames, at_start, at_end = 0, False, False
-    for seed in range(600):
+
+    def checked(seed: int) -> np.ndarray:
         out, silent = apply_channel(x, "wide", rng(seed), p_narrow)
         zeros = [np.mean(out[160 * i : 160 * (i + 1)] == 0) > 0.5 for i in range(frame_count(n))]
         assert silent.dtype == np.bool_
         assert silent.tolist() == zeros
-        frames += int(silent.sum())
-        at_start |= bool(silent[0])
-        at_end |= bool(silent[-1])
-    assert frames > 0
-    assert at_start
-    assert at_end
+        return silent
+
+    assert sum(int(checked(seed).sum()) for seed in range(600)) > 0
+    lost = np.zeros(-(-n // 320), bool)
+    lost[:1] = lost[-5:] = True  # silence at both ends
+    choose_loss(monkeypatch, lost)
+    silent = checked(0)
+    assert silent[0]
+    assert silent[-1]
