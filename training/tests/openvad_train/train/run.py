@@ -357,6 +357,7 @@ OPTIONS = {
     "--gain": ("gain", [-8, 0]),
     "--line-noise": ("line_noise", [-66, -54]),
     "--low-pass": ("low_pass", [3300, 3500]),
+    "--loudness": ("loudness", [-30, 10]),
 }
 
 
