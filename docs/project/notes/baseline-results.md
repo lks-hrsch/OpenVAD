@@ -10,7 +10,7 @@ The 202 runs were predicted on phobos (154) and on the workstation (48) at four 
 
 - At the 32 ms chunk, Silero VAD 6.3 has the highest AUC of the causal rows in every dataset and condition (on AVA-Speech 0.001 above firered), with Simsamu taken without the collar; with the collar firered is above it (0.978 against 0.974).
 - From 16 kHz to 8 kHz the AUC on LibriVAD falls most for marblenet and ten (0.06) and, among the reference VADs, least for librivad-vit (0.007); on OpenVAD Medium it falls most for alkove (0.04).
-- The telephone AUC of every row is within 0.005 of its 8 kHz AUC on both test sets.
+- The telephone AUC of every row that has one is within 0.005 of its 8 kHz AUC on both test sets.
 - `alkove-8k` is above `alkove` in AUC on the four condition datasets (by 0.02 to 0.05) but below it on Simsamu (0.903 against 0.916 without the collar), and above it in F1 at 0.7 on all five (by 0.11 to 0.18).
 
 ## Reading the numbers
@@ -579,7 +579,7 @@ Per dataset, pooled over all files at the default threshold. Delays are in milli
 
 ## Other datasets and conditions
 
-The 32 ms chunk for the causal rows, whole file for the non-causal rows; intervals and bold as in the pooled tables. In the four condition tables the `alkove-8k` row is not from the dataset of the table: its numbers come from the `-native` dataset of the same condition (for example `librivad-medium-8k-native`), which holds the same files and labels at 8 kHz; in both `simsamu` tables they come from `simsamu-8k-native`. The other metrics of each dataset are in its results files.
+The 32 ms chunk for the causal rows, whole file for the non-causal rows; intervals and bold as in the pooled tables. In the four condition tables the `alkove-8k` row is not from the dataset of the table: its numbers come from the `-native` dataset of the same condition (for example `librivad-medium-8k-native`), which holds the same files and labels at 8 kHz; in both `simsamu` tables they come from `simsamu-8k-native`. It did not run on `ava`. The other metrics of each dataset are in its results files.
 
 ### `ava`
 
@@ -756,7 +756,7 @@ AUC and F1 at the 32 ms chunk (whole file for the non-causal rows), point values
 
 ## Runs and omissions
 
-- **Rows.** The fourteen rows at 16 kHz ran on the two base datasets, their four condition datasets, `ava` and `simsamu`: 24 runs each (ten causal rows at 32 and 20 ms, four non-causal rows once), 192 in all. `alkove-8k` ran on the four native datasets of the conditions and on `simsamu-8k-native` at 32 and 20 ms: 10 runs. That makes 202. The results files name each run by its `run_id`, and every one has a `meta.json` under `runs/<system>/<run_id>/`. `runs/<system>/` also holds run directories with other run ids that no results file refers to.
+- **Rows.** The fourteen rows at 16 kHz ran on the two base datasets, their four condition datasets, `ava` and `simsamu`: 24 runs per dataset (ten causal rows at 32 and 20 ms, four non-causal rows once), 192 in all. `alkove-8k` ran on the four native datasets of the conditions and on `simsamu-8k-native` at 32 and 20 ms: 10 runs. That makes 202. The results files name each run by its `run_id`, and every one has a `meta.json` under `runs/<system>/<run_id>/`. `runs/<system>/` also holds run directories with other run ids that no results file refers to.
 - **Where and when.**
 
 | When | Machine | What ran | Source |
@@ -774,7 +774,7 @@ AUC and F1 at the 32 ms chunk (whole file for the non-causal rows), point values
 - **Verification.** `just bench-verify` ran on 2026-12-09 on the workstation at `29f0c0f` for the ten rows of the first seven adapters, rc 0 each, on 10 files of `librivad-small` at chunks of 512, 320 and 97 samples: 170 checks and 0 failures for `silero`, `ten` and `firered`; for `webrtc-m0` to `webrtc-m3` 90, 91, 106 and 107 checks with 0 failures and, not counted among them, 80, 79, 64 and 63 inconclusive poison checks (the noise changed no pair, so the check proves nothing; `verify.py` counts them apart). Each of the four rows therefore attempted 170 checks: 20 chunk-invariance checks and 150 poison checks (10 files, 3 chunk sizes, 5 pairs). The four non-causal rows have nothing to verify. No verify log exists for `all-speech` and `rms-energy`, or on phobos for these rows (`verify-summary.log`); the driver's verify rule for a declared `constant_output` came after the run. `just bench-verify` of `alkove` and of `alkove-8k` (on `librivad-small-8k-native`) ran on 2026-12-23 on phobos before their runs: 170 checks, 0 failures each.
 - **Peak memory against the budgets.** `peak_rss_mb` in `system.toml` is measured on short files, and the scheduler counts a job at that figure plus the copies or the growth of the dataset's longest file ([harness spec](../spec/benchmark-harness.md#predictions)). On the LibriVAD and OpenVAD datasets, at 16 kHz and in the conditions, the largest peak exceeds `peak_rss_mb` in `silero` (308 against 300), `ten` (314 against 310), `webrtc-m1` (309 against 300), `webrtc-m2` (302 against 300) and `pyannote` (824 against 810). On `ava` every row peaks above what the scheduler counts for the job (`rms-energy` 2,912 MB against 509), and on `simsamu` `rms-energy` does (469 against 454). The likely cause, read in the code and not measured: the driver holds the predictions and events of up to 256 files before it writes them (`run.py`), and `ava` (151 files, 13.6 million frames) and `simsamu` (61 files) are one such part each. The budgets of `silero` and `webrtc` are set again with the native 8 kHz rows ([harness spec](../spec/benchmark-harness.md#deferred)).
 
-Largest `peak_rss_mb` of the runs of each row (all chunk sizes and datasets of the column), against the budget in its `system.toml`. The 8 kHz and telephone datasets ran on phobos; the base datasets ran on phobos except the ViT rows (workstation); `ava` and `simsamu` ran on the workstation except the Cue rows (phobos).
+Largest measured peak memory of the runs of each row (all chunk sizes and datasets of the column), against the budget in its `system.toml`. The conditions of `alkove-8k` are its `-native` datasets. The 8 kHz and telephone datasets ran on phobos; the base datasets ran on phobos except the ViT rows (workstation); `ava` and `simsamu` ran on the workstation except the Cue rows (phobos).
 
 | Row | `peak_rss_mb` in `system.toml` (MB) | Largest, `librivad-medium` (MB) | Largest, `openvad-medium` (MB) | Largest, 8 kHz and telephone (MB) | Largest, `ava` (MB) | Largest, `simsamu` (MB) |
 |---|---|---|---|---|---|---|
