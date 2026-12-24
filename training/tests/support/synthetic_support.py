@@ -3,10 +3,15 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Small synthetic signals (tones and chirps), a level meter and word timings that several dataset test files share."""
+"""Small synthetic signals (tones and chirps), a level meter, word timings and the settings of the property tests that
+several dataset test files share."""
 
 import numpy as np
+from hypothesis import settings
 from scipy import signal
+
+
+PROPERTY = settings(derandomize=True, database=None, deadline=None, max_examples=500)
 
 
 def rms(x: np.ndarray) -> float:

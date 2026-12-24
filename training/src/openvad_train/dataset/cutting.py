@@ -88,18 +88,19 @@ def cut_long(timing: Timing, max_speech_s: float = 6.6, gap_ms: int = 200, max_s
 def split_over(timing: Timing, max_s: float = MAX_CHUNK_S, end_ms: int | None = None) -> list[Chunk]:
     """Chunks of at most `max_s` that tile the timeline from 0 to `end_ms` (the end of the last word if not given),
     for sources that are kept as they are (no padding, so no audio is left out). Each cut is the midpoint of a gap
-    between two words, or `max_s` after the chunk's start inside a longer stretch with no word.
+    between two words, or `max_s` after the chunk's start inside or at the edge of a stretch with no word, or
+    `_PAUSE_KEPT_MS` after a word that crosses this limit.
 
     A cut goes to the longest gap in the second half of the `max_s` after a chunk's start, or in the first half if
     the second has none. If no gap has its midpoint within `max_s`, the cut is `max_s` after the start when that
-    point is inside a stretch with no word (a long pause, or the silence before the first word or after the last),
-    so a meeting channel that is quiet for minutes still gives chunks within the limit.
+    point is inside or at the edge of a stretch with no word (a long pause, or the silence before the first word or
+    after the last), so a meeting channel that is quiet for minutes still gives chunks within the limit.
 
     A chunk is never cut inside speech, so it runs longer than `max_s` in two cases only: a word (or, in
-    CallHome, a run of overlapping turns) crosses the limit, and the chunk runs on to the next gap, taking at most
-    `_PAUSE_KEPT_MS` of it; and a last piece under `_MIN_LAST_PIECE_MS` joins the chunk before, as in `cut_long`.
-    With no gap at all a chunk stays whole. The last chunk ends at `end_ms`, or at the last word if that is not
-    given. A timing without speech has no chunks.
+    CallHome, a run of overlapping turns) crosses the limit, and the chunk runs on to the next gap or the silence
+    after the last word, taking at most `_PAUSE_KEPT_MS` of it; and a last piece under `_MIN_LAST_PIECE_MS` joins the
+    chunk before, as in `cut_long`. With no gap and no such silence a chunk stays whole. The last chunk ends at
+    `end_ms`, or at the last word if that is not given. A timing without speech has no chunks.
     """
     words = apply_gap_rule(timing.speech_ms, 0)
     if not words:
@@ -114,8 +115,10 @@ def split_over(timing: Timing, max_s: float = MAX_CHUNK_S, end_ms: int | None = 
         limit = start + max_ms
         within = [(length, cut) for length, cut, _ in gaps if start < cut <= limit]
         late = [g for g in within if g[1] > start + max_ms // 2] or within
-        inside = any(a < limit < b for a, b in stretches)
+        inside = any(a <= limit <= b for a, b in stretches)
         after = [min(cut, a + _PAUSE_KEPT_MS) for _, cut, a in gaps if cut > limit]
+        if words[-1][1] + _PAUSE_KEPT_MS < end:  # the silence after the last word is a pause too
+            after.append(words[-1][1] + _PAUSE_KEPT_MS)
         if not (late or inside or after):
             break
         cut = max(late)[1] if late else limit if inside else after[0]
