@@ -243,8 +243,8 @@ def as_is_row_of(raw):
             clip = next(c for c in voxpopuli.clips(tree) if c.clip_id == "de_s2_1")
             (raw / clip.path).parent.mkdir(parents=True, exist_ok=True)
             noise = np.random.default_rng(4).uniform(-0.5, 0.5, 160 * 16000)
-            # Block by block: libsndfile 1.2.2 puts a whole Ogg write on the stack, 4 bytes a sample, so the usual 8 MB
-            # end at 131 s. The test of `codecs.py` makes its long file with ffmpeg for the same reason.
+            # Block by block: libsndfile 1.2.2 puts a whole Ogg write on the stack, 4 bytes a sample, so at 16 kHz the
+            # usual 8 MB end at 131 s. The test of `codecs.py` makes its long file with ffmpeg for the same reason.
             with sf.SoundFile(raw / clip.path, "w", 16000, 1, format="OGG") as file:
                 for block in noise.reshape(-1, 16000):
                     file.write(block)
