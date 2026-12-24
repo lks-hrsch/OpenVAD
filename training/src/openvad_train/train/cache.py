@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from openvad_train.dataset.audio import SHORTFALL_LIMIT, load_audio
+from openvad_train.dataset.audio import load_audio
 from openvad_train.dataset.config import FULL
 from openvad_train.dataset.labels import SAMPLE_RATE, frame_count
 from openvad_train.dataset.parquet_io import read_parquet, read_parquets, write_parquet
@@ -113,12 +113,11 @@ def _is_current(parquet: Path, pcm: Path, pointers: Path, rows: pl.DataFrame) ->
 
 
 def _to_int16(row: dict, audio: np.ndarray) -> np.ndarray:
-    """The samples as int16. A file may end a few samples early (`load_audio`), but `publish` counts the labels from the
-    duration, so silence fills the gap where the last label would have no audio.
+    """The samples as int16. The file of a kept-as-is row may end a few samples early (`load_audio` holds the limit),
+    but `publish` counts the labels from the duration: silence fills the gap where the last label would have no audio.
     """
-    short = round(row["duration"] * SAMPLE_RATE) - len(audio)
-    if frame_count(len(audio)) != row["n_labels"] and 0 < short < SHORTFALL_LIMIT:
-        audio = np.pad(audio, (0, short))
+    if row["audio_format"] != "flac_tar" and frame_count(len(audio)) != row["n_labels"]:
+        audio = np.pad(audio, (0, max(round(row["duration"] * SAMPLE_RATE) - len(audio), 0)))
     if frame_count(len(audio)) != row["n_labels"]:
         raise ValueError(f"{row['sample_id']}: {row['n_labels']} labels for {len(audio)} samples")
     return np.clip(np.rint(audio * 32768), -32768, 32767).astype("<i2")
