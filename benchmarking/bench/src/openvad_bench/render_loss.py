@@ -7,7 +7,7 @@
 8 kHz signal after G.711.
 
 It is a module of its own because the bytes of `render.py` are hashed into the digests of `8k` and `tel`. `conditions`
-hashes this one, `packet_loss.py` and `conceal.py` into the digest of `tel5` only.
+hashes this one, `packet_loss.py`, its `packet_loss_bursts.json` and `conceal.py` into the digest of `tel5` only.
 """
 
 import numpy as np
@@ -25,16 +25,16 @@ _ROUNDTRIP = {"A": alaw_roundtrip, "mu": mulaw_roundtrip}
 def lost_packets(file_id: str, n_samples: int) -> np.ndarray:
     """Which 20 ms packets of a file of `n_samples` at 16 kHz are lost, one bool each, a last partial packet included.
 
-    The rate is `LOSS_RATE`, the mean burst one draw per file from the mixture of training. Seeded by `file_id` so
-    scoring repeats, in a domain of its own, apart from the law draw of `render.mix_law`. A file that `render` returns
-    as silence loses nothing.
+    The rate is `LOSS_RATE`, the mean burst one draw per file from the mixture that training has for this rate. Seeded
+    by `file_id` so scoring repeats, in a domain of its own, apart from the law draw of `render.mix_law`. A file that
+    `render` returns as silence loses nothing.
     """
     n_packets = -(-n_samples // (16 * packet_loss.PACKET_MS))
     if n_samples <= narrowband.label_shift_samples():
         return np.zeros(n_packets, bool)
     rng = np.random.default_rng(_blake2_64("packet-loss-eval", file_id))
-    mean_burst = packet_loss.draw_mean_burst(rng)
-    return packet_loss.burst_loss(n_packets, LOSS_RATE, rng, mean_burst)
+    mean_burst = packet_loss.draw_mean_burst(LOSS_RATE, rng)
+    return packet_loss.burst_loss(n_packets, LOSS_RATE, rng, mean_burst, packet_loss.LONGEST_BURST)
 
 
 def render(audio: np.ndarray, law: str, lost: np.ndarray) -> np.ndarray:
