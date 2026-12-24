@@ -52,6 +52,8 @@ One value per machine, because the 202 runs ran on two machines: 154 on phobos a
 | Memory (`MemTotal`) | 18,874,368 kB (18 GiB) | 32,458,000 kB | `/proc/meminfo` on both machines, 2026-12-12 |
 | `target-cpu` | not recorded in `meta.json`; the repository never commits one | same | [build and hardware](build-and-hardware.md) |
 
+The 4 runs at `78ef441` are `librivad-vit` and `librivad-vit-concat` on `librivad-medium` and `openvad-medium`, made on the workstation; every other row of these two datasets ran on phobos.
+
 The load average at the start of every run was above 1.0 on both machines, and above 100 for some `ava` and `simsamu` runs on the workstation. The cause was not recorded; parallel prediction jobs (one per physical core) are the likely cause of the low values, an inference, and do not explain the high ones. Predictions are not timed, so this enters no metric.
 
 Versions: the packages of each adapter's own environment. `rustc` is not used. The version, runtime and pin of every row are identical in all its runs.
@@ -128,6 +130,7 @@ Each row from `system.toml` of its adapter and the `meta.json` of its runs (the 
 | librivad-vit | a2f086ae049a | 21,492,764 | MIT | CC BY-NC-SA 4.0 (benchmarking only, never redistributed) |
 | librivad-vit-concat | df0e3763dea8 | 21,492,764 | MIT | CC BY-NC-SA 4.0 (benchmarking only, never redistributed) |
 
+`librivad-vit-concat` has a checkpoint of its own, so its row sets its own `weights_sha256` in `system.toml`.
 Weights bytes are the size of the file whose SHA-256 is pinned in `system.toml`, in `$OPENVAD_DATA_DIR/models/<adapter>/` (hash re-checked on 2026-12-12; for `alkove` the hash and the size were checked on 2026-12-13, and the size of the `librivad-vit-concat` checkpoint was read on 2026-12-24).
 
 | Row | Causal | Look-ahead (ms) | Default threshold |
