@@ -10,7 +10,7 @@ dependencies = [
     # fetch imports it directly; pyannote.audio brings it in as well
     "huggingface-hub==2.6.0",
     # torchaudio must be the same release as torch (the two are built together); the CPU index and PyPI both carry 2.11.0
-    "torch==2.11.0",
+    "torch==2.13.0",
     "torchaudio==2.11.0",
 ]
 
