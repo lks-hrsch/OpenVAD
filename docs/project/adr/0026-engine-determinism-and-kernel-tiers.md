@@ -26,7 +26,7 @@ Required tests:
 
 1. Every tier available on the machine against `scalar`, bitwise.
 2. Committed golden checksums for a fixed test file, verified on every machine (and CI runner, if CI is added).
-3. PyTorch parity per layer within the limit of [0002](0002-safetensors-weights.md), offline and streaming. The resampler has no PyTorch mirror, so tests 1 and 2 cover it.
+3. PyTorch parity per layer within the limits of [0002](0002-safetensors-weights.md), offline and streaming. The resampler has no PyTorch mirror, so tests 1 and 2 cover it.
 
 ### Kernel tiers
 
@@ -36,7 +36,7 @@ In implementation order:
 2. `neon` (aarch64).
 3. `avx2` (`avx2` + `fma`).
 4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`).
-5. `avx512vnni`: optional INT8 extension ([0016](0016-int8-ptq-optional-pruning-cut.md)).
+5. `avx512vnni`: the INT8 dot product in one instruction. Every tier has to compute INT8, the final precision ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23).
 
 What is written by hand, and what the compiler does (owner, 2026-12-22):
 
@@ -58,7 +58,7 @@ Rules for all tiers:
 
 ## Consequences
 
-- No second tier, multi-accumulator pairwise summation tree, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The current `linear` and 2:1 resampler ([0009](0009-native-16khz-and-one-resampler.md)) use a single `mul_add` accumulator chain per output until the canonical order above is implemented. `linear` is scalar only. On x86-64 with AVX2 and FMA, detected at run time, the resampler computes several outputs side by side, one chain each, which changes no bit (owner, 2026-12-22); this is not the `avx2` tier.
+- No second tier, INT8 kernel, multi-accumulator pairwise summation tree, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The current `linear` and 2:1 resampler ([0009](0009-native-16khz-and-one-resampler.md)) use a single `mul_add` accumulator chain per output until the canonical order above is implemented. `linear` is scalar only. On x86-64 with AVX2 and FMA, detected at run time, the resampler computes several outputs side by side, one chain each, which changes no bit (owner, 2026-12-22); this is not the `avx2` tier.
 - The first golden checksum is the bitwise known vector in `inferencing/openvad-core/tests/resample.rs`: 80 fixed input samples, and the exact `f32` bit patterns of the 40 decimated outputs and of the 80 interpolated outputs of its first 40 samples, compared on every machine. It covers the resampler only, with a fixed input vector rather than a test file. Test 1 (every tier against `scalar`) waits for a second tier; the same test file compares the resampler's side-by-side path with its one-output-at-a-time path, bitwise.
 
 ## Open questions
@@ -68,7 +68,6 @@ Rules for all tiers:
 - From which time per step on is the finished model too slow, so that the FFT and the matrix products get kernels by hand?
 - Is the second build part of the `avx2` tier or a tier of its own, with its own name for `OPENVAD_KERNEL`?
 - What does the speed test compare, and where does it run? Times on a loaded machine vary too much for a fixed limit.
-- Does bitwise identity apply to W8A32 ([0016](0016-int8-ptq-optional-pruning-cut.md))?
 
 ## References
 

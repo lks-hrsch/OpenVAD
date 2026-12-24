@@ -20,7 +20,6 @@ import pytest
 from adapters_support import make_row, write_adapter, write_manifest_stub
 from fakes_support import FakeLauncher, FakeProc, make_jobs, no_sleep
 from openvad_bench import schedule
-from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, prepared_dir, runs_dir
 from openvad_bench.schedule import (
     CHUNK_SAMPLES,
@@ -60,12 +59,7 @@ def test_ten_ms_is_160_samples():
     assert CHUNK_SAMPLES[10] == 160
 
 
-@pytest.fixture
-def native_8k(monkeypatch):
-    """The registry of `schedule` (the module that binds it, see datasets.py) plus one dataset of native 8 kHz audio."""
-    entry = Dataset("librivad-small-8k-native", "librivad-small", 8_000, "8k-native", True, False)
-    monkeypatch.setattr(schedule, "DATASETS", schedule.DATASETS | {entry.name: entry})
-    return entry.name
+NATIVE_8K = "librivad-small-8k-native"  # a registered dataset of native 8 kHz audio
 
 
 def two_rate_rows(adapters: Path):
@@ -181,14 +175,14 @@ def test_current_run_id_hashes_the_model_source(tmp_path):
     assert current_run_id(row, "librivad-medium", 512) != first
 
 
-def test_current_run_id_hashes_the_dataset_rate(tmp_path, native_8k):
+def test_current_run_id_hashes_the_dataset_rate(tmp_path):
     adapters = tmp_path / "adapters"
     adapter = write_adapter(adapters, "silero")
     row = load_rows(adapters)[0]
-    for dataset in (native_8k, "librivad-small"):  # the same manifest bytes: only the rate differs
+    for dataset in (NATIVE_8K, "librivad-small"):  # the same manifest bytes: only the rate differs
         write_manifest_stub(dataset, b"m")
 
-    at_8_khz = current_run_id(row, native_8k, 256)
+    at_8_khz = current_run_id(row, NATIVE_8K, 256)
     assert at_8_khz == run_id(
         hashlib.sha256(b"m").hexdigest(),
         256,
@@ -258,27 +252,27 @@ def test_plan_jobs_is_row_x_dataset_x_chunk_with_non_causal_once(tmp_path):
     assert len({job.run_id for job in jobs}) == 6
 
 
-def test_plan_jobs_pairs_rows_with_datasets_of_their_own_rate(tmp_path, native_8k):
+def test_plan_jobs_pairs_rows_with_datasets_of_their_own_rate(tmp_path):
     rows = two_rate_rows(tmp_path / "adapters")
-    for dataset in ("librivad-small", native_8k):
+    for dataset in ("librivad-small", NATIVE_8K):
         write_manifest_stub(dataset, dataset.encode())
-    jobs = plan_jobs(rows, ["librivad-small", native_8k], [512])
+    jobs = plan_jobs(rows, ["librivad-small", NATIVE_8K], [512])
     assert [(job.row.name, job.dataset) for job in jobs] == [
         ("silero", "librivad-small"),
-        ("silero-8k", native_8k),
+        ("silero-8k", NATIVE_8K),
     ]
 
 
-def test_plan_jobs_halves_the_chunk_at_8_khz(tmp_path, native_8k):
+def test_plan_jobs_halves_the_chunk_at_8_khz(tmp_path):
     rows = two_rate_rows(tmp_path / "adapters")
-    for dataset in ("librivad-small", native_8k):
+    for dataset in ("librivad-small", NATIVE_8K):
         write_manifest_stub(dataset, dataset.encode())
-    jobs = plan_jobs(rows, ["librivad-small", native_8k], [512, 320])
+    jobs = plan_jobs(rows, ["librivad-small", NATIVE_8K], [512, 320])
     assert [(job.row.name, job.dataset, job.chunk_samples) for job in jobs] == [
         ("silero", "librivad-small", 512),
         ("silero", "librivad-small", 320),
-        ("silero-8k", native_8k, 256),
-        ("silero-8k", native_8k, 160),
+        ("silero-8k", NATIVE_8K, 256),
+        ("silero-8k", NATIVE_8K, 160),
     ]
     for job in jobs:  # the run id is built from the converted chunk, at the dataset's rate
         assert job.run_id == current_run_id(job.row, job.dataset, job.chunk_samples)

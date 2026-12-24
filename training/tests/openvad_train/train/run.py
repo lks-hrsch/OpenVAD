@@ -22,7 +22,7 @@ from openvad.weights import load_weights
 from openvad_train.raw import file_hash, take_share_lock
 from openvad_train.train import cache as train_cache
 from openvad_train.train import run
-from openvad_train.train.data import SmallSegments
+from openvad_train.train.data import CachedSegments
 
 
 SNRS = [None, 0.0, None, -5.0]
@@ -131,17 +131,21 @@ def test_a_run_writes_its_files(tmp_path: Path, cache: Path) -> None:
         "batch_size": 2,
         "lr": 1e-3,
         "seed": 5,
-        "representation": "stft",
+        "representation": "log_mel",
         "backbone": "gru",
     }
-    assert config["parameters"] == 86_785  # folded, as in the exported file and notebook 08
+    assert config["parameters"] == 45_121  # folded, as in the exported file
+    assert config["validation"] == "whole clips"
     assert config["cache"] == {
-        split: {
-            "rows": 8,
-            "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
-            "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
-        }
-        for split in ("train", "validation")
+        "tier": "small",
+        **{
+            split: {
+                "rows": 8,
+                "index_sha256": file_hash(cache / f"{split}.parquet", "sha256"),
+                "audio_sha256": file_hash(cache / f"{split}.pcm", "sha256"),
+            }
+            for split in ("train", "validation")
+        },
     }
     assert {"commit", "dirty", "versions", "gpu", "host", "time"} <= config.keys()
     assert config["versions"].keys() == {"python", "torch", "numpy", "cuda", "cudnn"}
@@ -216,14 +220,15 @@ def test_the_kept_weights_are_the_best_ones_of_the_metrics(
     tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(run, "CHECK_EVERY", 1)
-    train(tmp_path, "a", "--lr", "0.3", stop=StopAfter(1))
-    folder = train(tmp_path, "a", "--lr", "0.3", "--resume", stop=StopAfter(2))
+    options = ("--lr", "0.3", "--representation", "stft")  # this rate wrecks the STFT model in the second step
+    train(tmp_path, "a", *options, stop=StopAfter(1))
+    folder = train(tmp_path, "a", *options, "--resume", stop=StopAfter(2))
     best, *later = metrics(folder, "validation")
-    # This rate wrecks the model in the second step. The best value must also survive the resume.
+    # The best value must also survive the resume.
     assert max(line["auc"] for line in later) < best["auc"] - 0.1
     assert [line["best"] for line in (best, *later)] == [True, False, False]
     kept = load_weights(folder / "model.safetensors")
-    scores = run.evaluate(kept, SmallSegments(cache, "validation", 0), ["0"] * 8, 2)
+    scores = run.evaluate(kept, CachedSegments(cache, "validation", 0), ["0"] * 8, 2)
     assert scores["auc"] == pytest.approx(best["auc"], abs=1e-4)
     assert scores["loss"] == pytest.approx(best["loss"], abs=1e-4)
 
@@ -247,7 +252,7 @@ def test_the_auc_of_a_single_class_is_null() -> None:
 
 def test_each_snr_is_scored_on_its_own_rows(cache: Path) -> None:
     torch.manual_seed(0)
-    model, segments = run.OpenVAD(), SmallSegments(cache, "validation", 0)
+    model, segments = run.OpenVAD(), CachedSegments(cache, "validation", 0)
     groups = ["clean", "0", "competing", "-5"]
     scores = run.evaluate(model, segments, groups * 2, 4)
     for first, key in enumerate(groups):
@@ -255,6 +260,35 @@ def test_each_snr_is_scored_on_its_own_rows(cache: Path) -> None:
         with torch.no_grad():
             expected = run.score(model(torch.stack(audio)), torch.stack(targets))
         assert scores["snr"][key] == pytest.approx(expected, abs=1e-6)
+
+
+def test_the_scores_count_every_frame_of_every_clip_once_whatever_the_batch(cache: Path) -> None:
+    lengths = [300, 8_000, 20_100, 64_000, 64_000, 90_000, 1_600, 264_000]
+    starts = np.cumsum(lengths) - lengths
+    rng = np.random.default_rng(1)
+    labels = [rng.integers(0, 3, round(samples / 160)).astype(np.uint8) for samples in lengths]
+    path = cache / "validation.parquet"
+    clips = {"start": starts, "samples": pl.Series(lengths), "labels": pl.Series([mine.tolist() for mine in labels])}
+    pl.read_parquet(path).with_columns(band=pl.lit("narrow_native"), **clips).write_parquet(path)
+    torch.manual_seed(0)
+    model, groups = run.OpenVAD().eval(), ["clean", "0", "competing", "-5"] * 2
+    pcm = torch.from_numpy(np.fromfile(cache / "validation.pcm", "<i2").astype(np.float32) / 32768)
+    alone = []  # the logits and targets of each clip by itself
+    for start, samples, mine in zip(starts, lengths, labels, strict=True):
+        audio = torch.zeros(1, (samples + 255) // 256 * 256)
+        audio[0, :samples] = pcm[start : start + samples]
+        centres = np.arange(128, samples, 256)
+        centres = centres[centres // 160 < len(mine)]
+        with torch.no_grad():
+            alone.append((model(audio)[0, : len(centres)], torch.from_numpy(mine[centres // 160])))
+    for batch_size in (1, 2, 100):
+        scores = run.evaluate(model, CachedSegments(cache, "validation", 0), groups, batch_size)
+        by_snr = scores.pop("snr")
+        assert scores == pytest.approx(run.score(*map(torch.cat, zip(*alone, strict=True))), abs=1e-6)
+        assert list(by_snr) == ["-5", "0", "clean", "competing"]
+        for first, group in enumerate(groups[:4]):
+            expected = run.score(*map(torch.cat, zip(alone[first], alone[first + 4], strict=True)))
+            assert by_snr[group] == pytest.approx(expected, abs=1e-6)
 
 
 def test_the_rate_warms_up_to_lr_at_30_percent_of_the_steps_and_ends_near_zero(tmp_path: Path) -> None:
@@ -298,7 +332,7 @@ def test_resume_without_a_run_is_an_error(tmp_path: Path) -> None:
 
 def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path, cache: Path) -> None:
     train(tmp_path, "a", stop=StopAfter(1))
-    for other in (("--lr", "0.1"), ("--representation", "log_mel"), ("--backbone", "lstm")):
+    for other in (("--lr", "0.1"), ("--representation", "stft"), ("--backbone", "lstm")):
         with pytest.raises(SystemExit, match="other arguments"):
             train(tmp_path, "a", "--resume", *other)
     with (cache / "train.pcm").open("r+b") as pcm:  # the same rows with one other sample
@@ -313,7 +347,25 @@ def test_resume_with_other_arguments_or_another_cache_is_an_error(tmp_path: Path
         train(tmp_path, "a", "--resume")
 
 
-@pytest.mark.parametrize(("representation", "backbone"), [("log_mel", "conv"), ("pcen", "gru")])
+def test_a_run_names_the_tier_of_its_cache(tmp_path: Path, cache: Path) -> None:
+    index = cache / "train.parquet"
+    pl.read_parquet(index).with_columns(tier=pl.lit("medium")).write_parquet(index)
+    train(tmp_path, "a", stop=StopAfter(1))
+    folder = train(tmp_path, "a", "--resume")
+    assert json.loads((folder / "config.json").read_text())["cache"]["tier"] == "medium"
+
+
+def test_a_run_that_validated_on_the_first_4_s_does_not_resume(tmp_path: Path) -> None:
+    path = train(tmp_path, "a", stop=StopAfter(1)) / "config.json"
+    config = json.loads(path.read_text())
+    del config["validation"], config["cache"]["tier"]  # the config of such a run has neither
+    path.write_text(json.dumps(config))
+    with pytest.raises(SystemExit, match=r"first 4 s of each clip.*whole clips"):
+        train(tmp_path, "a", "--resume")
+    assert json.loads(path.read_text()) == config
+
+
+@pytest.mark.parametrize(("representation", "backbone"), [("log_stft", "conv"), ("pcen", "gru")])
 def test_a_run_trains_the_representation_and_backbone_it_is_given(
     tmp_path: Path, representation: str, backbone: str
 ) -> None:
@@ -357,6 +409,7 @@ OPTIONS = {
     "--gain": ("gain", [-8, 0]),
     "--line-noise": ("line_noise", [-66, -54]),
     "--low-pass": ("low_pass", [3300, 3500]),
+    "--loudness": ("loudness", [-30, 10]),
 }
 
 
@@ -372,7 +425,7 @@ def test_an_audio_option_changes_the_training_and_is_recorded_only_when_on(tmp_p
 def test_validation_is_the_same_without_the_phone_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     heard = []
 
-    def evaluate(_model: object, segments: SmallSegments, *_: object) -> dict:
+    def evaluate(_model: object, segments: CachedSegments, *_: object) -> dict:
         heard.append([segments[i][0].numpy().tobytes() for i in range(len(segments))])
         return {"auc": 0.5}
 
@@ -467,7 +520,7 @@ def test_a_missing_cache_names_the_command_that_builds_it(tmp_path: Path, cache:
 
 def test_a_cache_is_not_built_under_a_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     built = []
-    monkeypatch.setattr(train_cache, "build_cache", built.append)
+    monkeypatch.setattr(train_cache, "build_cache", lambda split, tier: built.append(split))
 
     def stop() -> bool:
         with pytest.raises(SystemExit, match="in use"):

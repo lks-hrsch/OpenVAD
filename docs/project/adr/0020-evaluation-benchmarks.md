@@ -30,6 +30,9 @@ Published Picovoice curves are cited only; Cobra is commercial and is not run.
 
 - Test-broad: the test split of every [0018](0018-datasets.md#splits) source, with conditions drawn like train, reported as one pooled number over all its rows, competing talkers left in, not per dataset (owner, 2026-12-04). Its size follows from the 0018 splits. It gives the headline numbers. The DEMAND noise that its augmented sources draw comes from the six test scenes (DLIVING, NRIVER, OMEETING, PSTATION, SCAFE, TMETRO; [spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources)), and its LibriVAD part is `medium` test as generated (owner, 2026-11-06), which brings its own noise (see [Noise in the test audio](#noise-in-the-test-audio)). The drawn DEMAND noise is seen noise for Big, because LibriVAD `medium` train, which Big trains on whole, holds channels 1 to 12 of every DEMAND scene; Small and Medium train on a part of it whose scene coverage is not measured, so for them the noise is not claimed unseen ([spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources)); the thesis states this beside the Test-broad results (owner, 2026-11-18, 2026-12-01). MUSAN's 9.7 minutes are shared by all splits and are seen noise, with the share of the draws given in the [spec](../spec/dataset-construction.md#acoustic-mix-augmented-sources). Its City noise is WHAM! `tt` (proposed, as in LibriVAD).
 - Test-grid: a paired factorial grid on LibriSpeech `test-clean` and SWC German test, with 19 acoustic × 7 channel cells plus 32 packet-loss cells (165 cells), about 60 utterances per language in every cell, about 130 h. It shows where each system breaks.
+  - Its 32 packet-loss cells are loss rates of 1, 5, 10 and 20%, mean bursts of 1.4, 2.5, 4.5 and 10 packets of 20 ms, and two concealments, pitch repetition and zeros, all on the telephone condition. The cells at 1% with bursts of 10 packets get 120 utterances per language, all others 60 (owner, 2026-12-22).
+  - 5% is the rate of the telephone condition with packet loss, and 10 packets are 200 ms, the G of [0022](0022-frame-labels.md#gap-rule). With 60 utterances of 24 s, the length that 130 h come to, a pattern has about 160 bursts or more; 1% with 10 packets has only 71, 18 of the utterances lose nothing, and the realised rate varies by 17%, hence the 120.
+  - Proposed: both concealments and all systems get the same lost packets and every cell the same utterances, so differences are paired; the realised loss rate is reported with each cell; a burst ends after 1 s at the latest (at a mean of 10 packets, one in 190 would be longer).
 - Test-unseen-noise: the same draws as Test-broad with WHAM! `tt` in place of the ambient pool. `tt` is this pool's noise (owner, 2026-11-03). Since `tt` is also City noise in Test-broad, its definition is revisited when it is built (deferred).
 - Metrics: frame AUC, AP, EER and LibriVAD minDCF, F1 at the dev threshold, miss and false-alarm rates, DetER, BG-FAR and the P_miss on the dominant speaker while a competing talker also speaks ([0022](0022-frame-labels.md#background-false-alarm-rate)); Fearless Steps DCF (`0.75 P_miss + 0.25 P_FA`) applies to Fearless Steps only (deferred with it).
   BG-FAR and this P_miss are available only on samples where we mixed a competing talker (owner, 2026-12-04).
@@ -42,10 +45,11 @@ Three conditions over validation and test (owner, 2026-11-06), and a proposed fo
 - 16 kHz: the stored audio.
 - 8 kHz: derived from the same test set with the OpenVAD resampler (decimate, interpolate; no G.711), so bandwidth is the only variable.
 - Telephone: decimate, G.711, interpolate, a labelled third condition for the target domain.
-  Nothing is stored at 8 kHz, so the condition is rendered to files before prediction, since prediction and scoring are separate steps ([0021](0021-telephone-channel-simulation.md)).
+  The test set is stored at 16 kHz, so the condition is rendered to files before prediction, since prediction and scoring are separate steps ([0021](0021-telephone-channel-simulation.md)).
 - Telephone with 5 % packet loss, a fourth condition (proposed): the telephone condition with 20 ms packets lost in bursts and concealed on the 8 kHz signal after G.711, by the loss and concealment steps of training ([0021](0021-telephone-channel-simulation.md)); the mean burst length is drawn per file. Every frame keeps its label, also where the concealment is silent. It shows what packet loss costs each system, and whether training with loss helps. It is rendered and scored like the telephone condition, own dev threshold included.
 
 The harness renders the 8 kHz and telephone conditions for the LibriVAD `medium` and `openvad-medium` test sets, each as its own dataset (owner, 2026-12-11); the rules are in the [harness spec](../spec/benchmark-harness.md). The telephone condition uses A-law for every file until the gateway query of [0021](0021-telephone-channel-simulation.md) has run (owner, 2026-12-11).
+One row does not share this audio: `alkove-8k` reads both conditions at 8 kHz and upsamples them with its own resampler ([harness spec](../spec/benchmark-harness.md#systems)) (owner, 2026-12-22).
 
 Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition (in pooled numbers for now; per-`band` breakdowns are deferred in the [harness spec](../spec/benchmark-harness.md#deferred)).
 
@@ -91,7 +95,7 @@ Samples whose `band` is `narrow_leg` or `narrow_native` stay in every condition 
 
 ## Open questions
 
-- What the 19 acoustic, 7 channel and 32 packet-loss cells of Test-grid are, and how the channel cells map to the groups of [0021](0021-telephone-channel-simulation.md). Neither the tree nor git history defines them.
+- What the 19 acoustic and 7 channel cells of Test-grid are, and how the channel cells map to the groups of [0021](0021-telephone-channel-simulation.md). Neither the tree nor git history defines them.
 - Which Fearless Steps splits have public reference labels, and the official collar for Phase 4.
 - Whether the DEMAND environment list above matches upstream Picovoice; the fetcher does not confirm it. The upstream README (pinned commit) says DEMAND has 18 environments and that recordings with distinct voice data are filtered out; it does not list which environments the benchmark uses.
 

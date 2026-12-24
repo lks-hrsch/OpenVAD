@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import Dataset, Sampler
 
 from openvad.model import STRIDE
@@ -27,8 +28,7 @@ from openvad_train.dataset.parquet_io import read_parquet
 from openvad_train.train.line import Range, apply_line
 
 
-SEGMENT = 64_000  # samples, 4 s
-_FRAMES = SEGMENT // STRIDE
+SEGMENT = 64_000  # samples, 4 s: of a train sample
 _P_NARROW = 0.35  # ADR 0021
 
 
@@ -41,11 +41,18 @@ def frame_targets(labels: np.ndarray, n_frames: int) -> np.ndarray:
     return targets
 
 
-class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
-    """4 s segments of one split of the cache: `(audio float32 (64000,), targets uint8 (250,))`.
+def pad_clips(clips: list[tuple[torch.Tensor, torch.Tensor]]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Clips of different lengths as one batch: silence behind the audio and masked targets (2) behind the targets."""
+    audio, targets = map(list, zip(*clips, strict=True))
+    return pad_sequence(audio, batch_first=True), pad_sequence(targets, batch_first=True, padding_value=2)
 
-    `train` takes the keys of `EpochBatches` and crops at random. `validation` takes the row index, has the
-    first 4 s of the row and ignores `seed`.
+
+class CachedSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
+    """The samples of one split of the cache: `(audio float32 (256 * frames,), targets uint8 (frames,))`.
+
+    `train` takes the keys of `EpochBatches` and gives a random crop of 4 s, 250 frames. `validation` takes the row
+    index, gives the whole clip, for `batches` and `pad_clips`, and ignores `seed`. Only the validation rows are always
+    Small's: the train rows are of the tier the cache was built for.
 
     `packet_loss` adds lost and concealed packets to `train` and masks the targets where concealment is silent.
     `gain_db`, `line_noise` and `low_pass` are the ranges of `apply_line`, for every band but `narrow_native`, whose
@@ -53,9 +60,13 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     pattern of a key do not depend on them. `validation` never has any (ADR 0021), so asking for one raises
     `ValueError`.
 
-    With `phone_line=False`, `train` skips the narrowband step for every sample and gives the raw crop; the options
-    above need the line, so they raise `ValueError` with it. A codec leg that is stored in the audio (AMR-NB, AMR-WB,
-    Opus or G.722) stays, and `narrow_leg` samples keep the narrow band of theirs. `validation` keeps its channel.
+    `loudness` is the range of one more gain in dB, for `train` only and off by default too: the last step, on every
+    band, clipped to [-1, 1]. No other draw of a key depends on it.
+
+    With `phone_line=False`, `train` skips the narrowband step for every sample and gives the raw crop; packet loss
+    and the ranges of `apply_line` need the line, so they raise `ValueError` with it. A codec leg that is stored in the
+    audio (AMR-NB, AMR-WB, Opus or G.722) stays, and `narrow_leg` samples keep the narrow band of theirs. `validation`
+    keeps its channel.
     """
 
     def __init__(
@@ -69,13 +80,14 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         gain_db: Range | None = None,
         line_noise: Range | None = None,
         low_pass: Range | None = None,
+        loudness: Range | None = None,
     ) -> None:
         if split not in ("train", "validation"):
             raise ValueError(f"split must be train or validation, got {split!r}")
         line = {"gain_db": gain_db, "line_noise": line_noise, "low_pass": low_pass}
         self._line = {name: limits for name, limits in line.items() if limits is not None}
-        if (packet_loss or self._line) and split != "train":
-            raise ValueError("packet loss, gain, line noise and low-pass are for the train split only")
+        if (packet_loss or self._line or loudness is not None) and split != "train":
+            raise ValueError("packet loss, gain, line noise, low-pass and loudness are for the train split only")
         if not phone_line and split != "train":
             raise ValueError("validation keeps its phone line, so that all runs are judged on the same audio")
         if not phone_line and (packet_loss or self._line):
@@ -85,6 +97,7 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         self._train = split == "train"
         self._seed = seed
         self._packet_loss = packet_loss
+        self._loudness = loudness
         # NumPy and lists from here on: a forked DataLoader worker must not call into Polars' thread pool.
         self._ids = rows["sample_id"].to_list()
         self._bands = rows["band"].to_list()
@@ -99,6 +112,18 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     def __len__(self) -> int:
         return len(self._ids)
 
+    def batches(self, samples: int) -> list[list[int]]:
+        """Every row index once, the longest clips first, in batches of at most `samples` samples with their padding; a
+        longer clip is a batch of its own.
+        """
+        sizes = -(-self._samples // STRIDE) * STRIDE
+        order, batches = np.argsort(-sizes, kind="stable"), []
+        while len(order):
+            count = max(samples // int(sizes[order[0]]), 1)
+            batches.append(order[:count].tolist())
+            order = order[count:]
+        return batches
+
     def __getstate__(self) -> dict:
         return {**self.__dict__, "_pcm": None}  # pickling a memmap copies the whole file
 
@@ -110,31 +135,36 @@ class SmallSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
             epoch, index = 0, key
             rng = np.random.default_rng(eval_seed(self._ids[index]))
         samples = int(self._samples[index])
+        size = SEGMENT if self._train else -(-samples // STRIDE) * STRIDE
         start = 0
         if self._train:  # on the 10 ms grid, so the labels move with the audio
             start = int(rng.integers(max(samples - SEGMENT, 0) // SAMPLES_PER_FRAME + 1)) * SAMPLES_PER_FRAME
         if self._pcm is None:
             self._pcm = np.memmap(self._path, dtype="<i2", mode="r")
-        length = min(samples, SEGMENT)
+        length = min(samples, size)
         first = int(self._starts[index]) + start
-        audio = np.zeros(SEGMENT, np.float32)
+        audio = np.zeros(size, np.float32)
         audio[:length] = self._pcm[first : first + length] / 32768
-        labels = self._labels[index][start // SAMPLES_PER_FRAME :][: SEGMENT // SAMPLES_PER_FRAME]
+        labels = self._labels[index][start // SAMPLES_PER_FRAME :][: -(-size // SAMPLES_PER_FRAME)]
         band = self._bands[index]
         if self._line and band != "narrow_native":
             # The channel's first draw is its narrowband decision: look at it and put it back.
             state = rng.bit_generator.state
             narrow = band == "narrow_leg" or rng.random() < _P_NARROW
             rng.bit_generator.state = state
-            # The 1 keeps this stream apart from `rng`. One more stream needs another number, but not 0: NumPy pads
-            # short seeds with zeros, so that would be `rng` again.
+            # The 1 keeps this stream apart from `rng`, the 2 below that of the loudness. One more stream needs another
+            # number, but not 0: NumPy pads short seeds with zeros, so that would be `rng` again.
             audio = apply_line(audio, narrow, np.random.default_rng([self._seed, epoch, index, 1]), **self._line)
         if self._packet_loss:
             audio, silent = apply_channel(audio, band, rng, _P_NARROW)
             labels = np.where(silent[: len(labels)], 2, labels)
         elif self._phone_line:
             audio = apply_narrowband(audio, band, rng, _P_NARROW)
-        targets = frame_targets(labels, _FRAMES)
+        if self._loudness is not None:  # the level at which a device hands over the audio, so behind the whole call
+            audio = apply_line(
+                audio, False, np.random.default_rng([self._seed, epoch, index, 2]), gain_db=self._loudness
+            )
+        targets = frame_targets(labels, size // STRIDE)
         targets[(length + STRIDE // 2 - 1) // STRIDE :] = 2  # frames whose centre is in the padding
         return torch.from_numpy(audio), torch.from_numpy(targets)
 

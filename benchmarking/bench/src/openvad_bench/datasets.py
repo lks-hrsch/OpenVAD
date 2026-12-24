@@ -11,6 +11,7 @@ from dataclasses import dataclass
 UPSAMPLING_KEY = "upsampling"  # manifest metadata written by prepare: "none" or INTERPOLATE_2X
 RESAMPLER_DELAY_KEY = "resampler_delay_ms"  # decimal string, written with INTERPOLATE_2X
 INTERPOLATE_2X = "interpolate_2x"
+SAMPLE_RATE_KEY = "sample_rate"  # manifest metadata the driver reads (`manifest_rate`); absent at 16 kHz
 
 
 @dataclass(frozen=True)
@@ -18,7 +19,7 @@ class Dataset:
     name: str
     family: str  # the base dataset whose strata, BG-FAR and notes it uses (its own name for a base)
     rate: int  # 16_000 or 8_000: the sample rate of the audio the systems are fed
-    condition: str  # "16k" | "8k" | "tel" | "tel5" | "8k-native"
+    condition: str  # "16k" | "8k" | "tel" | "tel5" | "8k-native" | "tel-native"
     scored: bool  # has a labels.parquet; `run --dataset` accepts it
     accuracy: bool  # in the selection of a bare `just bench`
 
@@ -35,8 +36,14 @@ DATASETS: dict[str, Dataset] = {
         Dataset("openvad-medium-8k", "openvad-medium", 16_000, "8k", True, False),
         Dataset("openvad-medium-tel", "openvad-medium", 16_000, "tel", True, False),
         Dataset("openvad-medium-tel5", "openvad-medium", 16_000, "tel5", True, False),
+        Dataset("librivad-medium-8k-native", "librivad-medium", 8_000, "8k-native", True, False),
+        Dataset("librivad-medium-tel-native", "librivad-medium", 8_000, "tel-native", True, False),
+        Dataset("openvad-medium-8k-native", "openvad-medium", 8_000, "8k-native", True, False),
+        Dataset("openvad-medium-tel-native", "openvad-medium", 8_000, "tel-native", True, False),
+        Dataset("librivad-small-8k-native", "librivad-small", 8_000, "8k-native", True, False),  # for `verify`
         Dataset("ava", "ava", 16_000, "16k", True, False),
         Dataset("simsamu", "simsamu", 16_000, "8k", True, False),  # native 8 kHz, upsampled by prepare
+        Dataset("simsamu-8k-native", "simsamu", 8_000, "8k-native", True, False),  # the same, at its own rate
         Dataset("picovoice", "picovoice", 16_000, "16k", True, False),
     )
 }
@@ -53,8 +60,14 @@ PREPARERS: dict[str, str] = {
     "openvad-medium-8k": "openvad_bench.conditions",
     "openvad-medium-tel": "openvad_bench.conditions",
     "openvad-medium-tel5": "openvad_bench.conditions",
+    "librivad-medium-8k-native": "openvad_bench.conditions",
+    "librivad-medium-tel-native": "openvad_bench.conditions",
+    "openvad-medium-8k-native": "openvad_bench.conditions",
+    "openvad-medium-tel-native": "openvad_bench.conditions",
+    "librivad-small-8k-native": "openvad_bench.conditions",
     "ava": "openvad_bench.ava",
     "simsamu": "openvad_bench.simsamu",
+    "simsamu-8k-native": "openvad_bench.simsamu",
     "picovoice": "openvad_bench.picovoice",
 }
 

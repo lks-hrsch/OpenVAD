@@ -71,4 +71,6 @@ the native 8 kHz row ([harness spec](../../../docs/project/spec/benchmark-harnes
 ONNX Runtime runs with one intra-op and one inter-op thread (the Silero speed baseline of the project).
 
 `reset` refuses any rate but 16 kHz. Silero's native 8 kHz row (`silero-8k`, 256-sample window, 32-sample context) is
-not built yet; the 8 kHz condition datasets are prepared upsampled to 16 kHz ([harness spec](../../../docs/project/spec/benchmark-harness.md)).
+not built. The datasets it would read exist: the audio of the 8 kHz condition is prepared both upsampled to 16 kHz
+(`<base>-8k`, which this adapter's row reads) and at 8 kHz (`<base>-8k-native`)
+([harness spec](../../../docs/project/spec/benchmark-harness.md#native-8-khz-datasets)).

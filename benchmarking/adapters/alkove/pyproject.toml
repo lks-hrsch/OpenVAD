@@ -6,7 +6,7 @@ description = "Benchmark adapter alkove (see README.md)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "openvad-bench-driver",
-    "alkove==0.6.1",
+    "alkove==0.6.4",
 ]
 
 [build-system]

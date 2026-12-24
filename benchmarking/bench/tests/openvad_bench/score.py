@@ -1640,7 +1640,6 @@ def test_a_narrowband_table_adds_the_resampler_delay_after_the_latency(monkeypat
             == f"| pyannote (non-causal) | n/a | 0.50 | {THRESHOLD_FREE} | {RATES} | {DETER} | n/a | 0 |"
         )
     native = "librivad-medium-8k-native"
-    monkeypatch.setitem(DATASETS, native, Dataset(native, "librivad-medium", 8_000, "8k-native", True, False))
     lines = render_markdown(native, results_frame([rich_row("silero", 512, dataset=native)])).splitlines()
     assert header in lines
     assert "Resampler delay" not in "\n".join(lines)

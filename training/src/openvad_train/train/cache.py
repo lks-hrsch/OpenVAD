@@ -3,7 +3,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Copy the Small tier to local disk for training: `python -m openvad_train.train.cache [split ...]`.
+"""Copy a tier to local disk for training: `python -m openvad_train.train.cache [--tier small|medium] [split ...]`.
+
+The tier picks the train rows. Validation is always Small's, so that every run is judged on the same clips.
 
 Each split is one pair of files in `train_cache_dir()`: `<split>.pcm`, the int16 samples at 16 kHz of all rows one
 after another, and `<split>.parquet`, one row per sample with its place in them. The Parquet file is written last, so
@@ -70,16 +72,24 @@ def lock_cache(cache: Path, operation: int) -> Generator[None]:
         yield
 
 
-def _published_rows(split: str, data_root: Path) -> pl.DataFrame:
-    """The Small rows of `split` in rank order."""
+def cached_tier(parquet: Path) -> str:
+    """The tier whose rows `parquet` holds. Only one of Medium names it: a new column would change the hash of a Small
+    one, and no run that recorded the old hash would resume.
+    """
+    rows = asyncio.run(read_parquet(parquet))
+    return rows["tier"][0] if "tier" in rows.columns else "small"
+
+
+def _published_rows(split: str, data_root: Path, tier: str) -> pl.DataFrame:
+    """The rows of `tier` in `split` in rank order."""
     processed = data_root / "datasets/processed" / FULL.name
     paths = sorted(processed.glob(f"*-{split}.parquet"))
     if not paths:
         raise FileNotFoundError(f"no *-{split}.parquet under {processed}")
-    frames = asyncio.run(read_parquets(paths, ["rank", *COPIED, *POINTER], pl.col("in_small")))
+    frames = asyncio.run(read_parquets(paths, ["rank", *COPIED, *POINTER], pl.col(f"in_{tier}")))
     rows = pl.concat(frames).sort("rank", "sample_id")
     if rows.is_empty():
-        raise ValueError(f"no Small row in the *-{split}.parquet under {processed}")
+        raise ValueError(f"no {tier} row in the *-{split}.parquet under {processed}")
     if lost := rows.filter(pl.col("audio_format").is_null())["sample_id"].to_list():
         raise ValueError(f"{len(lost)} {split} rows have no audio_format, so nothing would read them: {lost[:3]}")
     return rows
@@ -187,12 +197,16 @@ def _spill(rows: pl.DataFrame, data_root: Path, tmp: Path, workers: int, name: s
     return starts, lengths
 
 
-def build_cache(split: str, data_root: Path | None = None, cache: Path | None = None, workers: int = 8) -> Path:
-    """The `<split>.parquet` of a complete pair in `cache` (default `train_cache_dir()`) for the published Small rows
-    under `data_root` (default `$OPENVAD_DATA_DIR`): the one that is there if it holds the same rows, else a new one.
+def build_cache(
+    split: str, data_root: Path | None = None, cache: Path | None = None, workers: int = 8, tier: str = "small"
+) -> Path:
+    """The `<split>.parquet` of a complete pair in `cache` (default `train_cache_dir()`) for the published rows of
+    `tier` (for validation always Small) under `data_root` (default `$OPENVAD_DATA_DIR`): the one that is there if it
+    holds the same rows, else a new one.
 
     The samples go to a second local file in reading order first and are then copied into rank order, so a build
-    needs twice the room of its result. An old pair is deleted before a new one is built.
+    needs twice the room of its result. An old pair is deleted before a new one is built, but not one of another tier:
+    that raises `RuntimeError`.
 
     The caller holds `lock_cache`, as `main` does: two builds would write into each other's files.
     """
@@ -203,8 +217,15 @@ def build_cache(split: str, data_root: Path | None = None, cache: Path | None = 
     began = time.monotonic()
     data_root = data_dir() if data_root is None else data_root
     cache = train_cache_dir() if cache is None else cache
-    rows = _published_rows(split, data_root)
+    if split == "validation":
+        tier = "small"
     pcm, parquet = cache / f"{split}.pcm", cache / f"{split}.parquet"
+    if parquet.is_file() and (there := cached_tier(parquet)) != tier:
+        raise RuntimeError(
+            f"{cache} holds the {there} {split} split: set OPENVAD_TRAIN_CACHE to another local folder for the {tier} "
+            f"one, or delete {parquet} first"
+        )
+    rows = _published_rows(split, data_root, tier)
     pointers = cache / f"{split}.pointers.sha256"
     if _is_current(parquet, pcm, pointers, rows):
         print(f"{split}: reusing {parquet} ({rows.height} samples)", flush=True)
@@ -233,7 +254,8 @@ def build_cache(split: str, data_root: Path | None = None, cache: Path | None = 
             raise RuntimeError(f"{pcm} has {size} bytes, not {2 * lengths.sum()}: does another build of {split} run?")
         write_text_atomic(pointers, _pointer_digest(rows))
         place = pl.Series("start", np.cumsum(lengths) - lengths), pl.Series("samples", lengths)
-        asyncio.run(write_parquet({parquet: rows.lazy().select(*COPIED[:-1], *place, COPIED[-1])}))
+        name = [] if tier == "small" else [pl.lit(tier).alias("tier")]
+        asyncio.run(write_parquet({parquet: rows.lazy().select(*COPIED[:-1], *place, COPIED[-1], *name)}))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     seconds = time.monotonic() - began
@@ -244,10 +266,11 @@ def build_cache(split: str, data_root: Path | None = None, cache: Path | None = 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("split", nargs="*", default=SPLITS, help="train or validation (default: both)")
-    splits = parser.parse_args(argv).split
+    parser.add_argument("--tier", choices=("small", "medium"), default="small", help="of the train rows")
+    args = parser.parse_args(argv)
     with lock_cache(train_cache_dir(), fcntl.LOCK_EX):
-        for split in splits:
-            build_cache(split)
+        for split in args.split:
+            build_cache(split, tier=args.tier)
 
 
 if __name__ == "__main__":

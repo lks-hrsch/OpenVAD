@@ -125,7 +125,7 @@ def test_row_must_be_a_list_of_tables(tmp_path, tail):
         load_rows(tmp_path)
 
 
-def test_a_row_may_only_carry_name_variant_and_weights_sha256(tmp_path):
+def test_a_row_may_not_set_any_other_key(tmp_path):
     adapter = write_adapter(tmp_path, "silero")
     path = adapter / "system.toml"
     text = path.read_text()
@@ -150,6 +150,19 @@ def test_an_empty_row_weights_sha256_is_refused(tmp_path):
     with pytest.raises(
         ValueError, match=r"vit/system\.toml: row 'vit-concat': weights_sha256 must be a non-empty string"
     ):
+        load_rows(tmp_path)
+
+
+def test_a_row_may_set_its_own_lookahead_ms(tmp_path):
+    rows = [("cue", "{}"), ("cue-8k", "{ rate = 8000 }", {"lookahead_ms": 31.5})]
+    write_adapter(tmp_path, "cue", rows=rows, lookahead_ms=30)
+    assert [row.lookahead_ms for row in load_rows(tmp_path)] == [30.0, 31.5]
+
+
+@pytest.mark.parametrize("value", [-1, True, "31.5"])
+def test_a_bad_row_lookahead_ms_is_refused(tmp_path, value):
+    write_adapter(tmp_path, "cue", rows=[("cue", "{}"), ("cue-8k", "{}", {"lookahead_ms": value})])
+    with pytest.raises(ValueError, match=r"cue/system\.toml: row 'cue-8k': lookahead_ms must be a finite number >= 0"):
         load_rows(tmp_path)
 
 

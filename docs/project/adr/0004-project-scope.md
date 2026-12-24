@@ -19,7 +19,7 @@ Open weights alone do not make a VAD reproducible: Silero VAD and TEN VAD publis
   3. From 16 kHz to telephone audio, OpenVAD loses less F1 than each causal reference VAD.
 - Causal, frame-wise streaming.
 - Training in PyTorch; inference hand-written in Rust (weights as safetensors, no ONNX Runtime, see [0001](0001-no-onnx-in-engine.md) and [0002](0002-safetensors-weights.md)), with parity tests against PyTorch and Python bindings via PyO3; no C API.
-- Optimisation, quantisation and a native 8 kHz model are optional extensions.
+- The final model runs in INT8 ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23). Further optimisation and a native 8 kHz model are optional extensions.
 - Headline results use at least 3 seeds and bootstrap confidence intervals over bootstrap units (the speaker, call, clip or clean utterance of the [benchmark harness spec](../spec/benchmark-harness.md#datasets)), not over files (owner, 2026-12-04).
 - Thresholds are chosen on dev only. The first baseline, run before the dev split is exported, scores every system at its default threshold instead (owner, 2026-12-04).
 - Every system except the non-causal upper bounds runs causally through one streaming interface and is fed identical chunks: the harness pushes the same fixed chunk into every system and each adapter buffers internally to its model's native call size.

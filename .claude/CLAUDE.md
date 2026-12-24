@@ -35,6 +35,7 @@ Parity is first-class. Parity tests must pass before any change to the model or 
   - 8 kHz: decimate, interpolate; bandwidth is the only variable.
   - Telephone: decimate, G.711, interpolate; the codec changes as well.
   - Telephone with 5 % packet loss (proposed): the telephone condition with lost packets concealed after G.711.
+- Exception to the one resampler: the row `alkove-8k` gets the 8 kHz signal and upsamples it with Alkove's own resampler ([ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)).
 - pyannote, LibriVAD ViT and NeMo MarbleNet are labelled non-causal upper bounds.
 - ONNX Runtime is allowed in `benchmarking/` only.
 - See `benchmarking/CLAUDE.md`, the [benchmark prediction spec](../docs/project/spec/benchmark-predictions.md) and the [benchmark harness spec](../docs/project/spec/benchmark-harness.md).
@@ -63,7 +64,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - PyTorch comes only as uv wheels pinned in `uv.lock`, never from nixpkgs.
 - Release artefacts (wheels) target the generic baselines and select SIMD kernels at runtime.
 - Never commit `target-cpu` (native or named). Local `target-cpu` experiments must be stated with any reported number.
-- Kernel tiers: `scalar` (reference, defines the canonical result), `neon`, `avx2`, `avx512`, optional `avx512vnni` INT8.
+- Kernel tiers: `scalar` (reference, defines the canonical result), `neon`, `avx2`, `avx512`, `avx512vnni`. Every tier has to compute INT8, the final precision ([ADR 0016](../docs/project/adr/0016-int8-ptq-optional-pruning-cut.md)).
 - No BF16, FP16 or AMX kernels without asking the owner (BF16 only as a PyTorch study).
 - `OPENVAD_KERNEL` forces a tier. An unsupported tier is an error, not a fallback. The selected tier is exposed and logged.
 - Never hard-code "widest wins". `avx2` vs `avx512` on the company cluster is measured under full-node load.
@@ -75,11 +76,11 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
   - Explicit `mul_add`/FMA in every tier; no fast-math or reassociation.
   - No platform libm for transcendentals.
   - No FTZ/DAZ changes without asking the owner.
-- Required tests: every tier vs `scalar` bitwise, golden checksums, and PyTorch parity per layer within `1e-6 * max(1, |value|)` of the exported model (ADR 0002), offline and streaming.
+- Required tests: every tier vs `scalar` bitwise, golden checksums, and PyTorch parity per layer against the exported model within the limits of ADR 0002 (`1e-6 * max(1, |value|)`; for log-mel in parts), offline and streaming.
 - Timing and RTF are measured on CPU only, never GPU. On the TU Dresden HPC, CPU timing runs on Barnard (Sapphire Rapids CPU nodes), not Capella (GPU nodes); headline RTF comes from the reference CPU (the workstation, see the notes).
 - Every benchmark report records machine, CPU, flags, tier, versions, commit, governor/boost, threads and pinning (fields in the notes).
 - The engine runs one stream on one thread; benchmarks pin one thread per stream on Linux.
-- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements the 2:1 resampler, `linear` and the safetensors loader `load_f32`, with a single `mul_add` accumulator chain per output, scalar except that the resampler computes several outputs side by side on x86-64 with AVX2 and FMA (detected at run time, same bits); the streaming API, rate checks, multi-accumulator pairwise summation tree, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
+- The engine runs natively at 16 kHz, upsamples 8 kHz internally with the one finite impulse response resampler, rejects other rates, takes the rate at stream creation and accepts any block length. Training uses that resampler via `openvad-rs`; the 8 and 16 kHz conversions of benchmark audio are prepared offline with it (except for the row `alkove-8k`; other rates use ffmpeg, [ADR 0009](../docs/project/adr/0009-native-16khz-and-one-resampler.md)), and adapters never depend on `openvad-rs`. `inferencing/openvad-core` implements the 2:1 resampler, `linear` and the safetensors loader `load_f32`, with a single `mul_add` accumulator chain per output, scalar except that the resampler computes several outputs side by side on x86-64 with AVX2 and FMA (detected at run time, same bits); the streaming API, rate checks, multi-accumulator pairwise summation tree, further kernel tiers, `OPENVAD_KERNEL` and golden checksums beyond the resampler's known vector are design rules, not yet implemented ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md)).
 - Speed baselines: Silero VAD 6.3 on ONNX Runtime with `intra_op_num_threads = 1`; PyTorch with `torch.set_num_threads(1)`.
 
 ## Working rules
@@ -129,7 +130,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just test`: run all tests.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
 - `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
-- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k`, `<base>-tel` and `<base>-tel5` of the first two, rendered from their prepared base, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).
+- `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k`, `<base>-tel` and `<base>-tel5` of the first two, their 8 kHz audio `<base>-8k-native` and `<base>-tel-native`, and `librivad-small-8k-native`, all rendered from their prepared base, `simsamu-8k-native`, cut from the prepared `simsamu`, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).
 - `just bench-fetch <system>`: download the pinned weights of one row into `$OPENVAD_DATA_DIR/models/<adapter>/`.
 - `just bench-verify <system>`: run the causality tests on real audio with the real weights.
 - `just bench-meta [flags]`: add `upstream`, `pin`, `runtime_versions` and `upsampling` to the `meta.json` of every current run that lacks them; refuses next to a bench command or a leftover driver.
@@ -144,8 +145,8 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just watch <doc>`: rebuild a document on every save.
 - `just docs-generated`: regenerate numbers and figures under `docs/`.
 - `just dataset <stage>`: run one dataset construction stage (`python -m openvad_train.dataset`); every stage is listed in `data/README.md`.
-- `just train-cache [split ...]`: copy the published Small train and validation samples to the local training cache (`data/README.md`).
-- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. `--representation` (`stft`, `log_stft`, `log_mel`, `pcen`) and `--backbone` (`conv`, `gru`, `lstm`) pick the model variant. It refuses uncommitted code without `--allow-dirty`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
+- `just train-cache [split ...] [--tier medium]`: copy the published train and validation samples of a tier (default Small) to the local training cache (`data/README.md`).
+- `just train --name <run>`: train the model on the local cache into `$OPENVAD_DATA_DIR/runs/<run>/`. `--representation` (`stft`, `log_stft`, `log_mel`, `pcen`; default `log_mel`) and `--backbone` (`conv`, `gru`, `lstm`; default `gru`) pick the model variant. It refuses uncommitted code without `--allow-dirty`. SIGTERM or Ctrl+C stops it with a checkpoint; the same command plus `--resume` continues it.
 - `just build-mfa`: fetch the `tools/` submodules, compile Kaldi into `tools/kaldi/dist` and sync `tools/mfa`; needs `initdb` and `pg_ctl` (see `tools/README.md`).
 - `just mfa <args>`: run `mfa` from `tools/mfa` with the Kaldi binaries on `PATH`.
 - `just check-files`: the part of `just check` for lockfiles, file sizes, notebook outputs and the parity fixture.
