@@ -40,7 +40,7 @@ In implementation order:
 
 - Tiers are selected at runtime by feature detection, never by `target-cpu` at compile time. Release artefacts (wheels) target the generic baselines.
 - `target-cpu` is never committed. Local `target-cpu` experiments are fine, but must be stated with any reported number.
-- `OPENVAD_KERNEL` forces a tier (for example `scalar`, `neon`, `avx2`, `avx512` or `auto`). An unsupported tier is an error, not a fallback. The selected tier is exposed via the API and logged, so every benchmark reports it.
+- `OPENVAD_KERNEL` forces a tier (for example `scalar`, `neon`, `avx2`, `avx512`, `avx512vnni` or `auto`). An unsupported tier is an error, not a fallback. The selected tier is exposed via the API and logged, so every benchmark reports it.
 - "Widest wins" is never hard-coded. `avx2` against `avx512` on the company cluster is measured under realistic full-node load, and the tier preference stays configurable.
 - No BF16, FP16 or AMX kernels without asking the owner.
 - The single-stream API stays extensible to a batched multi-stream step.

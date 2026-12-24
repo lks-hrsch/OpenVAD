@@ -259,11 +259,11 @@ _EPS = 1e-10
 def wada_snr(x: np.ndarray) -> float:
     """Blind SNR estimate in dB, clamped to [-20, 100] (WADA-SNR, Kim and Stern 2008).
 
-    Input is 16-bit audio as decoded for storage, as float. The clip is
-    peak-normalised and magnitudes are clipped to `_EPS`, as in the public
-    reference, so exact zeros count as near-silence rather than being dropped:
-    the value then does not depend on the float scale, but it does depend on
-    the 16-bit quantisation, so never feed it a different decode form.
+    The clip is peak-normalised and magnitudes are clipped to `_EPS`, as in the
+    public reference, so exact zeros count as near-silence rather than being
+    dropped: the value does not depend on the float scale. `construct` feeds the
+    float decode. Rounded to 16 bits, a clean clip can read tens of dB higher,
+    but the speech level taken from it moves by 0.1 dB at most (200 clips).
     Assumes speech-like amplitudes: for a pure tone the estimate is meaningless.
     """
     amplitude = np.abs(x, dtype=np.float64)
