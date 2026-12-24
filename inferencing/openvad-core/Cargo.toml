@@ -6,6 +6,13 @@ authors.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+speed-tool = [] # builds the measuring tool of notebook 09, which is no part of the engine
+
+[[example]]
+name = "frontend_speed"
+required-features = ["speed-tool"]
+
 [dependencies]
 safetensors = { workspace = true }
 
