@@ -1,0 +1,49 @@
+[[threshold]]
+system = "medium-50k-noline-s0"
+version = "0.1.0"
+value = 0.5749762058258057
+
+[[threshold]]
+system = "medium-50k-noline-s1"
+version = "0.1.0"
+value = 0.5869608521461487
+
+[[threshold]]
+system = "medium-50k-noline-s2"
+version = "0.1.0"
+value = 0.49569812417030334
+
+[[threshold]]
+system = "medium-50k-noline-s3"
+version = "0.1.0"
+value = 0.4857994318008423
+
+[[threshold]]
+system = "medium-50k-noline-s4"
+version = "0.1.0"
+value = 0.5303827524185181
+
+[[threshold]]
+system = "medium-50k-loss-s0"
+version = "0.1.0"
+value = 0.46072131395339966
+
+[[threshold]]
+system = "medium-50k-loss-s1"
+version = "0.1.0"
+value = 0.5510990023612976
+
+[[threshold]]
+system = "medium-50k-loss-s2"
+version = "0.1.0"
+value = 0.524479329586029
+
+[[threshold]]
+system = "medium-50k-loss-s3"
+version = "0.1.0"
+value = 0.5085757374763489
+
+[[threshold]]
+system = "medium-50k-loss-s4"
+version = "0.1.0"
+value = 0.4677407145500183

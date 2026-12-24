@@ -16,5 +16,51 @@ module = "openvad_adapter_openvad"
 model_source = "../../../inferencing/openvad"
 
 [[row]]
-name = "openvad-pytorch"
-variant = {}
+name = "medium-50k-noline-s0"
+variant = { run = "medium-50k-noline-s0", sha256 = "8903194a70011282551e2414123fff41630aa10871dd94d44829cef77a0115d6" }
+weights_sha256 = "8903194a70011282551e2414123fff41630aa10871dd94d44829cef77a0115d6"
+
+[[row]]
+name = "medium-50k-noline-s1"
+variant = { run = "medium-50k-noline-s1", sha256 = "9b33f87e9482b1442ae13046eadeba421fd9b0ea618afa38d2abcb91823c99ee" }
+weights_sha256 = "9b33f87e9482b1442ae13046eadeba421fd9b0ea618afa38d2abcb91823c99ee"
+
+[[row]]
+name = "medium-50k-noline-s2"
+variant = { run = "medium-50k-noline-s2", sha256 = "a93b119fa0d77ffa23ab533ed0e589b8b680e2ab5492e52421bac3c600c207b3" }
+weights_sha256 = "a93b119fa0d77ffa23ab533ed0e589b8b680e2ab5492e52421bac3c600c207b3"
+
+[[row]]
+name = "medium-50k-noline-s3"
+variant = { run = "medium-50k-noline-s3", sha256 = "77c5a6183e80bee040ab0946ab0aa04855c52d4f2a4a6752b72b1fa132b652bd" }
+weights_sha256 = "77c5a6183e80bee040ab0946ab0aa04855c52d4f2a4a6752b72b1fa132b652bd"
+
+[[row]]
+name = "medium-50k-noline-s4"
+variant = { run = "medium-50k-noline-s4", sha256 = "700d8cf9394383b9988bd9fddd242e6670057eb6016406653d359f28df5d2caf" }
+weights_sha256 = "700d8cf9394383b9988bd9fddd242e6670057eb6016406653d359f28df5d2caf"
+
+[[row]]
+name = "medium-50k-loss-s0"
+variant = { run = "medium-50k-loss-s0", sha256 = "254aa6ec3403402680109cefada8430645c96618959c938e0b38a594162ff927" }
+weights_sha256 = "254aa6ec3403402680109cefada8430645c96618959c938e0b38a594162ff927"
+
+[[row]]
+name = "medium-50k-loss-s1"
+variant = { run = "medium-50k-loss-s1", sha256 = "b49f08f10a01e0d29b9be77c16a25986d299743287b7b349fad98b8266cf1633" }
+weights_sha256 = "b49f08f10a01e0d29b9be77c16a25986d299743287b7b349fad98b8266cf1633"
+
+[[row]]
+name = "medium-50k-loss-s2"
+variant = { run = "medium-50k-loss-s2", sha256 = "80ce0b40870aa11fe24690505e0d8857d8147ab8fd7d9a7fedd87b1fed1c72a7" }
+weights_sha256 = "80ce0b40870aa11fe24690505e0d8857d8147ab8fd7d9a7fedd87b1fed1c72a7"
+
+[[row]]
+name = "medium-50k-loss-s3"
+variant = { run = "medium-50k-loss-s3", sha256 = "b4c53f6a05a4fa50cc92c5f9152fdfe931d323be8ff0427aa7fcd99954ff1d35" }
+weights_sha256 = "b4c53f6a05a4fa50cc92c5f9152fdfe931d323be8ff0427aa7fcd99954ff1d35"
+
+[[row]]
+name = "medium-50k-loss-s4"
+variant = { run = "medium-50k-loss-s4", sha256 = "ef6534f5dfba5dc5248be595ac219a2fc7afc354cda11b54455f1002c940f6b3" }
+weights_sha256 = "ef6534f5dfba5dc5248be595ac219a2fc7afc354cda11b54455f1002c940f6b3"
