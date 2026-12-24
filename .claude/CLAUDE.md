@@ -64,7 +64,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - PyTorch comes only as uv wheels pinned in `uv.lock`, never from nixpkgs.
 - Release artefacts (wheels) target the generic baselines and select SIMD kernels at runtime.
 - Never commit `target-cpu` (native or named). Local `target-cpu` experiments must be stated with any reported number.
-- Kernel tiers: `scalar` (reference, defines the canonical result), `neon`, `avx2`, `avx512`, optional `avx512vnni` INT8.
+- Kernel tiers: `scalar` (reference, defines the canonical result), `neon`, `avx2`, `avx512`, `avx512vnni`. Every tier has to compute INT8, the final precision ([ADR 0016](../docs/project/adr/0016-int8-ptq-optional-pruning-cut.md)).
 - No BF16, FP16 or AMX kernels without asking the owner (BF16 only as a PyTorch study).
 - `OPENVAD_KERNEL` forces a tier. An unsupported tier is an error, not a fallback. The selected tier is exposed and logged.
 - Never hard-code "widest wins". `avx2` vs `avx512` on the company cluster is measured under full-node load.

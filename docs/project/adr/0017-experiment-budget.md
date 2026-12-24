@@ -4,7 +4,7 @@ Status: Proposed
 
 ## Context
 
-The full grid (windows × representations × backbones × number formats × seeds) is several hundred runs, but week 10 is the only slot for variants.
+The full grid (windows × representations × backbones × seeds) is several hundred runs, but week 10 is the only slot for variants.
 A native 8 kHz model is an optional extension ([0009](0009-native-16khz-and-one-resampler.md)), not a grid axis.
 Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-representation.md) and [0012](0012-classifier-backbone.md).
 
@@ -24,7 +24,7 @@ Ablations are proposed in [0006](0006-window-and-stride.md), [0010](0010-signal-
   The first 4 s of each clip give other distances between the models. For eight checkpoints on Small, themselves chosen on the first 4 s, whole clips raise the AUC of the seven recurrent runs by 0.003 to 0.005 and lower that of the one run with convolutions by 0.003, so the gap between that run and three GRU seeds is 0.015 on whole clips and 0.007 on the first 4 s. PCEN leads log-mel by 0.0001 on whole clips and by 0.0005 on the first 4 s (means of three seeds each; on Medium it does not, [0010](0010-signal-representation.md)), and on whole clips single seeds differ by up to 0.0025.
 - Retune the 2 or 3 best configurations on the tier of the full training (learning rate, width, epochs) before their seeds.
 - Compare runs by steps or frames seen, not by epochs.
-- Number formats only on the final model.
+- Every model that is compared with another is scored in FP32 and in INT8 ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23). Other number formats only on the final model.
 
 ## Open questions
 

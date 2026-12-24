@@ -36,7 +36,7 @@ In implementation order:
 2. `neon` (aarch64).
 3. `avx2` (`avx2` + `fma`).
 4. `avx512` (`avx512f` + `avx512bw` + `avx512vl`).
-5. `avx512vnni`: optional INT8 extension ([0016](0016-int8-ptq-optional-pruning-cut.md)).
+5. `avx512vnni`: the INT8 dot product in one instruction. Every tier has to compute INT8, the final precision ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23).
 
 - Tiers are selected at runtime by feature detection, never by `target-cpu` at compile time. Release artefacts (wheels) target the generic baselines.
 - `target-cpu` is never committed. Local `target-cpu` experiments are fine, but must be stated with any reported number.
@@ -47,14 +47,13 @@ In implementation order:
 
 ## Consequences
 
-- No second tier, multi-accumulator pairwise summation tree, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The current `linear` and 2:1 resampler ([0009](0009-native-16khz-and-one-resampler.md)) use a single `mul_add` accumulator chain per output until the canonical order above is implemented. `linear` is scalar only. On x86-64 with AVX2 and FMA, detected at run time, the resampler computes several outputs side by side, one chain each, which changes no bit (owner, 2026-12-22); this is not the `avx2` tier.
+- No second tier, INT8 kernel, multi-accumulator pairwise summation tree, `OPENVAD_KERNEL` or streaming API exists yet; each is added with its first user. The current `linear` and 2:1 resampler ([0009](0009-native-16khz-and-one-resampler.md)) use a single `mul_add` accumulator chain per output until the canonical order above is implemented. `linear` is scalar only. On x86-64 with AVX2 and FMA, detected at run time, the resampler computes several outputs side by side, one chain each, which changes no bit (owner, 2026-12-22); this is not the `avx2` tier.
 - The first golden checksum is the bitwise known vector in `inferencing/openvad-core/tests/resample.rs`: 80 fixed input samples, and the exact `f32` bit patterns of the 40 decimated outputs and of the 80 interpolated outputs of its first 40 samples, compared on every machine. It covers the resampler only, with a fixed input vector rather than a test file. Test 1 (every tier against `scalar`) waits for a second tier; the same test file compares the resampler's side-by-side path with its one-output-at-a-time path, bitwise.
 
 ## Open questions
 
 - Pure-Rust `libm` per lane, or one shared polynomial for the transcendentals? The notes allow either; accuracy of a polynomial is checked against `libm`.
 - Which CPU model(s) does the company cluster have, and are the nodes homogeneous? This decides which tiers matter.
-- Does bitwise identity apply to W8A32 ([0016](0016-int8-ptq-optional-pruning-cut.md))?
 
 ## References
 
