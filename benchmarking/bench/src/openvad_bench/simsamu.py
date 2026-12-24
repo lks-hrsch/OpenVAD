@@ -31,6 +31,9 @@ duration; that tail lies after the last turn and is label 0.
 
 The decoded audio is upsampled by the one OpenVAD interpolator, advanced by its group delay so the labels line up. That
 delay is the system's latency and is recorded once as `resampler_delay_ms`.
+
+`simsamu-8k-native` holds the decode at its own rate, cut from the prepared `simsamu`: the interpolator copies its
+input, so every second sample from the first is the decode bit for bit, up to the zero tail (the last 16 samples, 2 ms).
 """
 
 import hashlib
@@ -39,16 +42,20 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 
-from openvad_bench.conditions import RESAMPLER_DELAY_MS, openvad_rs_version, taps_sha256
+from openvad_bench.conditions import NATIVE_RATE, RESAMPLER_DELAY_MS, openvad_rs_version, read_base, taps_sha256
 from openvad_bench.datasets import INTERPOLATE_2X, RESAMPLER_DELAY_KEY, UPSAMPLING_KEY
-from openvad_bench.derived import Built, build
+from openvad_bench.derived import FILLED, Built, build
+from openvad_bench.paths import prepared_dir
+from openvad_bench_driver.digest import file_sha256
 from openvad_rs import GROUP_DELAY_16K, interpolate_2x
 from openvad_train.dataset.labels import FRAME_MS, SAMPLES_PER_MS, rasterise
 from openvad_train.raw import raw_digest, raw_dir
 
 
 DATASET = "simsamu"
+NATIVE_DATASET = "simsamu-8k-native"
 ROLES = ("caller", "regulator")  # the order of a tie; the strata are these and "both"
 BOTH = "both"
 COLLAR_MS = 250
@@ -193,12 +200,47 @@ def _make(job: tuple[str, str, dict[str, list[tuple[int, int]]]]) -> Built:
     )
 
 
+def _cut(row: dict) -> Built:
+    """One base file at 8 kHz; module level for the pool.
+
+    The copies of the decode sit at the even indices, because `to_16k` advances by an odd 33 samples (a condition render
+    by 66, so `conditions` cuts from index 1).
+    """
+    record = {k: v for k, v in row.items() if k not in FILLED}
+    return Built(audio=read_base(DATASET, row)[::2].copy(), record=record)  # the labels are copied, not made
+
+
+def prepare_native(workers: int) -> None:
+    """Build `simsamu-8k-native` from the cached audio of the prepared `simsamu`: nothing is decoded or resampled."""
+    base = prepared_dir(DATASET)
+    manifest = base / "manifest.parquet"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"{manifest} is missing: run `just bench-prepare {DATASET}` first")
+    labels = base / "labels.parquet"
+    # the labels too: a changed label rule leaves the manifest as it was, and the two rates must share their labels
+    sources = f"base_manifest={file_sha256(manifest)}\nbase_labels={file_sha256(labels)}\nnative_offset=0"
+    build(
+        NATIVE_DATASET,
+        hashlib.sha256(sources.encode()).hexdigest(),
+        pl.read_parquet(manifest).sort("file_id").to_dicts(),
+        _cut,
+        workers,
+        labels_from=labels,
+        rate=NATIVE_RATE,
+    )
+
+
 def prepare(dataset: str, workers: int) -> None:
     """Build `simsamu` from the fetched tree: one unit per recording that has audio.
+
+    `simsamu-8k-native` is built from the prepared `simsamu` instead (`prepare_native`).
 
     Every recording's turns and roles are resolved here, before `build` decodes anything, so an RTTM that does not fit
     stops the run with nothing written.
     """
+    if dataset == NATIVE_DATASET:
+        prepare_native(workers)
+        return
     if dataset != DATASET:
         raise ValueError(f"{dataset!r} is not {DATASET!r}")
     raw = raw_dir(DATASET)

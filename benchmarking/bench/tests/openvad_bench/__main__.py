@@ -21,7 +21,6 @@ from campaign_support import FakeCampaign, raw_timing, two_ccds
 from cli_support import ADAPTERS, default_datasets, make_scene
 from openvad_bench import __main__ as cli
 from openvad_bench import prepare, schedule, score, speed, systems
-from openvad_bench.datasets import Dataset
 from openvad_bench.paths import cache_dir, data_dir, prepared_dir, results_dir, runs_dir, timing_dir
 from openvad_bench_driver import single_thread_env
 from openvad_bench_driver.digest import file_sha256
@@ -408,10 +407,7 @@ def test_verify_forwards_files_and_never_a_chunk_flag(monkeypatch, tmp_path):
 
 
 def test_verify_picks_the_dataset_of_the_rows_rate(monkeypatch, tmp_path):
-    native = "librivad-small-8k-native"  # not registered yet: this test registers it
-    monkeypatch.setattr(
-        cli, "DATASETS", cli.DATASETS | {native: Dataset(native, "librivad-small", 8_000, "8k-native", True, False)}
-    )
+    native = "librivad-small-8k-native"
     scene = make_scene(
         monkeypatch,
         tmp_path,

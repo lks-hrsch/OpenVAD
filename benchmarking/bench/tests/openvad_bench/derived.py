@@ -446,6 +446,34 @@ def test_the_log_counts_the_items_done(caplog):
     assert f"{DATASET}: 4 of 4 work items done" in caplog.messages
 
 
+def make_8k(item: tuple[str, int]) -> Built:
+    built = make_noise(item)
+    return replace(built, audio=built.audio[::2].copy())
+
+
+def test_a_build_at_8_khz_writes_8_khz_audio_and_the_rate_the_driver_reads():
+    run(make=make_8k, rate=8_000)
+    metadata = pl.read_parquet_metadata(prepared_dir(DATASET) / "manifest.parquet")
+    assert metadata["sample_rate"] == "8000"
+    assert metadata["upsampling"] == "interpolate_2x"  # the caller's metadata stays
+    assert manifest_of()["n_samples"].to_list() == [80 * n for _, n in ITEMS]
+    assert all(_read_cached(wav_of(file_id), 8_000) is not None for file_id in IDS)
+    calls: list[str] = []
+    wav_of(IDS[2]).unlink()
+    run(make=counting(calls, make_8k), rate=8_000)
+    assert calls == [IDS[2]]  # the other files are hits at 8 kHz
+
+
+def test_a_build_at_16_khz_writes_no_rate():  # the finished manifests, and so their run ids, stay as they are
+    run()
+    assert "sample_rate" not in pl.read_parquet_metadata(prepared_dir(DATASET) / "manifest.parquet")
+
+
+def test_the_frame_check_of_a_build_at_8_khz_counts_80_samples():
+    with pytest.raises(ValueError, match="frames for"):
+        run(rate=8_000)  # 16 kHz audio: twice as long as its frames
+
+
 def test_two_workers_build_the_same_dataset_as_one(monkeypatch):
     # pytest imports this file under its path from the repository root (--import-mode=importlib), the name by which
     # the spawned workers unpickle `make_noise`; they get the parent's sys.path

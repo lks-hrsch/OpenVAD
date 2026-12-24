@@ -93,7 +93,7 @@ Rules:
 ## Benchmarking rules
 
 - The harness pushes the same fixed chunk into every adapter, each adapter buffers internally to its model's native call size, and outputs map onto the 10 ms grid by causal hold; file format in the [benchmark prediction spec](../spec/benchmark-predictions.md).
-- Resampled benchmark audio (the 8 kHz test condition and the per-system upsampled inputs) is produced offline by a data preparation script with the one resampler via `openvad-rs`. Adapters read the prepared files and never depend on `openvad-rs`, which keeps ADR 0003 isolation.
+- Resampled benchmark audio (the 8 kHz test condition and the per-system upsampled inputs) is produced offline by a data preparation script with the one resampler via `openvad-rs`. The one exception is the row `alkove-8k`: it reads the decimated audio at 8 kHz, and the `alkove` package upsamples it with its own resampler ([harness spec](../spec/benchmark-harness.md#systems)). Adapters read the prepared files and never depend on `openvad-rs`, which keeps ADR 0003 isolation.
 - Every benchmark report records: machine, CPU model, `lscpu` (Linux) or `sysctl machdep.cpu.brand_string hw.optional` (macOS), kernel tier, rustc / torch / onnxruntime versions, commit hash, CPU governor and boost state, thread count, pinning.
 - Linux: pin with `taskset` or cgroups, one thread per stream. Report single-thread RTF, per-frame time p50/p99, algorithmic latency and peak RAM (full metric list in the work plan). On a 9950X3D, pin to one CCD and say which (V-cache CCD or not). On the TU Dresden HPC use Slurm with `--exclusive`; CPU timing on Barnard, not on Capella.
 - macOS: pinning is impossible, so set the thread QoS to user-interactive, use more repetitions and report the spread; note P vs E cores.

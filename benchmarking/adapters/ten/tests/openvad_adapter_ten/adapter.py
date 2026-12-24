@@ -25,7 +25,7 @@ import pytest
 from openvad_bench_driver import Event, chunk_bounds, stream_file
 from openvad_bench_driver.run import REQUIRED_META
 from openvad_bench_driver.timing import CPU_WALL_LIMIT
-from openvad_bench_driver.verify import CHUNK_SIZES
+from openvad_bench_driver.verify import CHUNK_SIZES_BY_RATE
 
 
 ROOT = Path(__file__).resolve().parents[2]  # the adapter directory
@@ -35,7 +35,7 @@ MODULE = import_module(SPEC["module"])
 ROWS = [row["name"] for row in SPEC["row"]]
 ROW_SPEC = {row["name"]: row for row in SPEC["row"]}
 CAUSAL = SPEC["causal"]
-SAMPLE_RATE = 16_000
+RATE = {row["name"]: row["variant"].get("rate", 16_000) for row in SPEC["row"]}  # what each row is fed
 CPU_SLACK_SECONDS = 0.01  # clock noise on streams this short, on top of the driver's CPU_WALL_LIMIT
 KEYS = [
     *("upstream", "pin", "version", "code_licence", "weights_licence", "weights_sha256", "needs_weights"),
@@ -58,10 +58,11 @@ def detector(row: str):
     return MODULE.make_detector(weights_dir(), **MODULE.SYSTEMS[row])
 
 
-def audio(n: int = 52_345, seed: int = 0) -> np.ndarray:
+def audio(rate: int, seed: int = 0) -> np.ndarray:
     """Noise, then a loud harmonic burst with a 4 Hz envelope, then noise; not speech, but every window is exercised."""
     rng = np.random.default_rng(seed)
-    t = np.arange(n) / SAMPLE_RATE
+    n = 52_345 * rate // 16_000
+    t = np.arange(n) / rate
     x = 0.01 * rng.standard_normal(n)
     voiced = sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 12)) * (0.5 + 0.5 * np.sin(2 * np.pi * 4 * t))
     burst = (t > 0.8) & (t < 2.4)
@@ -69,11 +70,11 @@ def audio(n: int = 52_345, seed: int = 0) -> np.ndarray:
     return x.astype(np.float32)
 
 
-def stream(det, x: np.ndarray, chunk: int | None) -> list[Event]:
+def stream(det, x: np.ndarray, rate: int, chunk: int | None) -> list[Event]:
     """The driver's own loop over a read-only copy of x (chunk None: the whole file at once), as its events."""
     source = x.copy()
     source.flags.writeable = False
-    events = stream_file(det, source, SAMPLE_RATE, chunk, CAUSAL)
+    events = stream_file(det, source, rate, chunk, CAUSAL)
     # torch.from_numpy only warns on a read-only array and writes through it
     assert np.array_equal(source, x), "the adapter wrote into a chunk"
     return events
@@ -83,12 +84,12 @@ def pairs(events: list[Event]) -> list[tuple[int, float]]:
     return [(e.end_sample, e.prob) for e in events]
 
 
-def pushed(det, x: np.ndarray, chunk: int) -> list[Event]:
+def pushed(det, x: np.ndarray, rate: int, chunk: int) -> list[Event]:
     """What push() returned for the chunks of x, stamped as the driver stamps them, without flush(): what a consumer has
     seen when the stream is cut. No validation here; the other tests do that."""
     source = x.copy()
     source.flags.writeable = False
-    det.reset(SAMPLE_RATE)
+    det.reset(rate)
     return [
         Event(offset + length, end, prob)
         for offset, length in chunk_bounds(len(source), chunk)
@@ -132,18 +133,21 @@ def test_meta_matches_system_toml(row):
     assert meta["system"] == row
     for key in ("version", "causal", "default_threshold"):
         assert meta[key] == SPEC[key], key
-    assert meta["weights_sha256"] == ROW_SPEC[row].get("weights_sha256", SPEC["weights_sha256"]), "weights_sha256"
-    assert meta["lookahead_ms"] == pytest.approx(SPEC["lookahead_ms"])
+    own = SPEC | ROW_SPEC[row]  # a row may set its own weights_sha256 and lookahead_ms
+    assert meta["weights_sha256"] == own["weights_sha256"], "weights_sha256"
+    assert meta["lookahead_ms"] == pytest.approx(own["lookahead_ms"])
 
 
 @pytest.mark.parametrize("row", ROWS)
 def test_pairs_are_valid_and_do_not_depend_on_the_chunking(row):
-    det, x = detector(row), audio()
-    chunks = CHUNK_SIZES if CAUSAL else (None,)  # a non-causal system gets the whole file in one push
+    det, rate = detector(row), RATE[row]
+    x = audio(rate)
+    chunks = CHUNK_SIZES_BY_RATE[rate] if CAUSAL else (None,)  # a non-causal system gets the whole file in one push
     with calling_thread_only():
-        runs = [pairs(stream(det, x, chunk)) for chunk in chunks]
-        stream(det, 2 * audio(seed=1), chunks[0])  # other audio, so that what reset() misses is not a fresh state
-        again = pairs(stream(det, x, chunks[0]))
+        runs = [pairs(stream(det, x, rate, chunk)) for chunk in chunks]
+        # other audio, so that what reset() misses is not a fresh state
+        stream(det, 2 * audio(rate, seed=1), rate, chunks[0])
+        again = pairs(stream(det, x, rate, chunks[0]))
     first = runs[0]
     assert first, "no pairs"
     assert first[0][0] > 0
@@ -159,9 +163,10 @@ def test_pairs_are_valid_and_do_not_depend_on_the_chunking(row):
 @pytest.mark.skipif(not CAUSAL, reason="the end-sample test is for causal systems")
 @pytest.mark.parametrize("row", ROWS)
 def test_nothing_after_end_sample_changes_a_pair(row):
-    det, x = detector(row), audio()
+    det, rate = detector(row), RATE[row]
+    x, chunk = audio(rate), CHUNK_SIZES_BY_RATE[rate][0]
     with calling_thread_only():
-        base = pairs(stream(det, x, 512))
+        base = pairs(stream(det, x, rate, chunk))
         ends = [end for end, _ in base]
         early = [i for i, end in enumerate(ends) if end < len(x)]
         assert len(early) >= 6, f"only {len(early)} pairs end before the file does; the end-sample test needs 6"
@@ -171,19 +176,20 @@ def test_nothing_after_end_sample_changes_a_pair(row):
             poisoned = x.copy()
             poisoned[end:] = rng.uniform(-0.9, 0.9, len(x) - end).astype(np.float32)
             count = bisect.bisect_right(ends, end)
-            got = pairs(stream(det, poisoned, 512))[:count]
+            got = pairs(stream(det, poisoned, rate, chunk))[:count]
             assert got == base[:count], f"the pair ending at {end} used later audio"
 
 
 @pytest.mark.skipif(not CAUSAL, reason="a non-causal system sees the whole file")
 @pytest.mark.parametrize("row", ROWS)
 def test_a_cut_file_emits_the_pairs_of_the_whole_file(row):
-    det, x = detector(row), audio()
+    det, rate = detector(row), RATE[row]
+    x = audio(rate)
     cuts = sorted(int(t) for t in np.random.default_rng(2).integers(len(x) // 4, len(x), size=4))
-    for chunk in CHUNK_SIZES:
-        whole = {e.end_sample: e.prob for e in stream(det, x, chunk)}
+    for chunk in CHUNK_SIZES_BY_RATE[rate]:
+        whole = {e.end_sample: e.prob for e in stream(det, x, rate, chunk)}
         for t in cuts:
-            got = pushed(det, x[:t], chunk)
+            got = pushed(det, x[:t], rate, chunk)
             assert got, f"chunk {chunk}: no pair from push before the cut at {t}"
             for e in got:
                 assert e.emit_sample <= t

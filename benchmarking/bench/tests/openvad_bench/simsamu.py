@@ -18,8 +18,8 @@ from openvad_bench import simsamu
 from openvad_bench.conditions import taps_sha256
 from openvad_bench.datasets import ACCURACY_DATASETS, DATASETS, PREPARERS, SCORED_DATASETS
 from openvad_bench.paths import cache_dir, prepared_dir
-from openvad_bench.prepare import DIGEST_KEY, _read_cached
-from openvad_bench.score import STRATUM_ORDER, load_prepared, strata
+from openvad_bench.prepare import DIGEST_KEY, _read_cached, missing_cache
+from openvad_bench.score import NOTE_SIMSAMU, STRATUM_ORDER, load_prepared, render_markdown, results_frame, strata
 from openvad_bench.simsamu import (
     COLLAR_MS,
     ROLES,
@@ -30,6 +30,8 @@ from openvad_bench.simsamu import (
     to_16k,
     turns_by_role,
 )
+from openvad_bench_driver import samples_sha256
+from openvad_bench_driver.run import manifest_rate
 from openvad_rs import interpolate_2x
 from openvad_train.dataset.labels import frame_count
 from openvad_train.raw import raw_dir
@@ -422,6 +424,105 @@ def test_the_digest_covers_the_tree_the_ffmpeg_version_the_arguments_and_the_res
     monkeypatch.setattr(simsamu, "openvad_rs_version", lambda: version)
     monkeypatch.setattr(simsamu, "taps_sha256", lambda: "other taps")  # a rebuilt wheel, the same version
     assert simsamu.source_digest() != digest
+
+
+# the dataset at its original rate
+
+
+NATIVE = "simsamu-8k-native"
+
+
+@pytest.mark.parametrize("n", [1, 16, 17, 18, 500, 501])
+def test_every_second_sample_of_the_upsample_from_the_first_is_the_8_khz_input(n):
+    x = np.random.default_rng(0).uniform(-0.5, 0.5, n).astype(np.float32)  # full band: nothing is filtered away
+    cut = to_16k(x)[::2]
+    kept = max(n - 16, 0)  # the last 16 samples (2 ms) lie in the zero tail that the advance by 33 leaves
+    assert len(cut) == n
+    assert cut[:kept].tobytes() == x[:kept].tobytes()
+    assert not cut[kept:].any()
+
+
+def test_prepare_cuts_the_native_dataset_from_the_prepared_base(stubbed, monkeypatch):
+    write_raw()
+    simsamu.prepare("simsamu", 1)
+    monkeypatch.setattr(simsamu, "decode_8k", None)  # nothing is decoded again
+    simsamu.prepare(NATIVE, 1)
+    built, base = pl.read_parquet(prepared_dir(NATIVE) / "manifest.parquet"), manifest_of()
+    assert built.columns == base.columns
+    assert built.drop("path", "n_samples", "sha256").equals(base.drop("path", "n_samples", "sha256"))
+    assert built["n_samples"].to_list() == [N8, N8]
+    for row in built.iter_rows(named=True):
+        audio = _read_cached(cache_dir() / row["path"], 8_000)
+        assert audio is not None  # the WAV itself says 8 kHz
+        decoded = noise_of(Path(row["file_id"][len("simsamu/") :]))
+        assert audio[:-16].tobytes() == decoded[:-16].tobytes()
+        assert not audio[-16:].any()
+        assert row["sha256"] == samples_sha256(audio)
+    labels, base_labels = (prepared_dir(name) / "labels.parquet" for name in (NATIVE, "simsamu"))
+    assert labels.read_bytes() == base_labels.read_bytes()
+    manifest = prepared_dir(NATIVE) / "manifest.parquet"
+    metadata = pl.read_parquet_metadata(manifest)
+    assert "upsampling" not in metadata  # no system hears an upsample of ours, so no resampler delay is reported
+    assert "resampler_delay_ms" not in metadata
+    assert manifest_rate(manifest) == 8_000  # what the driver reads
+    of_base, of_labels = (
+        hashlib.sha256((prepared_dir("simsamu") / f"{name}.parquet").read_bytes()).hexdigest()
+        for name in ("manifest", "labels")
+    )
+    lines = f"base_manifest={of_base}\nbase_labels={of_labels}\nnative_offset=0"
+    assert metadata[DIGEST_KEY] == hashlib.sha256(lines.encode()).hexdigest()
+    assert missing_cache(NATIVE) == []
+
+
+def test_the_native_dataset_is_scored_like_simsamu(stubbed):
+    write_raw()
+    simsamu.prepare("simsamu", 1)
+    simsamu.prepare(NATIVE, 1)
+    native, base = load_prepared(NATIVE), load_prepared("simsamu")
+    assert [(s.kind, s.value) for s in strata(native)] == [(s.kind, s.value) for s in strata(base)]
+    np.testing.assert_array_equal(native.collar, base.collar)
+    assert (native.resampler_delay_ms, base.resampler_delay_ms) == (0.0, 2.0625)
+    row = {
+        "dataset": NATIVE, "system": "silero", "chunk_samples": 256, "causal": True, "binary": False,
+        "stratum_kind": "all", "stratum": "all", "run_id": "r", "threshold": 0.5, "prior": 0.5,
+        "algorithmic_latency_ms": 32.0,
+    }  # fmt: skip
+    table = render_markdown(NATIVE, results_frame([row]))
+    assert NOTE_SIMSAMU in table
+    assert "Resampler delay" not in table
+
+
+def test_the_native_dataset_needs_the_prepared_base():
+    with pytest.raises(FileNotFoundError, match=r"just bench-prepare simsamu`"):
+        simsamu.prepare(NATIVE, 1)
+    assert not prepared_dir(NATIVE).exists()
+
+
+def test_the_native_dataset_refuses_base_audio_that_differs_from_the_manifest(stubbed):
+    write_raw()
+    simsamu.prepare("simsamu", 1)
+    path = cache_dir() / manifest_of()["path"][0]
+    sf.write(str(path), np.zeros(2 * N8, np.float32), 16_000, subtype="FLOAT")
+    with pytest.raises(ValueError, match=r"differs from the manifest; run: just bench-prepare simsamu"):
+        simsamu.prepare(NATIVE, 1)
+
+
+def test_the_native_dataset_refuses_to_keep_labels_that_changed_in_the_base(stubbed):
+    write_raw()
+    simsamu.prepare("simsamu", 1)
+    simsamu.prepare(NATIVE, 1)
+    labels = prepared_dir("simsamu") / "labels.parquet"  # the manifest does not name them, so it stays the same
+    pl.read_parquet(labels).with_columns(label=1 - pl.col("label")).write_parquet(labels)
+    with pytest.raises(ValueError, match=r"built from other source files"):
+        simsamu.prepare(NATIVE, 1)
+
+
+def test_the_native_simsamu_is_a_scored_8_khz_dataset_of_the_same_preparer():
+    entry = DATASETS[NATIVE]
+    assert (entry.family, entry.rate, entry.condition) == ("simsamu", 8_000, "8k-native")
+    assert entry.scored
+    assert not entry.accuracy
+    assert PREPARERS[NATIVE] == "openvad_bench.simsamu"
 
 
 def test_simsamu_is_a_scored_8k_dataset_with_its_own_preparer():
