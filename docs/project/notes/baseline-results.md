@@ -8,10 +8,10 @@ The 202 runs were predicted on phobos (154) and on the workstation (48) at four 
 
 ## Findings
 
-- At the 32 ms chunk, Silero VAD 6.3 has the highest AUC of the causal rows in every dataset and condition (on AVA-Speech 0.001 above firered).
+- At the 32 ms chunk, Silero VAD 6.3 has the highest AUC of the causal rows in every dataset and condition (on AVA-Speech 0.001 above firered), with Simsamu taken without the collar; with the collar firered is above it (0.978 against 0.974).
 - From 16 kHz to 8 kHz the AUC on LibriVAD falls most for marblenet and ten (0.06) and, among the reference VADs, least for librivad-vit (0.007); on OpenVAD Medium it falls most for alkove (0.04).
 - The telephone AUC of every row is within 0.005 of its 8 kHz AUC on both test sets.
-- `alkove-8k` is above `alkove` in AUC on the four condition datasets (by 0.02 to 0.05) but below it on Simsamu (0.903 against 0.916), and above it in F1 at 0.7 on all five (by 0.11 to 0.18).
+- `alkove-8k` is above `alkove` in AUC on the four condition datasets (by 0.02 to 0.05) but below it on Simsamu (0.903 against 0.916 without the collar), and above it in F1 at 0.7 on all five (by 0.11 to 0.18).
 
 ## Reading the numbers
 
@@ -24,12 +24,12 @@ The 202 runs were predicted on phobos (154) and on the workstation (48) at four 
 - **Causal systems.** Every causal row gets the same fixed chunks: 512 samples (32 ms, the standard) and 320 samples (20 ms); `alkove-8k` gets the same durations of 8 kHz audio, 256 and 160 samples. Each adapter buffers to its model's native call size, and the driver holds the most recent emitted probability onto the 10 ms grid (never a later one), with 0.0 before the first emitted probability. Look-ahead counts as algorithmic latency, and the state is reset for every file ([harness spec](../spec/benchmark-harness.md#driver)).
 - **Thresholds.** Every system is scored at its default threshold (`threshold_source` is `default` in every row), never tuned, on its raw `speech_prob` with no post-processing, so the numbers are untuned ([ADR 0020](../adr/0020-evaluation-benchmarks.md#scoring)). The threshold of each row and where upstream documents it are in [Systems](#systems). WebRTC gives a binary output per mode, so its rows have no AUC, AP, EER or minDCF (`n/a (binary)`). AUC, AP, EER and minDCF do not depend on the threshold; P_miss, P_FA, F1, DetER (missed plus falsely detected frames over the speech frames, so it can exceed 100%), the boundary columns, BG-FAR and the P_miss on the dominant speaker do. minDCF is the smallest `C_miss P_target P_miss + C_FA (1 - P_target) P_FA` over all thresholds, unnormalised, with P_target 0.01, C_miss 10 and C_FA 1, over the pooled frames of the stratum ([harness spec](../spec/benchmark-harness.md#scoring)).
 - **Reference granularity.** Every row is scored against the reference `g200` (pauses shorter than 200 ms are labelled speech, [ADR 0022](../adr/0022-frame-labels.md#gap-rule)). Aligned sources are pause-level and CallHome is turn-level, so the pooled number of `openvad-medium` mixes the two ([ADR 0020](../adr/0020-evaluation-benchmarks.md#reporting)). Simsamu is turn-level. AVA-Speech has its own human segment labels and LibriVAD keeps its own labels.
-- **Masked frames** (label 2) are left out of every metric. `librivad-medium` has none. In `openvad-medium` 264,685 of 20,638,867 frames are masked (1.28%): 35.58% of CallHome's frames, 11.48% of SWC's and none of the other five sources (computed from `labels.parquet` and the manifest `source`). AVA-Speech masks 249 of 13,590,072 frames; Simsamu masks none. A condition dataset has the labels of its base, byte for byte.
+- **Masked frames** (label 2) are left out of every metric. `librivad-medium` has none. In `openvad-medium` 264,685 of 20,638,867 frames are masked (1.28%): 35.58% of CallHome's frames, 11.48% of SWC's and none of the other five sources (computed from `labels.parquet` and the manifest `source`). AVA-Speech masks 249 of 13,590,072 frames; the labels of Simsamu mask none, and only its collar pass leaves frames out. A condition dataset has the labels of its base, byte for byte.
 - **Intervals.** 95% bootstrap intervals, 1,000 resamples, seed 0, resampling the bootstrap units of the manifest: the speaker, the call, the clip, the clean utterance for LibriVAD, the video for AVA-Speech or the recording for Simsamu. They are given as `value [lo, hi]` where a table has them; the boundary statistics have none.
 - **LibriVAD interval note.** LibriVAD's bootstrap unit is the clean utterance (owner, 2026-12-04). The concatenated mixtures reuse the utterances of the plain ones, so the files are not independent units and the LibriVAD intervals are narrower than independent units would give.
 - **BG-FAR note.** BG-FAR and the P_miss on the dominant speaker count the whole competing-talker segment as "talker speaks", pauses inside it included. The variant with a 6 dB margin is deferred ([ADR 0022](../adr/0022-frame-labels.md#background-false-alarm-rate)).
 - **Seen noise.** LibriVAD `medium` test noise carries noise of the six DEMAND train scenes, and the LibriVAD paper's unseen categories (Babble, SSN, Domestic) are seen noise for OpenVAD, which trains on all nine; this matters when an OpenVAD row joins these tables ([ADR 0020](../adr/0020-evaluation-benchmarks.md#noise-in-the-test-audio)). librivad-vit is the ViT-MFCC `medium` checkpoint trained on LibriSpeech and librivad-vit-concat the one trained on LibriSpeechConcat.
-- **Scope.** Run for every row: `librivad-medium` and `openvad-medium` at 16 kHz, at 8 kHz (`-8k`) and in the telephone condition with A-law (`-tel`), `ava` and `simsamu` ([conditions](../adr/0020-evaluation-benchmarks.md#conditions)). Not run for the reference systems: telephone with 5 % packet loss (`tel5`), Picovoice and the speed campaign. Every row copied here has `collar_s` 0.0 and reference `g200`; Simsamu's second pass with a collar of 0.25 s is in its results files and not copied. The `.md` files beside the results hold more tables than this note copies: AP and the intervals per stratum, the boundary tables of the other datasets, AUC and P_miss per class of AVA-Speech and per role of Simsamu, and for `openvad-medium` and its conditions AUC and P_miss per read or spontaneous source (see [Reproduce](#reproduce)).
+- **Scope.** Run for every row: `librivad-medium` and `openvad-medium` at 16 kHz, at 8 kHz (`-8k`) and in the telephone condition with A-law (`-tel`), `ava` and `simsamu` ([conditions](../adr/0020-evaluation-benchmarks.md#conditions)). Not run for the reference systems: telephone with 5 % packet loss (`tel5`), Picovoice and the speed campaign. Every row copied here has reference `g200` and `collar_s` 0.0, except in the second table of [Simsamu](#simsamu), which is its pass with a collar of 0.25 s (`collar_s` 0.25). The `.md` files beside the results hold more tables than this note copies: AP and the intervals per stratum, the boundary tables of the other datasets, AUC and P_miss per class of AVA-Speech and per role of Simsamu, and for `openvad-medium` and its conditions AUC and P_miss per read or spontaneous source (see [Reproduce](#reproduce)).
 
 ## Report fields
 
@@ -579,7 +579,7 @@ Per dataset, pooled over all files at the default threshold. Delays are in milli
 
 ## Other datasets and conditions
 
-The 32 ms chunk for the causal rows, whole file for the non-causal rows; intervals and bold as in the pooled tables. In the four condition tables the `alkove-8k` row is not from the dataset of the table: its numbers come from the `-native` dataset of the same condition (for example `librivad-medium-8k-native`), which holds the same files and labels at 8 kHz; in the `simsamu` table they come from `simsamu-8k-native`. The other metrics of each dataset are in its results files.
+The 32 ms chunk for the causal rows, whole file for the non-causal rows; intervals and bold as in the pooled tables. In the four condition tables the `alkove-8k` row is not from the dataset of the table: its numbers come from the `-native` dataset of the same condition (for example `librivad-medium-8k-native`), which holds the same files and labels at 8 kHz; in both `simsamu` tables they come from `simsamu-8k-native`. The other metrics of each dataset are in its results files.
 
 ### `ava`
 
@@ -623,6 +623,29 @@ Without a collar.
 | marblenet | 0.9530 [0.9467, 0.9594] | 11.52 [10.48, 12.48] | 0.0499 [0.0453, 0.0537] | **4.54** [3.62, 5.43] | 28.30 [25.26, 31.75] | 0.9440 [0.9382, 0.9498] |
 | librivad-vit | 0.9148 [0.9056, 0.9236] | 16.05 [15.08, 17.01] | 0.0806 [0.0753, 0.0857] | 17.15 [15.86, 18.39] | 15.00 [13.31, 17.00] | 0.8887 [0.8811, 0.8956] |
 | librivad-vit-concat | 0.9218 [0.9135, 0.9297] | 15.34 [14.36, 16.36] | 0.0742 [0.0698, 0.0786] | 11.28 [10.39, 12.14] | 19.90 [17.90, 22.11] | 0.9170 [0.9118, 0.9218] |
+
+**With a collar of 0.25 s**
+
+The collar leaves out the frames within 0.25 s of a turn boundary, 249,164 of the 1,167,118, which leaves 917,954 scored frames and a speech prior of 85.96%.
+
+| System | AUC | EER (%) | minDCF | P_miss (%) | P_FA (%) | F1 |
+|---|---|---|---|---|---|---|
+| webrtc-m0 | n/a (binary) | n/a (binary) | n/a (binary) | **2.90** [2.29, 3.49] | 29.44 [25.06, 35.26] | **0.9618** [0.9566, 0.9668] |
+| webrtc-m1 | n/a (binary) | n/a (binary) | n/a (binary) | 3.36 [2.66, 4.05] | 27.33 [22.97, 33.12] | 0.9611 [0.9560, 0.9662] |
+| webrtc-m2 | n/a (binary) | n/a (binary) | n/a (binary) | 5.75 [4.53, 6.99] | 21.13 [17.17, 26.38] | 0.9534 [0.9465, 0.9603] |
+| webrtc-m3 | n/a (binary) | n/a (binary) | n/a (binary) | 28.07 [22.90, 33.27] | 5.61 [3.58, 8.12] | 0.8323 [0.7972, 0.8656] |
+| Silero VAD 6.3 | 0.9743 [0.9696, 0.9785] | 7.19 [6.43, 7.93] | **0.0234** [0.0204, 0.0259] | 11.42 [9.90, 12.98] | 2.48 [1.85, 3.21] | 0.9374 [0.9284, 0.9458] |
+| ten | 0.9637 [0.9564, 0.9718] | 8.49 [7.24, 9.65] | 0.0381 [0.0294, 0.0453] | 15.78 [13.40, 18.48] | 3.14 [1.76, 4.66] | 0.9118 [0.8959, 0.9259] |
+| firered | **0.9776** [0.9728, 0.9821] | **6.58** [5.62, 7.53] | 0.0268 [0.0206, 0.0315] | 14.30 [12.28, 16.33] | 1.61 [0.79, 2.59] | 0.9217 [0.9096, 0.9336] |
+| alkove | 0.9487 [0.9375, 0.9593] | 11.95 [10.42, 13.51] | 0.0415 [0.0362, 0.0461] | 45.28 [40.29, 50.26] | **0.24** [0.10, 0.43] | 0.7072 [0.6641, 0.7477] |
+| alkove-8k | 0.9409 [0.9218, 0.9585] | 11.75 [9.81, 13.88] | 0.0355 [0.0306, 0.0403] | 28.61 [23.85, 33.36] | 0.76 [0.49, 1.05] | 0.8325 [0.7991, 0.8639] |
+| all-speech | 0.5007 [0.5006, 0.5008] | 49.97 [49.96, 49.97] | 0.1000 [0.1000, 0.1000] | 0.00 [0.00, 0.00] | 99.87 [99.84, 99.89] | 0.9246 [0.9134, 0.9357] |
+| rms-energy | 0.8924 [0.8761, 0.9084] | 14.49 [12.20, 17.11] | 0.0757 [0.0637, 0.0844] | 65.99 [58.90, 72.75] | 1.27 [0.53, 2.31] | 0.5068 [0.4274, 0.5815] |
+| **Non-causal upper bounds (whole file)** |  |  |  |  |  |  |
+| pyannote | **0.9885** [0.9857, 0.9912] | **4.67** [3.99, 5.34] | **0.0178** [0.0138, 0.0214] | 5.49 [4.65, 6.47] | **3.62** [2.36, 4.89] | 0.9688 [0.9637, 0.9735] |
+| marblenet | 0.9789 [0.9734, 0.9846] | 7.41 [6.08, 8.60] | 0.0317 [0.0247, 0.0369] | **2.97** [2.15, 3.77] | 17.88 [13.96, 22.60] | **0.9705** [0.9655, 0.9757] |
+| librivad-vit | 0.9375 [0.9261, 0.9480] | 13.10 [11.76, 14.44] | 0.0785 [0.0712, 0.0857] | 15.33 [14.06, 16.65] | 11.47 [9.46, 13.91] | 0.9078 [0.9003, 0.9149] |
+| librivad-vit-concat | 0.9459 [0.9355, 0.9552] | 12.08 [10.82, 13.48] | 0.0690 [0.0618, 0.0759] | 9.48 [8.64, 10.33] | 14.50 [12.17, 17.40] | 0.9386 [0.9338, 0.9429] |
 
 ### `librivad-medium-8k`
 
@@ -749,7 +772,7 @@ AUC and F1 at the 32 ms chunk (whole file for the non-causal rows), point values
 - **No speed figure.** `just bench --speed` was not run: no real-time factor, push time or timing-run peak memory exists. The governor stayed `powersave` in every run.
 - **Not run.** `librivad-medium-tel5` and `openvad-medium-tel5` are prepared, and no reference system has run on them. `picovoice` is not prepared. `librivad-small` is for `bench-verify` and timing; its results file is not part of this note.
 - **Verification.** `just bench-verify` ran on 2026-12-09 on the workstation at `29f0c0f` for the ten rows of the first seven adapters, rc 0 each, on 10 files of `librivad-small` at chunks of 512, 320 and 97 samples: 170 checks and 0 failures for `silero`, `ten` and `firered`; for `webrtc-m0` to `webrtc-m3` 90, 91, 106 and 107 checks with 0 failures and, not counted among them, 80, 79, 64 and 63 inconclusive poison checks (the noise changed no pair, so the check proves nothing; `verify.py` counts them apart). Each of the four rows therefore attempted 170 checks: 20 chunk-invariance checks and 150 poison checks (10 files, 3 chunk sizes, 5 pairs). The four non-causal rows have nothing to verify. No verify log exists for `all-speech` and `rms-energy`, or on phobos for these rows (`verify-summary.log`); the driver's verify rule for a declared `constant_output` came after the run. `just bench-verify` of `alkove` and of `alkove-8k` (on `librivad-small-8k-native`) ran on 2026-12-23 on phobos before their runs: 170 checks, 0 failures each.
-- **Peak memory against the budgets.** `peak_rss_mb` in `system.toml` is measured on short files. The scheduler adds copies of the dataset's longest file to it ([harness spec](../spec/benchmark-harness.md#predictions)), so the figures of `ava` and `simsamu`, whose recordings are minutes long, are not comparable with the budget. On the LibriVAD and OpenVAD datasets, at 16 kHz and in the conditions, the largest figure exceeds the budget in `silero` (308 against 300), `ten` (314 against 310), `webrtc-m1` (309 against 300), `webrtc-m2` (302 against 300) and `pyannote` (824 against 810); whether the scheduler's memory guard held with these budgets was not checked ([Unverified](#unverified)). The budgets of `silero` and `webrtc` are set again with the native 8 kHz rows ([harness spec](../spec/benchmark-harness.md#deferred)).
+- **Peak memory against the budgets.** `peak_rss_mb` in `system.toml` is measured on short files, and the scheduler counts a job at that figure plus the copies or the growth of the dataset's longest file ([harness spec](../spec/benchmark-harness.md#predictions)). On the LibriVAD and OpenVAD datasets, at 16 kHz and in the conditions, the largest peak exceeds `peak_rss_mb` in `silero` (308 against 300), `ten` (314 against 310), `webrtc-m1` (309 against 300), `webrtc-m2` (302 against 300) and `pyannote` (824 against 810). On `ava` every row peaks above what the scheduler counts for the job (`rms-energy` 2,912 MB against 509), and on `simsamu` `rms-energy` does (469 against 454). The likely cause, read in the code and not measured: the driver holds the predictions and events of up to 256 files before it writes them (`run.py`), and `ava` (151 files, 13.6 million frames) and `simsamu` (61 files) are one such part each. The budgets of `silero` and `webrtc` are set again with the native 8 kHz rows ([harness spec](../spec/benchmark-harness.md#deferred)).
 
 Largest `peak_rss_mb` of the runs of each row (all chunk sizes and datasets of the column), against the budget in its `system.toml`. The 8 kHz and telephone datasets ran on phobos; the base datasets ran on phobos except the ViT rows (workstation); `ava` and `simsamu` ran on the workstation except the Cue rows (phobos).
 
@@ -805,7 +828,7 @@ The full tables are on the share, under `$OPENVAD_DATA_DIR/benchmarks/`:
 Each item below could not be confirmed from a log or file of the run, or was checked only in part. A claim above that rests on one of them carries the qualification given here.
 
 - The results files carry no commit; each row has the SHA-256 of the scoring code (`scorer_sha256`), the same in all rows of the 13 files.
-- Whether the scheduler's memory guard held with the budgets that `silero`, `ten`, `webrtc-m1`, `webrtc-m2` and `pyannote` exceed ([Runs and omissions](#runs-and-omissions)) was not checked.
+- Whether the scheduler's memory guard held with the budgets that `silero`, `ten`, `webrtc-m1`, `webrtc-m2` and `pyannote` exceed, and with the peaks on `ava` above the scheduler's figure ([Runs and omissions](#runs-and-omissions)), was not checked.
 - No results file has rows with reference `g0`, and `benchmarks/prepared/` holds no `labels-g0.parquet`; only Simsamu has collar rows. Whether the dataset lane writes the G = 0 sidecars as specified, and whether `COLLAR_S = 0.25` matches its collar, are not verified.
 - VoxPopuli's place among the spontaneous sources is an assumption (results `.md`, Notes).
 - The cause of the load average above 1.0 at the start of the runs (ranges in [Report fields](#report-fields)) was not determined; parallel jobs are an inference. No metric depends on it, because predictions are not timed.
