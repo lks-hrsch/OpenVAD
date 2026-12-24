@@ -44,7 +44,7 @@ LOG_EVERY = 100  # steps
 CHECK_EVERY = 500  # steps between two checkpoints, each followed by a validation
 WORKERS = 4
 REPO = Path(__file__).parent
-AUDIO_OPTIONS = ("no_phone_line", "packet_loss", "gain", "line_noise", "low_pass", "loudness")
+AUDIO_OPTIONS = ("no_phone_line", "packet_loss", "gain", "line_noise", "low_pass", "upsampling", "loudness")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -112,7 +112,13 @@ def _run(args: argparse.Namespace, stop: Callable[[], bool]) -> None:
         raise SystemExit("the code is not committed, so nobody could repeat this run: commit it or pass --allow-dirty")
 
     line = {"gain_db": args.gain, "line_noise": args.line_noise, "low_pass": args.low_pass}
-    channel = {"phone_line": not args.no_phone_line, "packet_loss": args.packet_loss, "loudness": args.loudness, **line}
+    channel = {
+        "phone_line": not args.no_phone_line,
+        "packet_loss": args.packet_loss,
+        "upsampling": args.upsampling,
+        "loudness": args.loudness,
+        **line,
+    }
     segments = CachedSegments(cache, "train", args.seed, **channel)
     validation = CachedSegments(cache, "validation", args.seed)
     rows = asyncio.run(read_parquet(cache / "validation.parquet", ["condition", "snr_db"]))
@@ -310,6 +316,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     line.add_argument("--gain", action="store_const", const=[-8, 0], help="gain of -8 to 0 dB")
     line.add_argument("--line-noise", action="store_const", const=[-66, -54], help="white noise of -66 to -54 dBFS")
     line.add_argument("--low-pass", action="store_const", const=[3300, 3500], help="edge at 3.3 to 3.5 kHz, on half")
+    parser.add_argument(
+        "--upsampling", action="store_true", help="narrowband train audio as from other upsampling filters than ours"
+    )
     parser.add_argument(
         "--loudness", action="store_const", const=[-30, 10], help="last step, on all train audio: gain of -30 to 10 dB"
     )

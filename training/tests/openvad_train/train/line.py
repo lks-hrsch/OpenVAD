@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 from scipy import signal
 
-from openvad_train.train.line import apply_line
+from openvad_train.dataset.narrowband import resample_only
+from openvad_train.train.line import apply_line, apply_upsampling
 
 
 N = 64_000
@@ -100,6 +101,27 @@ def test_a_setting_keeps_its_value_when_the_others_are_switched_on() -> None:
         audio_alone = apply_line(noisy(), True, np.random.default_rng(seed), gain_db=(-8, 0))
         both = apply_line(noisy(), True, np.random.default_rng(seed), line_noise=(-66, -54), gain_db=(-8, 0))
         np.testing.assert_allclose(both - audio_alone, alone, atol=1e-7)
+
+
+def test_upsampling_keeps_the_speech_band_and_empties_the_band_above_it_by_a_random_amount() -> None:
+    audio = resample_only(noisy())
+    bins = np.fft.rfftfreq(N, 1 / 16_000)
+    speech, above = (bins > 100) & (bins < 3300), bins > 4625
+    power = np.abs(np.fft.rfft(audio)) ** 2
+    drops, rounded = [], 0
+    for seed in range(200):
+        out = apply_upsampling(audio, np.random.default_rng(seed))
+        assert out.dtype == np.float32
+        assert len(out) == N
+        after = np.abs(np.fft.rfft(out)) ** 2
+        assert abs(10 * np.log10(after[speech].sum() / power[speech].sum())) < 0.01
+        if np.array_equal(out * 32768, np.round(out * 32768)):  # its rounding noise fills the band again
+            rounded += 1
+        else:
+            drops.append(10 * np.log10(power[above].sum() / after[above].sum()))
+    assert 70 <= rounded <= 130
+    assert -0.1 < min(drops) < 5
+    assert max(drops) > 50  # float32 itself ends the drop somewhere below that
 
 
 @pytest.mark.parametrize("rms", [0.0, 0.05, 1.0])

@@ -18,6 +18,8 @@ type Range = tuple[float, float]
 _P_LOW_PASS = 0.5
 _EDGE_STEP_HZ = 10  # designing a filter takes longer than running it, so the few edges of this grid are kept
 _INT16_RMS = 65536 / 12**0.5  # of uniform noise over all int16 values
+_UPPER_BAND_DB = 100  # from what our interpolator leaves above 4 kHz (-76 dB) to less than the front end's log floor
+_P_INT16 = 0.5
 
 
 @lru_cache
@@ -52,6 +54,24 @@ def apply_line(
         out = out + scale * rng.integers(-32768, 32768, len(out), np.int16)
     if narrow and low_pass is not None and chosen < _P_LOW_PASS:
         out = signal.sosfilt(_low_pass(_EDGE_STEP_HZ * round(_within(low_pass, edge) / _EDGE_STEP_HZ)), out)
+    return np.clip(out, -1, 1).astype(np.float32)
+
+
+def apply_upsampling(audio: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """A new float32 array: narrowband `audio` at 16 kHz as if another filter than ours had brought it there.
+
+    What lies above 4 kHz falls by 0 to 100 dB, over an edge of 100 to 600 Hz that ends between 4 and 4.4 kHz, and half
+    of the samples are rounded to int16 behind it. Our interpolator leaves the mirror image of the speech there, 76 dB
+    down, and a model that has only heard ours needs it: with libsamplerate's `sinc_best` it loses the speech.
+    """
+    depth, end, width, rounded = rng.random(4)
+    stop = 4000 + 400 * end
+    bins = np.fft.rfftfreq(len(audio), 1 / SAMPLE_RATE)
+    drop_db = np.interp(bins, [stop - (100 + 500 * width), stop], [0, _UPPER_BAND_DB * depth])
+    gain = (10 ** (-drop_db / 20)).astype(np.float32)
+    out = np.fft.irfft(np.fft.rfft(audio) * gain, len(audio))
+    if rounded < _P_INT16:
+        out = np.round(out * 32768) / 32768
     return np.clip(out, -1, 1).astype(np.float32)
 
 
