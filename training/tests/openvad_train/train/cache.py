@@ -240,10 +240,10 @@ def test_a_callhome_shard_leaves_the_share_once_and_each_recording_is_read_once(
         sf.write(data, x, 16000, format="WAV", subtype="PCM_16")
         return {"audio": {"bytes": data.getvalue(), "path": None}}
 
-    calls = pl.DataFrame([cell(noise(48000, 1)), cell(noise(32010, 2))])
+    calls = pl.DataFrame([cell(noise(48000, 1)), cell(noise(32079, 2))])
     asyncio.run(write_parquet({root / "c.parquet": calls.lazy()}))
-    # The last one asks for 6 samples more than the recording holds, as the last row of a clip may.
-    places = [(1, 1.0, 1.001), (0, 0.5, 1.0), (1, 0.25, 0.5), (0, 2.123, 0.877)]
+    # The first one asks for 9 samples more than the recording holds, as the last row of a clip may.
+    places = [(1, 1.0, 1.0055), (0, 0.5, 1.0), (1, 0.25, 0.5), (0, 2.123, 0.877)]
     rows = [
         row(
             f"c{k}",
@@ -259,7 +259,8 @@ def test_a_callhome_shard_leaves_the_share_once_and_each_recording_is_read_once(
     ]
     publish(root, "callhome-train", rows)
     expected = [np.rint(load_audio(r, root) * 32768).astype(np.int16) for r in rows]
-    assert len(expected[0]) == 16010
+    assert len(expected[0]) == 16079  # 100 labels, but the row has the 101 of 16088 samples
+    expected[0] = np.pad(expected[0], (0, 9))
 
     copies, reads = [], []
     copy, read = cache_module.shutil.copyfile, audio_module.read_parquet_row
@@ -293,6 +294,33 @@ def test_labels_that_do_not_fit_the_audio_raise_and_name_the_sample(root, cache)
     with pytest.raises(ValueError, match="bad"):
         build_cache("train", root, cache)
     assert list(cache.iterdir()) == []
+
+
+def test_a_file_that_ends_a_few_samples_early_is_filled_up_to_its_labels(root, cache):
+    n = 16 * 160 + 81  # just enough for a 17th label
+    names = {"six": n - 6, "fifteen": n - 15, "sixteen": n - 16}
+    for name, length in names.items():
+        sf.write(root / f"{name}.wav", noise(length, 1), 16000, subtype="PCM_16")
+    rows = {
+        name: row(name, n, rank, audio_format="file", audio_filepath=f"{name}.wav", offset=0.0)
+        for rank, name in enumerate(names)
+    }
+    publish(root, "ami-train", [rows["six"], rows["fifteen"]])
+    build_cache("train", root, cache)
+    frame, pcm = read_pair(cache, "train")
+    assert frame["samples"].to_list() == [n, n]
+    np.testing.assert_array_equal(pcm[:n], np.pad(noise(n - 6, 1), (0, 6)))
+    np.testing.assert_array_equal(pcm[n:], np.pad(noise(n - 15, 1), (0, 15)))
+    publish(root, "ami-train", [rows["sixteen"]])
+    with pytest.raises(ValueError, match=r"sixteen\.wav: read"):  # by `load_audio`
+        build_cache("train", root, cache)
+
+
+def test_a_constructed_sample_that_is_too_short_is_not_filled_up(root, cache):
+    where = write_tar(root / "a.tar", {"short": noise(16 * 160 + 75, 1)})
+    publish(root, "swc-train", [row("short", 16 * 160 + 81, 1, **where["short"])])
+    with pytest.raises(ValueError, match="short: 17 labels for 2635 samples"):
+        build_cache("train", root, cache)
 
 
 def test_the_test_split_is_refused(root, cache):

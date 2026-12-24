@@ -15,7 +15,6 @@ SC_URL = "http://download.tensorflow.org/data"
 # SHA-256s from tensorflow/datasets `speech_commands/checksums.tsv`.
 SC_ARCHIVES = {
     "speech_commands_v0.02.tar.gz": "af14739ee7dc311471de98f5f9d2c9191b18aedfe957f4a6ff791c709868ff58",
-    "speech_commands_test_set_v0.02.tar.gz": "cc2a00c1147c2254e9be3fa0f779d8c17421dc349b86366567a8edfa9acd51df",
 }
 
 

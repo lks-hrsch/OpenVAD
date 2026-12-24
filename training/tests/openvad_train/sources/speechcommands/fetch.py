@@ -25,32 +25,31 @@ def test_sc_splits_use_the_official_lists(tmp_path):
     }
 
 
-MAIN, TEST_SET = speechcommands.SC_ARCHIVES
+(MAIN,) = speechcommands.SC_ARCHIVES
+
+
+MEMBERS = {
+    "yes/aa_nohash_0.wav": b"w",
+    "no/cc_nohash_1.wav": b"w",
+    "validation_list.txt": b"",
+    "testing_list.txt": b"no/cc_nohash_1.wav\n",
+}
 
 
 def _fake_download(monkeypatch):
-    members = {
-        MAIN: {
-            "yes/aa_nohash_0.wav": b"w",
-            "no/cc_nohash_1.wav": b"w",
-            "validation_list.txt": b"",
-            "testing_list.txt": b"no/cc_nohash_1.wav\n",
-        },
-        TEST_SET: {"yes/zz_nohash_0.wav": b"w"},
-    }
     fetched = []
 
     def fake_download(url, dest, *, sha256=None):
         fetched.append((dest.name, sha256))
         dest.parent.mkdir(parents=True, exist_ok=True)
-        archive_with(dest, members[dest.name])
+        archive_with(dest, MEMBERS)
         return dest
 
     monkeypatch.setattr(speechcommands, "download", fake_download)
     return fetched
 
 
-def test_fetch_speechcommands_extracts_the_two_archives_into_separate_directories(monkeypatch):
+def test_fetch_speechcommands_extracts_the_archive_into_a_directory_of_its_name(monkeypatch):
     fetched = _fake_download(monkeypatch)
     speechcommands.fetch_speechcommands()
     assert fetched == list(speechcommands.SC_ARCHIVES.items())
@@ -58,16 +57,16 @@ def test_fetch_speechcommands_extracts_the_two_archives_into_separate_directorie
     assert manifest["splits"]["testing"]["clips"] == 1
     out = raw.raw_dir("speech-commands")
     assert (out / "speech_commands_v0.02/yes/aa_nohash_0.wav").exists()
-    assert (out / "speech_commands_test_set_v0.02/yes/zz_nohash_0.wav").exists()
-    assert not (out / "speech_commands_v0.02/yes/zz_nohash_0.wav").exists()
 
 
 def test_fetch_speechcommands_skips_an_archive_with_a_marker_and_removes_its_orphan(monkeypatch):
     fetched = _fake_download(monkeypatch)
     out = raw.raw_dir("speech-commands")
-    out.mkdir(parents=True)
-    (out / f".{TEST_SET}-extracted").touch()  # a crash after the marker of the test set
-    orphan_archive(TEST_SET)
+    for rel, data in MEMBERS.items():
+        (out / "speech_commands_v0.02" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out / "speech_commands_v0.02" / rel).write_bytes(data)
+    (out / f".{MAIN}-extracted").touch()  # a crash after the marker, before the manifest
+    orphan_archive(MAIN)
     speechcommands.fetch_speechcommands()
-    assert [name for name, _ in fetched] == [MAIN]
+    assert fetched == []
     clean_run("speech-commands")
