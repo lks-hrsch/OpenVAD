@@ -295,6 +295,26 @@ def test_labels_that_do_not_fit_the_audio_raise_and_name_the_sample(root, cache)
     assert list(cache.iterdir()) == []
 
 
+def test_a_file_that_ends_a_few_samples_early_is_filled_up_to_its_labels(root, cache):
+    n = 16 * 160 + 81  # just enough for a 17th label
+    names = {"six": n - 6, "fifteen": n - 15, "sixteen": n - 16}
+    for name, length in names.items():
+        sf.write(root / f"{name}.wav", noise(length, 1), 16000, subtype="PCM_16")
+    rows = {
+        name: row(name, n, rank, audio_format="file", audio_filepath=f"{name}.wav", offset=0.0)
+        for rank, name in enumerate(names)
+    }
+    publish(root, "ami-train", [rows["six"], rows["fifteen"]])
+    build_cache("train", root, cache)
+    frame, pcm = read_pair(cache, "train")
+    assert frame["samples"].to_list() == [n, n]
+    np.testing.assert_array_equal(pcm[:n], np.pad(noise(n - 6, 1), (0, 6)))
+    np.testing.assert_array_equal(pcm[n:], np.pad(noise(n - 15, 1), (0, 15)))
+    publish(root, "ami-train", [rows["sixteen"]])
+    with pytest.raises(ValueError, match="sixteen"):
+        build_cache("train", root, cache)
+
+
 def test_the_test_split_is_refused(root, cache):
     with pytest.raises(ValueError, match="test"):
         build_cache("test", root, cache)
