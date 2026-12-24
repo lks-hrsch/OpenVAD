@@ -127,18 +127,19 @@ whole-file systems. The end-sample and cut-file standard tests are skipped for a
 
 Peak resident memory of the row `librivad-vit` (the `medium-LibriSpeech` checkpoint) on 2026-12-09 (`measure_rss.sh librivad-vit
 librivad-vit none`, whole-file `predict` on 11 files of `librivad-small` including the longest): 358.1 MB. The other row
-shares the architecture and the features; its peak is not measured separately.
+shares the architecture and the features; `measure_rss.sh` was not run for it.
 `peak_rss_mb` is 710 MB: the baseline runs of `librivad-vit` on the workstation (`docs/project/notes/baseline-results.md`)
-peak at 706 MB (`librivad-medium`) and 614 MB (`openvad-medium`), rounded up to 10 MB.
-The budget is per adapter, so `librivad-vit-concat` uses it too, assumed equal to the measured peak
-of `librivad-vit`.
+peak at 706 MB (`librivad-medium`) and 614 MB (`openvad-medium`), rounded up to 10 MB. On the condition datasets
+(phobos) it peaks at up to 701 MB.
+The budget is per adapter, so `librivad-vit-concat` uses it too: its baseline runs peak at 703 MB (`librivad-medium`)
+and 616 MB (`openvad-medium`) on the workstation and at up to 706 MB on the condition datasets (phobos).
 
 Memory grows with file length, because the features of the whole file are computed in one piece: 252 MB after loading the
 model, then about 2 MB per second of audio (peak 320 MB for 40 s, 486 MB for 120 s, 836 MB for 300 s of noise).
 The features alone peak at 346 MB for 60 s, 771 MB for 300 s and 1,900 MB for 900 s, about 1.9 MB per second (measured on
-2026-12-22). The budget rests on the baseline runs above, which cover `librivad-medium` and `openvad-medium` only, so the
-scheduler adds 1.9 MB per second of the dataset's longest file (`GROWTH_MB_PER_S` in the front's `schedule.py`) and leaves
-both rows out of `picovoice`, whose one file lasts 19.9 h.
+2026-12-22). The budget rests on the baseline runs of `librivad-vit` on `librivad-medium` and `openvad-medium` only, so
+the scheduler adds 1.9 MB per second of the dataset's longest file (`GROWTH_MB_PER_S` in the front's `schedule.py`) and
+leaves both rows out of `picovoice`, whose one file lasts 19.9 h.
 
 ## Notes
 

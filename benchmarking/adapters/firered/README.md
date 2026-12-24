@@ -89,7 +89,7 @@ uv run --project benchmarking/adapters/firered ruff format --check benchmarking/
 Peak resident memory on 2026-12-08 (`measure_rss.sh firered firered 512 320`, streaming `predict` on 11 files of
 `librivad-small`): 242.5 MB at chunk 512, 244.5 MB at chunk 320; an earlier run of the same command peaked at 255.9 MB.
 `peak_rss_mb` is 580 MB. The baseline runs on phobos (`docs/project/notes/baseline-results.md`) peak at 510 MB
-(`librivad-medium`) and 449 MB (`openvad-medium`).
+(`librivad-medium`), 449 MB (`openvad-medium`) and 577 MB (8 kHz and telephone conditions).
 
 ## Notes
 
