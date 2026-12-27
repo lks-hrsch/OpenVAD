@@ -86,7 +86,7 @@ Rules:
 - No FTZ/DAZ changes; MXCSR/FPCR stay at their defaults. If denormals become a performance problem (decaying recurrent state), measure first and ask the owner before changing anything.
 - One stream = one thread. No thread-count-dependent reductions anywhere in the engine.
 - The 2:1 decimator and the 2:1 interpolator in `openvad-core` follow the same rules: committed coefficients, the canonical reduction order, bitwise identical across tiers. They are covered by the golden checksum (the known vector in `inferencing/openvad-core/tests/resample.rs`) and, once a second tier exists, by the tier-vs-scalar bitwise test (there is no PyTorch mirror of the resampler).
-- Required tests: (a) every tier available on the current machine against `scalar`, bitwise; (b) committed golden checksums for a fixed test file, verified on every machine (and CI runner, if CI is added); (c) PyTorch parity per layer, offline and streaming.
+- Required tests: (a) every tier available on the current machine against `scalar`, bitwise; (b) committed golden checksums for a fixed test file, verified on every machine and on the CI runner; (c) PyTorch parity per layer, offline and streaming.
 - **INT8:** integer accumulation is exact, so INT8 outputs must also be bitwise identical across tiers. x86 `vpdpbusd` is u8 × s8, NEON `sdot` is s8 × s8: use the +128 activation offset with a precomputed correction term, document it, use the non-saturating instruction and prove the i32 accumulators cannot overflow.
 - GPU training determinism is covered in [ADR 0015](../adr/0015-gpu-training-cpu-timing.md). Bitwise claims for training hold only per hardware class.
 
@@ -110,7 +110,7 @@ Where the repo differed from the owner prompt, and what was recorded here:
 - No cbindgen and no C API crate (`vad-capi`): owner decision. PyO3 (`openvad-rs`) is the only binding, and release artefacts are wheels only.
 - LaTeX is only in the `docs` devShell, not in `default`.
 - The repo uses `LD_LIBRARY_PATH`, not nix-ld.
-- No CI: there is no `.github/` directory, and the owner decided against CI for now.
+- CI runs the tests only (`.github/workflows/tests.yml`, on every pull request and on `main`): the Python tests in the Nix dev shell, because of the pinned ffmpeg, and the tests of `openvad-core` with plain `rustup`. The pull request gets one comment with the line coverage and one with the test results. Linting and the other parts of `just check` run on the developer's machine. A GitHub runner has no GPU and shares its CPU, so no timing comes from there.
 - No `target-cpu` or `RUSTFLAGS` exists in `.cargo/config.toml`, `flake.nix` or `justfile`; nothing was removed.
 - Parity tolerance is `1e-6 * max(1, |value|)`, with its own limits for log-mel (ADR 0002).
 

@@ -17,7 +17,7 @@ url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [dependency-groups]
-dev = ["hypothesis", "pytest", "pytest-xdist", "ruff", "basedpyright"]
+dev = ["hypothesis", "pytest", "pytest-cov", "pytest-xdist", "ruff", "basedpyright"]
 # Rule-based lexicons for languages with an acoustic model and no lexicon (dataset/lexicon.py); not a default group.
 align = ["epitran"]
 # Concept notebooks in training/notebooks (`just notebooks`); not a default group.
@@ -70,6 +70,8 @@ extraPaths = [
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
+# The JUnit report names the file and line of each test, so that a failure shows at its line in a pull request.
+junit_family = "xunit1"
 # Test files mirror the implementation tree and keep its file names.
 python_files = ["*.py"]
 pythonpath = [
@@ -84,3 +86,10 @@ testpaths = [
     "benchmarking/driver/tests",
     "benchmarking/bench/tests",
 ]
+
+[tool.coverage.run]
+source_pkgs = ["openvad", "openvad_rs", "openvad_train", "openvad_bench", "openvad_bench_driver"]
+relative_files = true
+
+[tool.coverage.report]
+skip_empty = true

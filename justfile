@@ -40,10 +40,13 @@ check-files:
     just fixtures
     git diff --exit-code inferencing/fixtures
 
-# run all tests, Python ones in parallel (without the pinned ffmpeg, some codec and construct tests skip and the rest fail)
-test: test-rs
+# run all tests (without the pinned ffmpeg, some codec and construct tests skip and the rest fail)
+test: test-rs test-py
+
+# run the Python tests in parallel; the arguments go to pytest, e.g. `just test-py --cov`
+test-py *args:
     # without a limit every worker's BLAS takes all cores
-    OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 POLARS_MAX_THREADS=2 uv run pytest -n auto
+    OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 POLARS_MAX_THREADS=2 uv run pytest -n auto {{args}}
 
 # regenerate the parity fixture
 fixtures:

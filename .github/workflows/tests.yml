@@ -1,0 +1,112 @@
+name: Tests
+
+on:
+  pull_request:
+  # main's own run is what the reports of a pull request are compared with, and its Nix cache is the one every branch can read
+  push:
+    branches: [main]
+
+# a new push makes the running tests of the older commit useless
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+      # the dev shell compiles its own ffmpeg, which no public cache holds
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'rust-toolchain.toml') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+      - run: nix develop -c uv sync --locked --all-packages --group align
+      - run: mkdir reports # pytest-cov does not create it
+      - run: nix develop -c just test-py --cov --cov-report=markdown:reports/coverage-python.md --junitxml=reports/python.xml
+        env:
+          OPENVAD_REQUIRE_FFMPEG: 1
+          # the default core of Python 3.12 traces every line and slows the tests down
+          COVERAGE_CORE: sysmon
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-python
+          path: reports
+
+  # openvad-rs has no Rust tests of its own; the Python job builds it and tests it
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install && rustup component add llvm-tools
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - run: cargo llvm-cov nextest --locked -p openvad-core --profile ci --no-report
+      # as in `just test-rs`: only an optimised build vectorises the resampler
+      - run: cargo nextest run --release --locked -p openvad-core --test resample --profile ci
+        if: ${{ !cancelled() }}
+      - name: Collect the reports
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir reports
+          cp target/llvm-cov-target/nextest/ci/junit.xml reports/rust-debug.xml
+          cp target/nextest/ci/junit.xml reports/rust-release.xml
+          cargo llvm-cov report --json --summary-only | jq -r '
+            "| Name | Lines | Miss | Cover |", "| --- | ---: | ---: | ---: |",
+            (.data[0] | (.files[] | [(.filename | sub(".*/(?=inferencing/)"; "")), .summary.lines]), ["**TOTAL**", .totals.lines]
+              | "| \(.[0]) | \(.[1].count) | \(.[1].count - .[1].covered) | \(.[1].percent | floor)% |")
+          ' > reports/coverage-rust.md
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-rust
+          path: reports
+
+  # apart from the jobs that run the pull request's code, because this one may write to the pull request
+  report:
+    needs: [python, rust]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    env:
+      # GitHub gives the runs of forks and of Dependabot a read-only token; they get the job summary only
+      CAN_WRITE: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: reports
+          merge-multiple: true
+      - name: Write the coverage summary
+        run: |
+          {
+            echo "## Coverage"
+            for language in Python Rust; do
+              table=reports/coverage-${language,,}.md
+              if [ -s "$table" ]; then total=$(tail -n 1 "$table" | grep -oE '[0-9]+%'); else total="no report"; fi
+              printf '\n<details><summary>%s: <b>%s</b></summary>\n\n' "$language" "$total"
+              [ ! -s "$table" ] || cat "$table"
+              printf '\n</details>\n'
+            done
+            printf '\nLine coverage of %s.\n' "$GITHUB_SHA"
+          } | tee coverage.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
+        if: ${{ !cancelled() && env.CAN_WRITE == 'true' && github.event_name == 'pull_request' }}
+        with:
+          header: coverage
+          path: coverage.md
+      - uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
+        if: ${{ !cancelled() && env.CAN_WRITE == 'true' }}
+        with:
+          files: reports/*.xml

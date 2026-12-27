@@ -127,6 +127,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - `just fmt`: format all code.
 - `just check`: lint and type-check everything, plus the lockfile check, the large-file guard, the notebook output guard (no committed `.ipynb` keeps outputs, ADR 0024), fixtures, the engine guard and tests. It sets `OPENVAD_REQUIRE_FFMPEG=1`, so the codec tests fail, not skip, without the pinned ffmpeg (`data/README.md`).
 - `just test`: run all tests.
+- `just test-py [args]`: run the Python tests; the arguments go to pytest (`--cov` measures the line coverage). `.github/workflows/tests.yml` runs it on every pull request.
 - `just fetch <dataset>`: fetch one public dataset into `$OPENVAD_DATA_DIR/datasets/raw` (see `data/README.md`).
 - `just bench [flags]`: run the reference VADs on the benchmark datasets, score them and print the table; `--speed` times the causal systems instead ([benchmark harness spec](../docs/project/spec/benchmark-harness.md)).
 - `just bench-prepare <dataset>`: write a benchmark dataset's manifest and labels to the share and fill the local audio cache (`librivad-medium`, `openvad-medium`, `librivad-small`, the condition datasets `<base>-8k`, `<base>-tel` and `<base>-tel5` of the first two, their 8 kHz audio `<base>-8k-native` and `<base>-tel-native`, and `librivad-small-8k-native`, all rendered from their prepared base, `simsamu-8k-native`, cut from the prepared `simsamu`, and `ava`, `simsamu` and `picovoice`, built from their fetched trees).

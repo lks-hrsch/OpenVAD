@@ -7,6 +7,8 @@ target/
 .direnv/
 __pycache__/
 *.egg-info/
+.coverage*
+/reports/
 *.so
 .env
 /data/*
