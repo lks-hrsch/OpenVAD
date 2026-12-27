@@ -33,5 +33,5 @@ The engine design follows from this: it runs natively at 16 kHz and upsamples 8 
 ## Consequences
 
 - The resampler's group delay counts towards algorithmic latency and is reported.
-- Production uses libsamplerate `sinc_best` instead. The filter difference is noted, and it may be tested as a robustness check.
+- Production uses libsamplerate `sinc_best` instead, and the difference matters: a model that has only heard our resampler loses 18 to 28% of its F1 on validation audio from `sinc_best`. No benchmark condition shows that, because all of them use our resampler. `--upsampling` trains against it, off by default ([0021](0021-telephone-channel-simulation.md)).
 - The resampler exists as stateless whole-signal calls in `openvad-core` (scalar code, and on x86-64 with AVX2 and FMA a second path that computes several outputs side by side with the same bits, [0026](0026-engine-determinism-and-kernel-tiers.md)), with `openvad-rs` bindings, and the dataset construction is its first user ([dataset construction spec](../spec/dataset-construction.md)): the train-time narrowband transform and the AMR-NB codec leg call it. The streaming API and the engine's own use of the resampler do not exist yet; each is added with its first user.
