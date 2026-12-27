@@ -116,6 +116,7 @@ jobs:
               printf '\n</details>\n'
             done
             printf '\nLine coverage of %s.\n' "$TESTED"
+            echo "The plain resampler counts as missed in Rust, because its test runs a copy of the module."
           } | tee coverage.md >> "$GITHUB_STEP_SUMMARY"
       - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         if: ${{ !cancelled() && env.CAN_WRITE == 'true' && github.event_name == 'pull_request' }}
