@@ -114,7 +114,7 @@ def _is_current(parquet: Path, pcm: Path, pointers: Path, rows: pl.DataFrame) ->
 
 def _to_int16(row: dict, audio: np.ndarray) -> np.ndarray:
     """The samples as int16. The file of a kept-as-is row may end a few samples early (`load_audio` holds the limit),
-    but `publish` counts the labels from the duration: silence fills the gap where the last label would have no audio.
+    but `publish` counts the labels from the duration: silence fills the gap where the audio would give one label fewer.
     """
     if row["audio_format"] != "flac_tar" and frame_count(len(audio)) != row["n_labels"]:
         audio = np.pad(audio, (0, max(round(row["duration"] * SAMPLE_RATE) - len(audio), 0)))
