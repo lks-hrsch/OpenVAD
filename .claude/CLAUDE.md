@@ -68,7 +68,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 - No BF16, FP16 or AMX kernels without asking the owner (BF16 only as a PyTorch study).
 - `OPENVAD_KERNEL` forces a tier. An unsupported tier is an error, not a fallback. The selected tier is exposed and logged.
 - Never hard-code "widest wins". `avx2` vs `avx512` on the company cluster is measured under full-node load.
-- Besides the tiers, the plain code gets a second build with AVX2 and FMA, chosen at run time, and the compiler comes before kernels written by hand ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md); not built yet).
+- The plain code gets a second build with AVX2 and FMA, chosen at run time (whether it is a tier is open), and the compiler comes before kernels written by hand ([ADR 0026](../docs/project/adr/0026-engine-determinism-and-kernel-tiers.md); not built yet).
 - Keep the single-stream API extensible to a batched multi-stream step.
 - The size budget is bytes: if possible weights + state + activations fit 1 MB L2 per core.
 - Determinism: engine output is bitwise identical across tiers and machines.

@@ -310,7 +310,13 @@ def test_cpu_ms_per_second_is_the_median_of_five_runs_per_second_of_audio():
 
 @pytest.mark.usefixtures("one_thread")
 @pytest.mark.parametrize(
-    ("name", "value"), [("OPENBLAS_NUM_THREADS", None), ("OMP_NUM_THREADS", "8"), ("VECLIB_MAXIMUM_THREADS", None)]
+    ("name", "value"),
+    [
+        ("OPENBLAS_NUM_THREADS", None),
+        ("OMP_NUM_THREADS", "8"),
+        ("MKL_NUM_THREADS", None),
+        ("VECLIB_MAXIMUM_THREADS", None),
+    ],
 )
 def test_cpu_ms_per_second_refuses_more_than_one_thread(monkeypatch, name, value):
     if value is None:

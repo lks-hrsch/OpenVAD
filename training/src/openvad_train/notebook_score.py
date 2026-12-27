@@ -28,7 +28,8 @@ from openvad_train.dataset.labels import SAMPLE_RATE, SAMPLES_PER_FRAME
 
 MASKED = 2
 L2 = 1e-2  # on the mean loss: at 1e-4 a representation with 514 dimensions over-fits the train clips, -0.05 AUC
-THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")  # the last for macOS
+# the last for macOS
+THREAD_VARS = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
 CUTS = 16  # points in time at which `require_causal` replaces the future
 
 

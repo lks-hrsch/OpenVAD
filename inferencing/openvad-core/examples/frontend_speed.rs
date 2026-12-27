@@ -1376,7 +1376,7 @@ fn mel_corners() -> Vec<f64> {
 
 fn mel_weights() -> Vec<Vec<f64>> {
     let corners = mel_corners();
-    (0..BANDS)
+    let mut rows: Vec<Vec<f64>> = (0..BANDS)
         .map(|band| {
             let (low, centre, high) = (corners[band], corners[band + 1], corners[band + 2]);
             (0..BINS)
@@ -1388,7 +1388,10 @@ fn mel_weights() -> Vec<Vec<f64>> {
                 })
                 .collect()
         })
-        .collect()
+        .collect();
+    // 8 kHz is where the last triangle ends: rounding leaves 3.5e-15 there, as in `openvad.model._mel_bank`
+    rows[BANDS - 1][BINS - 1] = 0.0;
+    rows
 }
 
 /// `BANDS` centres on the equivalent rectangular bandwidth scale from 50 to 8000 Hz (notebook 06).
