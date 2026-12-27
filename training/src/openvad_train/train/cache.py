@@ -124,7 +124,7 @@ def _to_int16(row: dict, audio: np.ndarray) -> np.ndarray:
 
 
 def _read_callhome(rows: list[dict], data_root: Path, local: Path) -> Iterator[tuple[dict, np.ndarray]]:
-    """Each of `rows`, sorted by shard and recording, with its samples: what `load_audio` returns for it.
+    """Each of `rows`, sorted by shard and recording, with what `_to_int16` makes of what `load_audio` returns for it.
 
     Polars reads a whole shard (about 450 MB, and over 1 GB of memory) for one recording in it, so a shard is copied
     to `local` first, its recordings are read one at a time, and the rows of a recording share one read of their span.

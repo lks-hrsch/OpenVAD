@@ -263,7 +263,7 @@ def wada_snr(x: np.ndarray) -> float:
     public reference, so exact zeros count as near-silence rather than being
     dropped: the value does not depend on the float scale. `construct` feeds the
     float decode. Rounded to 16 bits, a clean clip can read tens of dB higher,
-    but the speech level taken from it moves by 0.1 dB at most (200 clips).
+    but the speech level taken from it hardly moves.
     Assumes speech-like amplitudes: for a pure tone the estimate is meaningless.
     """
     amplitude = np.abs(x, dtype=np.float64)

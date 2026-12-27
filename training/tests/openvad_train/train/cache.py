@@ -240,9 +240,9 @@ def test_a_callhome_shard_leaves_the_share_once_and_each_recording_is_read_once(
         sf.write(data, x, 16000, format="WAV", subtype="PCM_16")
         return {"audio": {"bytes": data.getvalue(), "path": None}}
 
-    calls = pl.DataFrame([cell(noise(48000, 1)), cell(noise(32079, 2))])
+    calls = pl.DataFrame([cell(noise(48000, 1)), cell(noise(32080, 2))])
     asyncio.run(write_parquet({root / "c.parquet": calls.lazy()}))
-    # The first one asks for 9 samples more than the recording holds, as the last row of a clip may.
+    # The first one asks for 8 samples more than the recording holds, as the last row of a clip may.
     places = [(1, 1.0, 1.0055), (0, 0.5, 1.0), (1, 0.25, 0.5), (0, 2.123, 0.877)]
     rows = [
         row(
@@ -259,8 +259,8 @@ def test_a_callhome_shard_leaves_the_share_once_and_each_recording_is_read_once(
     ]
     publish(root, "callhome-train", rows)
     expected = [np.rint(load_audio(r, root) * 32768).astype(np.int16) for r in rows]
-    assert len(expected[0]) == 16079  # 100 labels, but the row has the 101 of 16088 samples
-    expected[0] = np.pad(expected[0], (0, 9))
+    assert len(expected[0]) == 16080  # 100 labels, but the row has the 101 of 16088 samples
+    expected[0] = np.pad(expected[0], (0, 8))
 
     copies, reads = [], []
     copy, read = cache_module.shutil.copyfile, audio_module.read_parquet_row
@@ -314,6 +314,14 @@ def test_a_file_that_ends_a_few_samples_early_is_filled_up_to_its_labels(root, c
     publish(root, "ami-train", [rows["sixteen"]])
     with pytest.raises(ValueError, match=r"sixteen\.wav: read"):  # by `load_audio`
         build_cache("train", root, cache)
+
+
+def test_a_short_file_that_has_its_labels_already_is_kept_as_it_is(root, cache):
+    x = noise(16 * 160 - 6, 1)
+    sf.write(root / "a.wav", x, 16000, subtype="PCM_16")
+    publish(root, "ami-train", [row("a", 16 * 160, 1, audio_format="file", audio_filepath="a.wav", offset=0.0)])
+    build_cache("train", root, cache)
+    np.testing.assert_array_equal(read_pair(cache, "train")[1], x)
 
 
 def test_a_constructed_sample_that_is_too_short_is_not_filled_up(root, cache):
