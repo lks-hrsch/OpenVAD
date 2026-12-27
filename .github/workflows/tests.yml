@@ -93,6 +93,15 @@ jobs:
         with:
           path: reports
           merge-multiple: true
+      - name: Count a missing test report as an error
+        run: |
+          mkdir -p reports
+          for suite in python rust-debug rust-release; do
+            [ -f "reports/$suite.xml" ] || cat > "reports/$suite.xml" <<END
+          <testsuites><testsuite name="$suite" tests="1" errors="1"><testcase classname="$suite" name="report">
+          <error message="The job ended before it wrote its test report."/></testcase></testsuite></testsuites>
+          END
+          done
       - name: Write the coverage summary
         env:
           TESTED: ${{ github.event_name == 'pull_request' && format('{0}, merged with {1}', github.event.pull_request.head.sha, github.base_ref) || github.sha }}
