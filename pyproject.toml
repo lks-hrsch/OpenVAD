@@ -90,6 +90,8 @@ testpaths = [
 [tool.coverage.run]
 source_pkgs = ["openvad", "openvad_rs", "openvad_train", "openvad_bench", "openvad_bench_driver"]
 relative_files = true
+# Many tests run a module as a child process.
+patch = ["subprocess"]
 
 [tool.coverage.report]
 skip_empty = true
