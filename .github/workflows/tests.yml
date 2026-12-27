@@ -51,14 +51,14 @@ jobs:
           tool: cargo-llvm-cov,cargo-nextest
       - run: cargo llvm-cov nextest --locked -p openvad-core --profile ci --no-report
       # as in `just test-rs`: only an optimised build vectorises the resampler
-      - run: cargo nextest run --release --locked -p openvad-core --test resample --profile ci
+      - run: cargo nextest run --release --locked -p openvad-core --test resample --profile ci-release
         if: ${{ !cancelled() }}
       - name: Collect the reports
         if: ${{ !cancelled() }}
         run: |
           mkdir reports
-          cp target/llvm-cov-target/nextest/ci/junit.xml reports/rust-debug.xml
-          cp target/nextest/ci/junit.xml reports/rust-release.xml
+          cp target/nextest/ci/junit.xml reports/rust-debug.xml
+          cp target/nextest/ci-release/junit.xml reports/rust-release.xml
           cargo llvm-cov report --json --summary-only | jq -r '
             "| Name | Lines | Miss | Cover |", "| --- | ---: | ---: | ---: |",
             (.data[0] | (.files[] | [(.filename | sub(".*/(?=inferencing/)"; "")), .summary.lines]), ["**TOTAL**", .totals.lines]

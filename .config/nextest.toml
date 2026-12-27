@@ -1,3 +1,6 @@
-# `cargo nextest run --profile ci` writes the JUnit report of the Tests workflow
+# JUnit reports of the Tests workflow: `cargo nextest run --profile <name>` writes target/nextest/<name>/junit.xml
 [profile.ci.junit]
+path = "junit.xml"
+
+[profile.ci-release.junit]
 path = "junit.xml"
