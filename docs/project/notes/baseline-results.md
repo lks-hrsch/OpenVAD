@@ -4,7 +4,7 @@ The baseline of the reference VADs: fourteen rows (ten causal ones and four non-
 The datasets are the LibriVAD `medium` test and the OpenVAD Medium test split, each at 16 kHz, in the 8 kHz condition and in the telephone condition, plus AVA-Speech and Simsamu ([Data](#data)). Every system is scored at its default threshold.
 Made with `just bench` ([benchmark harness spec](../spec/benchmark-harness.md)); `just bench --speed` was not run, so no speed figure exists.
 48 later runs cover the telephone condition with 5 % packet loss. They have a [section of their own](#telephone-with-5--packet-loss) and are in no other count, range or table of this note.
-The 202 runs were predicted on phobos (154) and on the workstation (48) at four commits. The result files were written on 2026-12-23 on phobos at `51f316c4`: the eight datasets of the rows at 16 kHz by a scoring of all finished runs, the five native 8 kHz datasets by the run that predicted `alkove-8k`.
+The 202 runs were predicted on phobos (154) and on the workstation (48) at four commits. The result files of the 202 runs were written on 2026-12-23 on phobos at `51f316c4`: the eight datasets of the rows at 16 kHz by a scoring of all finished runs, the five native 8 kHz datasets by the run that predicted `alkove-8k`.
 [Report fields](#report-fields) and [Runs and omissions](#runs-and-omissions) give the details; [Unverified](#unverified) lists what could not be confirmed from a log or file of the run.
 
 ## Findings
@@ -12,7 +12,7 @@ The 202 runs were predicted on phobos (154) and on the workstation (48) at four 
 - At the 32 ms chunk, Silero VAD 6.3 has the highest AUC of the causal rows in every dataset and condition (on AVA-Speech 0.001 above firered), with Simsamu taken without the collar; with the collar firered is above it (0.978 against 0.974).
 - From 16 kHz to 8 kHz the AUC on LibriVAD falls most for marblenet and ten (0.06) and, among the reference VADs, least for librivad-vit (0.007); on OpenVAD Medium it falls most for alkove (0.04).
 - The telephone AUC of every row that has one is within 0.005 of its 8 kHz AUC on both test sets.
-- 5 % packet loss lowers the telephone AUC of every reference VAD by at most 0.012 on both test sets: least for ten among the causal ones (0.002 or less), most for alkove (0.011 and 0.012).
+- 5 % packet loss lowers the telephone AUC of every reference VAD by 0.0122 or less on both test sets: among the causal ones least for ten (0.0001 and 0.0015), most for alkove (0.0108 and 0.0122).
 - `alkove-8k` is above `alkove` in AUC on the four condition datasets (by 0.02 to 0.05) but below it on Simsamu (0.903 against 0.916 without the collar), and above it in F1 at 0.7 on all five (by 0.11 to 0.18).
 
 ## Reading the numbers
@@ -758,11 +758,12 @@ AUC and F1 at the 32 ms chunk (whole file for the non-causal rows), point values
 
 ## Telephone with 5 % packet loss
 
-The telephone condition with 20 ms packets lost in bursts at a rate of 5 % and concealed by pitch repetition ([ADR 0020](../adr/0020-evaluation-benchmarks.md#conditions)). The loss is drawn per file for both whole test sets, the real CallHome calls included, so a short file can lose nothing.
-48 runs (the fourteen rows at 16 kHz on two datasets, the causal ones at 32 and 20 ms) on phobos at `71245418`, 0 failed, from 2026-12-24 17:56 to 2026-12-25 02:44, prepares and scoring included. That commit is a local merge of the pull requests #15 and #16 before they reached `main` and is not on GitHub.
+The telephone condition with 20 ms packets lost in bursts at a rate of 5 % and concealed by pitch repetition ([ADR 0020](../adr/0020-evaluation-benchmarks.md#conditions)). Every file of both test sets goes through the loss, the real CallHome calls included. The loss is drawn per file, so a short file can lose nothing.
+48 runs (the fourteen rows at 16 kHz on two datasets, the causal ones at 32 and 20 ms) on phobos at `71245418`, 0 failed, from 2026-12-24 17:56 to 2026-12-25 02:44, prepares and scoring included. That commit is a local merge of the branches of the pull requests #15 and #16, made before they reached `main`, and is not on GitHub. The adapters, the driver, the scoring code and the code that renders this condition are the same in it as in `a2717d2b` on `main` (`git diff --name-only`).
+The report fields of the 48 runs are in the `meta.json` of each: CPU, flags, Python, governor, boost, pinning and the version, runtime and weights of every row are those of the telephone runs on phobos ([Report fields](#report-fields)), the kernel is 6.12.120-production+truenas, and the 1 min load average at the start was 1.38 to 10.70.
 Labels, scoring code, chunk, intervals and bold are those of the telephone tables above, so the rows compare one to one. `alkove-8k` has no row: no 8 kHz dataset of this condition exists.
 
-Every reference VAD that has an AUC loses some. The WebRTC rows, `n/a` there, miss less speech and call more non-speech speech than without loss.
+Every reference VAD that has an AUC loses some, ten on LibriVAD only 0.0001. The WebRTC rows have no AUC; their P_miss is lower and their P_FA higher than without loss.
 
 ### `librivad-medium-tel5`
 
@@ -818,7 +819,7 @@ Every reference VAD that has an AUC loses some. The WebRTC rows, `n/a` there, mi
 | 2026-12-23 17:53 to 19:21 | phobos | At `51f316c4`: the prepares, `bench-verify` of both Cue rows, and 26 runs of `alkove` (8 datasets) and `alkove-8k` (5 datasets), 0 failed. | `~/logs/cue-2026-12-23.log` |
 | 2026-12-23 20:15 to 21:40 | phobos | Scoring of all finished runs of the eight datasets of the rows at 16 kHz, no predictions, in three starts. | `~/logs/rescore-2026-12-23.log` |
 
-- **Order.** The first OpenVAD training started on 2026-12-22 at 16:04. The runs in the 8 kHz and telephone conditions, all runs of both Cue rows and the runs with packet loss came after it. No threshold of a reference system was tuned, so nothing in their numbers depends on an OpenVAD model.
+- **Order.** The first OpenVAD training (`small-stft-gru-s0`) started on 2026-12-22 at 16:04 (session notes). The `ava` and `simsamu` runs of the rows at 16 kHz (14:12 to 20:51 that day) overlap it, except those of `alkove`; the runs in the 8 kHz and telephone conditions, all runs of both Cue rows and the runs with packet loss came after it. No threshold of a reference system was tuned, so nothing in their numbers depends on an OpenVAD model.
 - **Run ids.** A run id hashes everything that can change a prediction (the inputs are listed under [Reproduce](#reproduce)) but neither the commit nor the machine.
 - **No speed figure.** `just bench --speed` was not run: no real-time factor, push time or timing-run peak memory exists. The governor stayed `powersave` in every run.
 - **Not run.** `alkove-8k` with packet loss: no 8 kHz dataset of that condition exists. `picovoice` is not prepared. `librivad-small` is for `bench-verify` and timing; its results file is not part of this note.
@@ -878,7 +879,7 @@ The full tables are on the share, under `$OPENVAD_DATA_DIR/benchmarks/`:
 
 Each item below could not be confirmed from a log or file of the run, or was checked only in part. A claim above that rests on one of them carries the qualification given here.
 
-- The results files carry no commit; each row has the SHA-256 of the scoring code (`scorer_sha256`), the same in all rows of the 13 files.
+- The results files carry no commit; each row has the SHA-256 of the scoring code (`scorer_sha256`), the same in all rows of the 13 files and of the two with packet loss.
 - Whether the scheduler's memory guard held with the budgets that `silero`, `ten`, `webrtc-m1`, `webrtc-m2` and `pyannote` exceed, and with the peaks on `ava`, and that of `rms-energy` on `simsamu` (469 against 454 MB), above the scheduler's figure ([Runs and omissions](#runs-and-omissions)), was not checked.
 - No results file has rows with reference `g0`, and `benchmarks/prepared/` holds no `labels-g0.parquet`; only Simsamu has collar rows. Whether the dataset lane writes the G = 0 sidecars as specified, and whether `COLLAR_S = 0.25` matches its collar, are not verified.
 - VoxPopuli's place among the spontaneous sources is an assumption (results `.md`, Notes).
@@ -891,8 +892,8 @@ Each item below could not be confirmed from a log or file of the run, or was che
 
 Files and logs behind the numbers (the first four items lie outside the repository):
 
-- `$OPENVAD_DATA_DIR/benchmarks/results/*.parquet` and `*.md`, `runs/*/*/meta.json`, `prepared/<dataset>/manifest.parquet` and `labels.parquet`, `models/<adapter>/`: results, runs and manifests read on 2026-12-24.
+- `$OPENVAD_DATA_DIR/benchmarks/results/*.parquet` and `*.md`, `runs/*/*/meta.json`, `prepared/<dataset>/manifest.parquet` and `labels.parquet`, `models/<adapter>/`: results, runs and manifests read on 2026-12-24, those with packet loss on 2026-12-27.
 - Workstation logs in `~/.local/state/openvad-bench/`: `data-measures.log`, `machine-state.log`, `prepare-librivad-medium*.log`, `refill-librivad-medium.log`, `cold-cache.log`, `verify-*.log`, `verify-summary.log`. `ava-simsamu.log` is a log of the session, not in the repository.
-- Phobos logs in `~/logs/`: `campaign-2026-12-12.log`, `campaign-2026-12-22.log`, `cue-2026-12-23.log`, `rescore-2026-12-23.log`, `bench-openvad-medium.log` (the 518 s cache fill); `du -sb` and `stat` of its cache `/tmp/openvad-bench/openvad-medium`.
-- The session notes of 2026-12-09 to 2026-12-13 (git-ignored, not published): the 10 s prepare rerun.
+- Phobos logs in `~/logs/`: `campaign-2026-12-12.log`, `campaign-2026-12-22.log`, `cue-2026-12-23.log`, `rescore-2026-12-23.log`, `tel5-2026-12-24.log` (the runs with packet loss, read from a copy), `bench-openvad-medium.log` (the 518 s cache fill); `du -sb` and `stat` of its cache `/tmp/openvad-bench/openvad-medium`.
+- The session notes of 2026-12-09 to 2026-12-13 and of 2026-12-22 (git-ignored, not published): the 10 s prepare rerun and the start of the first OpenVAD training.
 - In the repository: `benchmarking/adapters/*/system.toml` and `README.md`, `benchmarking/driver/src/openvad_bench_driver/{machine,verify,digest}.py`, `benchmarking/bench/src/openvad_bench/{schedule,boundaries}.py`, `benchmarking/adapters/_template/measure_rss.sh`, the [benchmark harness spec](../spec/benchmark-harness.md), [ADR 0020](../adr/0020-evaluation-benchmarks.md) and [ADR 0022](../adr/0022-frame-labels.md).
