@@ -4,7 +4,7 @@ Hypothesis 1 of [ADR 0004](../adr/0004-project-scope.md) is **not confirmed**, i
 
 - **Simulated telephone:** training with the simulated phone line (8 kHz, G.711 and packet loss) raises the F1 by 0.020 in the first test and by 0.026 in the second.
 - **Real calls:** no gain is shown. The first interval [-0.068, +0.125] is wider than the gain on simulated audio and says nothing; the second [-0.051, +0.008] excludes a gain of the simulated size (+0.026).
-- **The real calls can show little:** the group holds real conversations (CallHome) and simulated emergency calls over a real telephone network (Simsamu). On Simsamu every checkpoint has a lower F1 than a detector that always says "speech", and on CallHome the checkpoints are barely above it ([Limit](#limit)).
+- **The real calls can show little:** the group holds real conversations (CallHome) and simulated emergency calls with the caller's side behind a real telephone network (Simsamu). On Simsamu every checkpoint has a lower F1 than a detector that always says "speech", and on CallHome the checkpoints are barely above it ([Limit](#limit)).
 
 | With minus without the line | First test: Small tier, 10,000 steps | Second test: Medium tier, 50,000 steps, random loudness |
 | --- | --- | --- |
@@ -78,6 +78,7 @@ Our thresholds are tuned on validation data and the baseline's are defaults; AUC
 Both tests:
 
 - Arms: `--packet-loss` (with the line) against `--no-phone-line`, log-mel, GRU, seeds 0 to 4. A third arm of the first test, the line without packet loss (seeds 0 to 2), enters no figure here.
+- The arm without the line leaves out only the train-time step. Both arms keep the codec legs stored in the data (G.722, AMR-WB, Opus, and AMR-NB at 8 kHz) and the CallHome calls. In the training rows of the Medium tier, AMR-NB makes up 9.0 % of the time and CallHome 3.3 % (one-off count over the published rows), so the tests measure what the line adds to about 12 % of narrowband audio, not training with the line against training without any telephone audio.
 - "Both groups above 0" was committed before the first training of the two compared arms (`bbd0e208`), "F1 at the threshold decides" after those trainings and before the first prediction (owner, 2026-12-22).
 - Thresholds: whole validation clips, committed with the rows before the first prediction. `--no-phone-line` changes the training audio only: validation keeps the simulated line for part of its clips in both arms, so the exported weights and the threshold of the arm without the line are chosen on such audio too.
 - Chunks of 32 ms.
