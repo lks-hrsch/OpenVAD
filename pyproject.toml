@@ -61,7 +61,8 @@ lines-after-imports = 2
 
 [tool.basedpyright]
 typeCheckingMode = "standard"
-exclude = ["tools", "benchmarking/adapters", "**/node_modules", "**/__pycache__", "**/.*"]
+# The notebooks need the group `notebooks`, which `just check` does not install; ruff still checks them.
+exclude = ["tools", "benchmarking/adapters", "training/notebooks", "**/node_modules", "**/__pycache__", "**/.*"]
 extraPaths = [
     "training/tests/support",
     "benchmarking/driver/tests/support",
