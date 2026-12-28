@@ -175,6 +175,21 @@ def test_split_over_cuts_at_the_midpoint_of_the_longest_gap_in_the_second_half_o
     assert split_over(t) == [Chunk(0, 25_750), Chunk(25_750, 35_000)]
 
 
+def test_split_over_falls_back_to_the_first_half_when_the_second_has_no_gap():
+    t = timing([(0, 5000), (6000, 35_000), (35_001, 40_000)])  # a word, not a silence, crosses the limit
+    assert split_over(t)[0] == Chunk(0, 5500)
+
+
+def test_split_over_prefers_a_gap_to_the_inside_of_a_pause():
+    t = timing([(0, 20_000), (21_000, 25_000), (80_000, 81_000)])  # the pause at the limit is longer than the gap
+    assert split_over(t)[0] == Chunk(0, 20_500)
+
+
+def test_split_over_keeps_a_short_silence_at_the_ends_in_the_chunk_beside_it():
+    # The chunk beside the short last piece is over the limit already.
+    assert split_over(timing([(1000, 40_000)]), end_ms=41_000) == [Chunk(0, 41_000)]
+
+
 def test_split_over_leaves_a_single_long_word_whole_and_a_timing_without_speech_empty():
     assert split_over(timing([(1000, 50_000)])) == [Chunk(0, 50_000)]
     assert split_over(timing([], [(0, 5000)])) == []
