@@ -2,6 +2,7 @@
 
 One decision per record, named `NNNN-short-title.md`.
 A record describes the current state. To change a decision, rewrite the record; git keeps the history.
+A hypothesis of [0004](0004-project-scope.md) is the exception: it stays as first worded, and its result and amendments stand below it with their dates (owner, 2026-12-27).
 
 ## Status
 
