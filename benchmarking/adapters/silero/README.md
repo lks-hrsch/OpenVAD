@@ -62,9 +62,9 @@ uv run --project benchmarking/adapters/silero ruff format --check benchmarking/a
 
 Peak resident memory on 2026-12-08 (`measure_rss.sh silero silero 512 320`, streaming `predict` on 11 files of
 `librivad-small`): 107.8 MB at chunk 512, 99.0 MB at chunk 320.
-`peak_rss_mb` is 300 MB. The baseline runs on phobos (`docs/project/notes/baseline-results.md`) peak at 306 MB
-(`librivad-medium`) and 254 MB (`openvad-medium`), so the budget is 6 MB below the largest peak; it is set again with
-the native 8 kHz row ([harness spec](../../../docs/project/spec/benchmark-harness.md#deferred)).
+`peak_rss_mb` is 300 MB. The largest peak of the baseline runs on the LibriVAD and OpenVAD datasets
+(`docs/project/notes/baseline-results.md`) is 308 MB (`librivad-medium-8k`, phobos), above the budget; it is set again
+with the native 8 kHz row ([harness spec](../../../docs/project/spec/benchmark-harness.md#deferred)).
 
 ## Notes
 
