@@ -106,7 +106,7 @@ def test_a_setting_keeps_its_value_when_the_others_are_switched_on() -> None:
 def test_upsampling_keeps_the_speech_band_and_empties_the_band_above_it_by_a_random_amount() -> None:
     audio = resample_only(noisy())
     bins = np.fft.rfftfreq(N, 1 / 16_000)
-    speech, above = (bins > 100) & (bins < 3300), bins > 4625
+    speech, above = (bins > 100) & (bins < 3400), bins > 4625  # the edge begins at 3.4 kHz at the earliest
     behind_edge = (bins > 4400) & (bins < 4625)
     power = np.abs(np.fft.rfft(audio)) ** 2
     drops, rounded, compared = [], 0, 0
