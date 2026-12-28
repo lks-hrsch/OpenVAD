@@ -18,13 +18,17 @@ Open weights alone do not make a VAD reproducible: Silero VAD and TEN VAD publis
      - Result (2026-12-27): not confirmed in two tests: training with the line raises the F1 on simulated telephone audio but not demonstrably on real calls ([note](../notes/hypothesis-1.md)).
   2. The engine needs less time per second of audio than Silero VAD 6.3 on ONNX Runtime, both on one thread, at an F1 within 0.02 of it.
      - Amendment (owner, 2026-12-27), made after the baseline of the reference VADs and both tests of hypothesis 1 were read, with the F1 of their checkpoints on the two datasets named below: the margin stays 0.02.
-       The F1 part is read on LibriVAD medium and OpenVAD Medium in the telephone condition, at thresholds tuned on dev, and holds if the lower bound of the 95 % interval of the paired difference (OpenVAD minus Silero VAD 6.3) is above -0.02 on each of the two (each: owner, 2026-12-28).
+       The F1 part is read on LibriVAD medium and OpenVAD Medium in the telephone condition, at the 16 kHz dev thresholds, not the condition's own, and holds if the lower bound of the 95 % interval of the paired difference (OpenVAD minus Silero VAD 6.3) is above -0.02 on each of the two (thresholds and each: owner, 2026-12-28).
        Simsamu is reported and does not decide, because a detector that always says "speech" is less than 0.02 in F1 behind Silero VAD there ([baseline results](../notes/baseline-results.md), default thresholds, no collar).
+       OpenVAD is the model of the headline results with all its seeds (at least 3), named before its test predictions are read, as INT8 in the Rust engine (owner, 2026-12-28).
   3. From 16 kHz to telephone audio, OpenVAD loses less F1 than each causal reference VAD.
-     - Amendment (owner, 2026-12-27), made after the baseline of the reference VADs and both tests of hypothesis 1 were read, and after an estimate that the checkpoints of the second test trained with the phone line would lose more F1 than WebRTC VAD: it is read against each causal reference VAD that outputs a probability: Silero VAD, TEN VAD, FireRedVAD and Alkove Cue as the row `alkove`.
+     - Amendment (owner, 2026-12-27), made after the baseline of the reference VADs and both tests of hypothesis 1 were read, and after an estimate that the checkpoints of the second test trained with the phone line would lose more F1 than WebRTC VAD (below): it is read against each causal reference VAD that outputs a probability: Silero VAD, TEN VAD, FireRedVAD and Alkove Cue as the row `alkove`.
        WebRTC VAD and `alkove-8k` are reported beside it.
+       The model of OpenVAD is that of hypothesis 2 (owner, 2026-12-28).
        The sentence above stays, and its outcome is reported as well.
-       Reason: WebRTC VAD downsamples 16 kHz audio to 8 kHz itself, so the telephone condition removes little that it reads: its F1 changes by -0.0003 to +0.0033 over its four modes on LibriVAD medium and OpenVAD Medium at the default thresholds, CallHome rows included ([baseline results](../notes/baseline-results.md), table "From 16 kHz to the telephone").
+       Reason for WebRTC VAD: it downsamples 16 kHz audio to 8 kHz itself, so the telephone condition removes little that it reads: its F1 changes by -0.0003 to +0.0033 over its four modes on LibriVAD medium and OpenVAD Medium at the default thresholds, CallHome rows included ([baseline results](../notes/baseline-results.md), table "From 16 kHz to the telephone").
+       Reason for `alkove-8k`: it is fed 8 kHz audio only, so it has no 16 kHz run to lose from. It is the same model as `alkove` behind its own resampler, and the loss of `alkove` includes the effect of the OpenVAD interpolator on it: on LibriVAD medium its F1 falls from 0.904 to 0.726, while `alkove-8k` reaches 0.890 on the telephone audio (same table; [harness spec](../spec/benchmark-harness.md)).
+       The estimate, a one-off measurement: on OpenVAD Medium, CallHome rows included, at the 16 kHz validation threshold of each checkpoint, 32 ms chunks and no collar, the F1 of the five checkpoints changes by -0.006 to -0.010 from 16 kHz to telephone audio, that of WebRTC VAD by -0.0002 to +0.0033. The checkpoints have no 16 kHz run on LibriVAD medium.
 - Causal, frame-wise streaming.
 - Training in PyTorch; inference hand-written in Rust (weights as safetensors, no ONNX Runtime, see [0001](0001-no-onnx-in-engine.md) and [0002](0002-safetensors-weights.md)), with parity tests against PyTorch and Python bindings via PyO3; no C API.
 - The final model runs in INT8 ([0016](0016-int8-ptq-optional-pruning-cut.md)) (owner, 2026-12-23). Further optimisation and a native 8 kHz model are optional extensions.
@@ -47,3 +51,4 @@ Open weights alone do not make a VAD reproducible: Silero VAD and TEN VAD publis
 ## Open questions
 
 - Does "thresholds on dev only" cover the second operating point that Fearless Steps gets from its own official Dev split ([0020](0020-evaluation-benchmarks.md))?
+- What is the rule for the time part of hypothesis 2: the chunk size, the kernel tier, and how clear the difference has to be?
