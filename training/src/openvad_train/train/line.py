@@ -65,8 +65,8 @@ def apply_upsampling(audio: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     What lies above 4 kHz falls by 0 to 100 dB, over an edge of 100 to 600 Hz that ends between 4 and 4.4 kHz. The edge
     can thus begin at 3.4 kHz, and then a little speech below 4 kHz falls too. Half of the samples are rounded to int16
     behind it. Our interpolator leaves the mirror image of the speech above 4 kHz (its filter is at -6 dB at 4 kHz and
-    reaches its stopband of -73.3 dB only at 4.5 kHz, ADR 0009), and a model whose simulated calls all came through ours
-    needs it: with libsamplerate's `sinc_best` it loses the speech.
+    reaches its stopband of -73.3 dB only at 4.5 kHz, ADR 0009), and a model whose simulated narrowband calls all came
+    through ours needs it: with libsamplerate's `sinc_best` it loses the speech.
     """
     depth, end, width, rounded = rng.random(4)
     stop = 4000 + 400 * end
