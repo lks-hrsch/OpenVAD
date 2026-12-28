@@ -77,9 +77,9 @@ Both tests:
 
 - Arms: `--packet-loss` (with the line) against `--no-phone-line`, log-mel, GRU, seeds 0 to 4. A third arm of the first test, the line without packet loss (seeds 0 to 2), enters no figure here.
 - "Both groups above 0" was committed before the first training of the two compared arms (`bbd0e208`), "F1 at the threshold decides" after those trainings and before the first prediction (owner, 2026-12-22).
-- Thresholds: whole validation clips at 16 kHz, committed with the rows before the first prediction.
+- Thresholds: whole validation clips, committed with the rows before the first prediction. `--no-phone-line` changes the training audio only: validation keeps the simulated line for part of its clips in both arms, so the exported weights and the threshold of the arm without the line are chosen on such audio too.
 - Chunks of 32 ms.
-- Each test trains and renders `tel5` with the packet loss of [ADR 0021](../adr/0021-telephone-channel-simulation.md) as of its training commits; the second has bursts fitted to real calls.
+- Each test trains and renders `tel5` with the packet loss of [ADR 0021](../adr/0021-telephone-channel-simulation.md) as of its training commits; the second has bursts fitted to the loss traces of the 2022 PLC Challenge.
 - The scripts are on the branches `exp/h1` and `exp/h1-repeat`, which are never merged (owner, 2026-12-24): [first test](https://github.com/lks-hrsch/OpenVAD/tree/7585b927515253dd18e8bc200b98c571b9f08136/experiments/h1), [second test](https://github.com/lks-hrsch/OpenVAD/tree/8184653577bd219f55688c879f07b10843f74561/experiments/h1-repeat). `difference.sh` prints a group; one dataset is the same `openvad_bench difference` command with one `--benchmark`. The shared `tel5` datasets were rendered again on 2026-12-24, so the simulated group now stops with "no finished run". It gives identical tables with each test's kept `tel5` datasets (`experiments/h1/prepared-tel5`, `experiments/h1-repeat/prepared-tel5` in the data folder) linked in their place.
 
 | Step | First test | Second test |
@@ -93,7 +93,7 @@ Both tests:
 
 ## Limit
 
-**The real calls can show little.** On [Simsamu](#simsamu) every checkpoint is below `all-speech`. On the CallHome rows 94.1 % of the scored frames are speech (407,335 of 432,833), so `all-speech` would have an F1 of 0.970, and the 20 checkpoints have 0.973 to 0.978. Both arms of both tests also train on real CallHome calls (band `narrow_native`: 474 of the 30,948 rows of the Small tier, about 3 h; 2,426 of the 153,958 of Medium, about 15 h). "Without the line" is therefore not "without telephone audio", and CallHome is in-domain for both arms. The counts are one-off measurements from the benchmark's labels (without the unscored frames) and the training dataset's index.
+**The real calls can show little.** On [Simsamu](#simsamu) every checkpoint is below `all-speech`. On the CallHome rows 94.1 % of the scored frames are speech (407,335 of 432,833), so `all-speech` would have an F1 of 0.970, and the 20 checkpoints have 0.973 to 0.978. Both arms of both tests also train on real CallHome calls (band `narrow_native`: 474 of the 30,948 training rows of the Small tier, about 3 h; 2,426 of the 153,958 of Medium, about 15 h). "Without the line" is therefore not "without telephone audio", and CallHome is in-domain for both arms. The counts are one-off measurements from the benchmark's labels (without the unscored frames) and the training dataset's index.
 
 **Interpolator.** `simsamu`, the simulated telephone datasets and the simulated phone line in training are upsampled with our own interpolator. CallHome's mirror delivers 16 kHz and does not document the upsampling. Neither test says how the models do behind any other interpolator, such as production's libsamplerate `sinc_best` ([ADR 0009](../adr/0009-native-16khz-and-one-resampler.md)).
 
