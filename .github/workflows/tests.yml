@@ -62,8 +62,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir reports
-          cp target/nextest/ci/junit.xml reports/rust-debug.xml
-          cp target/nextest/ci-release/junit.xml reports/rust-release.xml
+          # a build that failed leaves no report, and the other one still counts
+          [ ! -f target/nextest/ci/junit.xml ] || cp target/nextest/ci/junit.xml reports/rust-debug.xml
+          [ ! -f target/nextest/ci-release/junit.xml ] || cp target/nextest/ci-release/junit.xml reports/rust-release.xml
           cargo llvm-cov report --json --summary-only | jq -r '
             "| Name | Lines | Miss | Cover |", "| --- | ---: | ---: | ---: |",
             (.data[0] | (.files[] | [(.filename | sub(".*/(?=inferencing/)"; "")), .summary.lines]), ["**TOTAL**", .totals.lines]
@@ -110,8 +111,9 @@ jobs:
             echo "## Coverage"
             for language in Python Rust; do
               table=reports/coverage-${language,,}.md
-              if [ -s "$table" ]; then total=$(grep -F '**TOTAL**' "$table" | grep -oE '[0-9]+%'); else total="no report"; fi
-              printf '\n<details><summary>%s: <b>%s</b></summary>\n\n' "$language" "$total"
+              # a table without a total, such as "No data to report.", must not end this step in the middle of the HTML
+              total=$(grep -sF '**TOTAL**' "$table" | grep -oE '[0-9]+%' || true)
+              printf '\n<details><summary>%s: <b>%s</b></summary>\n\n' "$language" "${total:-no report}"
               [ ! -s "$table" ] || cat "$table"
               printf '\n</details>\n'
             done
