@@ -18,11 +18,12 @@ Open weights alone do not make a VAD reproducible: Silero VAD and TEN VAD publis
      - Result (2026-12-27): not confirmed in two tests: training with the line raises the F1 on simulated telephone audio but not demonstrably on real calls ([note](../notes/hypothesis-1.md)).
   2. The engine needs less time per second of audio than Silero VAD 6.3 on ONNX Runtime, both on one thread, at an F1 within 0.02 of it.
      - Amendment (owner, 2026-12-27), made after the baseline of the reference VADs and both tests of hypothesis 1 were read, with the F1 of their checkpoints on the two datasets named below: the margin stays 0.02.
-       The F1 part is read on LibriVAD medium and OpenVAD Medium in the telephone condition, at the 16 kHz dev thresholds, not the condition's own, and holds if the lower bound of the 95 % interval of the paired difference (OpenVAD minus Silero VAD 6.3) is above -0.02 on each of the two (thresholds and each: owner, 2026-12-28).
+       The F1 part is read at 32 ms chunks on LibriVAD medium and OpenVAD Medium in the telephone condition, at the 16 kHz dev thresholds, not the condition's own, and holds if the lower bound of the 95 % interval of the paired difference (OpenVAD minus Silero VAD 6.3) is above -0.02 on each of the two (thresholds and each: owner, 2026-12-28).
        Simsamu is reported and does not decide, because a detector that always says "speech" is less than 0.02 in F1 behind Silero VAD there ([baseline results](../notes/baseline-results.md), default thresholds, no collar).
-       OpenVAD is the model of the headline results with all its seeds (at least 3), named before its test predictions are read, as INT8 in the Rust engine (owner, 2026-12-28).
+       OpenVAD is the model of the headline results with all its seeds (at least 3), chosen on validation data only and named before its test predictions are read, as INT8 in the Rust engine (owner, 2026-12-28).
   3. From 16 kHz to telephone audio, OpenVAD loses less F1 than each causal reference VAD.
      - Amendment (owner, 2026-12-27), made after the baseline of the reference VADs and both tests of hypothesis 1 were read, and after an estimate that the checkpoints of the second test trained with the phone line would lose more F1 than WebRTC VAD (below): it is read against each causal reference VAD that outputs a probability: Silero VAD, TEN VAD, FireRedVAD and Alkove Cue as the row `alkove`.
+       It is read on LibriVAD medium and on OpenVAD Medium without its CallHome rows, from 16 kHz to the telephone condition.
        WebRTC VAD and `alkove-8k` are reported beside it.
        The model of OpenVAD is that of hypothesis 2 (owner, 2026-12-28).
        The sentence above stays, and its outcome is reported as well.
