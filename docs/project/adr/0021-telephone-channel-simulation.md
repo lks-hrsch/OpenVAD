@@ -95,7 +95,7 @@ Train-time packet loss (proposed):
 - Concealment on either path is pitch repetition in the manner of ITU-T G.711 Appendix I, written from a description of the behaviour. It adds no delay. The fill of a gap keeps its level for 10 ms and reaches zero at 60 ms, and the next received packet is cross-faded in over 4 ms.
   Pitch periods of 5 to 15 ms, the fall by 20% per 10 ms and the silence after 60 ms are those of the appendix. It differs on purpose: the appendix holds its output back by 3.75 ms and repeats more periods the longer a gap lasts. No conformance is claimed.
 - Losing packets of decoded audio is exact for G.711 only, which decodes every sample by itself. A G.722 decoder keeps a state that drifts from the encoder's during a gap and takes time to recover; the simulation leaves that out, and it stands in for the G.722 leg with the 16 kHz signal. The stored AMR and Opus legs lose nothing.
-- Proposed second concealment: zeros in place of the lost packets, for receivers that conceal nothing. It joins the training only once the first open question below is answered (owner, 2026-12-22).
+- Proposed second concealment: zeros in place of the lost packets, for receivers that conceal nothing. It joins the training only once the open question on what the production SIP stack does with a missing packet is answered (owner, 2026-12-22).
 - Not planned: a random offset between packets and labels, because the model's frames of 16 ms already meet the 20 ms packets at five different offsets.
 - Training, and only training, ignores the frames that concealment fills with silence, from 60 ms into a gap on and before the first received packet (owner, 2026-12-22). `apply_channel` returns them; every other concealed frame keeps its label ([0022](0022-frame-labels.md#channel-effects)).
 - Validation and test keep `apply_narrowband`, so they carry no packet loss and their scores stay comparable between trainings with and without it. Loss is evaluated by its own benchmark condition ([0020](0020-evaluation-benchmarks.md)), whose rate of 5% is a design choice (proposed).
@@ -103,6 +103,31 @@ Train-time packet loss (proposed):
 Train-time line settings (proposed): a training can add a gain, line noise and a low-pass in front of the narrowband step (`apply_line` in `openvad_train.train.line`). All three are off by default, and none touches `narrow_native`, validation or test. The gain applies to every sample but `narrow_native`, also to a `wide` one that skips the narrowband step; line noise and low-pass apply only on the narrowband path. A gain without line noise turns more of a quiet background into digital silence in G.711, so the two belong together.
 
 Train-time loudness (proposed): a training can give every sample, `narrow_native` included, one gain drawn uniformly from -30 to 10 dB as the last step, clipped to full scale (`--loudness`, off by default, never in validation or test, also allowed with `--no-phone-line`). It stands for the level at which a device hands over the audio, an attenuation behind the decoder, so it does not pass G.711; a quiet caller, whom G.711 quantises at the low level, stays with `--gain`, the level inside the simulated call, in front of the narrowband step and on every sample but `narrow_native`. At the upper end it is mostly overdrive: of the raw 4 s train crops, about 9% get a clipped sample over the whole range and about 65% at 10 dB. Measured on Small (log-mel, GRU, three seeds each, AUC on the first 4 s of the validation clips): on audio 30 dB quieter 0.965 to 0.967 with it and 0.938 to 0.946 without, 50 dB quieter 0.947 to 0.960 and 0.866 to 0.906, and about 0.0025 lower at the original level.
+
+Train-time upsampling filters (an option, off by default: owner, 2026-12-27): a training can give every narrowband sample, `narrow_native` included, the band above 4 kHz of another upsampling filter than ours (`--upsampling`, never in validation or test, refused with `--no-phone-line`). `apply_upsampling` in `openvad_train.train.line` lowers that band by 0 to 100 dB, over an edge of 100 to 600 Hz that ends between 4 and 4.4 kHz, and rounds half of the samples to int16 behind it. It runs behind the narrowband step and in front of the loudness. The reason: our interpolator leaves the mirror image of the speech above 4 kHz (its half-band filter is at -6 dB at 4 kHz and reaches its stopband of -73.3 dB only at 4.5 kHz), and a model whose simulated narrowband calls all came through ours needs it, while production upsamples with libsamplerate `sinc_best` ([0009](0009-native-16khz-and-one-resampler.md)).
+
+The table is a one-off measurement. It decides nothing; a benchmark condition with `sinc_best` does (Open questions), so its script is not committed.
+
+- Trainings and measurement are at commit 69233023 (pull request #26).
+- The trainings are on Medium (log-mel, GRU, packet loss and loudness on, 50,000 steps), without and with `--upsampling`, three seeds each; a number is the mean over the seeds, each with its checkpoint of the best validation AUC.
+- All clips of the measurement are from the Small tier's validation split, which every tier validates on (`openvad_train.train.cache`). The test audio is 300 wide clips longer than 2 s (drawn with seed 0), taken as stored for the 16 kHz row. The real calls are the split's 62 `narrow_native` clips, cut from 55 calls and taken as stored.
+- For the 8 kHz and telephone rows our resampler decimates the test clips to 8 kHz and the filter of the row brings them back, for telephone audio behind G.711 A-law. Alkove's filter is the middle 49 taps of the impulse response of Alkove's resampler. `sinc_best` is libsamplerate through its Python binding `samplerate` (version not recorded), with no headroom in front of it, and int16 means that its output is rounded to int16.
+- With the delay of the filters removed, AUC and F1 are pooled over the model's 16 ms frames of whole clips, not over the 10 ms grid of the benchmarks. F1 is at the threshold that is best on 300 other wide clips, half of them the original 16 kHz audio, half telephone audio with our filter.
+
+| Audio | Upsampling filter | AUC without | AUC with | F1 without | F1 with |
+| --- | --- | --- | --- | --- | --- |
+| 16 kHz | none | 0.9814 | 0.9813 | 0.9116 | 0.9085 |
+| 8 kHz | ours | 0.9780 | 0.9771 | 0.9010 | 0.8973 |
+| 8 kHz | Alkove's | 0.9735 | 0.9751 | 0.8868 | 0.8932 |
+| 8 kHz | `sinc_best` | 0.9154 | 0.9760 | 0.6630 | 0.8952 |
+| 8 kHz | `sinc_best`, int16 | 0.9086 | 0.9778 | 0.7338 | 0.8994 |
+| Telephone | ours | 0.9784 | 0.9773 | 0.9048 | 0.8977 |
+| Telephone | Alkove's | 0.9757 | 0.9759 | 0.8958 | 0.8945 |
+| Telephone | `sinc_best` | 0.9186 | 0.9760 | 0.6549 | 0.8957 |
+| Telephone | `sinc_best`, int16 | 0.9222 | 0.9773 | 0.7413 | 0.8986 |
+| Real calls | the mirror's, unknown | 0.9247 | 0.9208 | 0.9751 | 0.9709 |
+
+By the rule written before the runs the option works: F1 with `sinc_best` had to stay less than 0.02 below F1 with our filter for every seed, and the largest gap is 0.0065. It is not free: mean F1 was allowed to fall by 0.005 on 16 kHz audio and on 8 kHz and telephone audio with our filter. It falls by 0.0031 and 0.0037 on the first two and by 0.0071 on telephone audio with our filter, which exceeds the limit. On the real calls AUC is lower for every seed, by 0.003 to 0.005; F1 says little there, because 95% of their frames are speech.
 
 ### Tools
 
@@ -126,6 +151,7 @@ Train-time loudness (proposed): a training can give every sample, `narrow_native
 
 ## Open questions
 
+- Whether the final model trains with `--upsampling`. The numbers above come from validation clips, so a benchmark condition with `sinc_best` decides it (owner, 2026-12-27).
 - What the production SIP stack does with a missing packet: silence, repetition, its own concealment, or closing the gap. The last one shortens the audio, so labels would move with it; neither training nor the benchmark simulates that. The owner checks it.
 - The mix: the shares of the stored codecs and `p_narrow`, including G.722 for customer-PBX trunks, but not the G.711 A-law and μ-law split of narrowband calls (next question). They stay placeholders until the gateway log query in the [build notes](../notes/build-and-hardware.md#open-questions) has run.
 - Whether the 90/10 G.711 split holds. "Almost always A-law" supports the direction, but no source gives the numbers; the same query should show PCMA against PCMU.

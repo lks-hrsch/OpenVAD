@@ -26,7 +26,7 @@ from openvad_train.dataset.labels import SAMPLES_PER_FRAME
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
 from openvad_train.dataset.packet_loss import apply_channel
 from openvad_train.dataset.parquet_io import read_parquet
-from openvad_train.train.line import Range, apply_line
+from openvad_train.train.line import Range, apply_line, apply_upsampling
 
 
 SEGMENT = 64_000  # samples, 4 s: of a train sample
@@ -61,6 +61,9 @@ class CachedSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
     pattern of a key do not depend on them. `validation` never has any (ADR 0021), so asking for one raises
     `ValueError`.
 
+    `upsampling` sends every narrowband sample of `train`, real calls too, through `apply_upsampling`, behind the
+    channel. It needs the phone line as well.
+
     `loudness` is the range of one more gain in dB, for `train` only and off by default too: the last step, on every
     band, clipped to [-1, 1]. No other draw of a key depends on it.
 
@@ -81,23 +84,27 @@ class CachedSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         gain_db: Range | None = None,
         line_noise: Range | None = None,
         low_pass: Range | None = None,
+        upsampling: bool = False,
         loudness: Range | None = None,
     ) -> None:
         if split not in ("train", "validation"):
             raise ValueError(f"split must be train or validation, got {split!r}")
         line = {"gain_db": gain_db, "line_noise": line_noise, "low_pass": low_pass}
         self._line = {name: limits for name, limits in line.items() if limits is not None}
-        if (packet_loss or self._line or loudness is not None) and split != "train":
-            raise ValueError("packet loss, gain, line noise, low-pass and loudness are for the train split only")
+        if (packet_loss or self._line or upsampling or loudness is not None) and split != "train":
+            raise ValueError(
+                "packet loss, gain, line noise, low-pass, upsampling and loudness are for the train split only"
+            )
         if not phone_line and split != "train":
             raise ValueError("validation keeps its phone line, so that all runs are judged on the same audio")
-        if not phone_line and (packet_loss or self._line):
-            raise ValueError("packet loss, gain, line noise and low-pass need the phone line")
+        if not phone_line and (packet_loss or self._line or upsampling):
+            raise ValueError("packet loss, gain, line noise, low-pass and upsampling need the phone line")
         self._phone_line = phone_line
         rows = asyncio.run(read_parquet(cache / f"{split}.parquet"))
         self._train = split == "train"
         self._seed = seed
         self._packet_loss = packet_loss
+        self._upsampling = upsampling
         self._loudness = loudness
         # NumPy and lists from here on: a forked DataLoader worker must not call into Polars' thread pool.
         self._ids = rows["sample_id"].to_list()
@@ -148,19 +155,21 @@ class CachedSegments(Dataset[tuple[torch.Tensor, torch.Tensor]]):
         audio[:length] = self._pcm[first : first + length] / 32768
         labels = self._labels[index][start // SAMPLES_PER_FRAME :][: -(-size // SAMPLES_PER_FRAME)]
         band = self._bands[index]
+        # The channel's first draw is its narrowband decision: look at it and put it back.
+        state = rng.bit_generator.state
+        narrow = band != "wide" or rng.random() < _P_NARROW
+        rng.bit_generator.state = state
         if self._line and band != "narrow_native":
-            # The channel's first draw is its narrowband decision: look at it and put it back.
-            state = rng.bit_generator.state
-            narrow = band == "narrow_leg" or rng.random() < _P_NARROW
-            rng.bit_generator.state = state
-            # The 1 keeps this stream apart from `rng`, the 2 below that of the loudness. One more stream needs another
-            # number, but not 0: NumPy pads short seeds with zeros, so that would be `rng` again.
+            # The 1 keeps this stream apart from `rng`, the 2 and 3 below those of the loudness and the upsampling. One
+            # more stream needs another number, but not 0: NumPy pads short seeds with zeros, so that would be `rng`.
             audio = apply_line(audio, narrow, np.random.default_rng([self._seed, epoch, index, 1]), **self._line)
         if self._packet_loss:
             audio, silent = apply_channel(audio, band, rng, _P_NARROW)
             labels = np.where(silent[: len(labels)], 2, labels)
         elif self._phone_line:
             audio = apply_narrowband(audio, band, rng, _P_NARROW)
+        if self._upsampling and narrow:
+            audio = apply_upsampling(audio, np.random.default_rng([self._seed, epoch, index, 3]))
         if self._loudness is not None:  # the level at which a device hands over the audio, so behind the whole call
             audio = apply_line(
                 audio, False, np.random.default_rng([self._seed, epoch, index, 2]), gain_db=self._loudness

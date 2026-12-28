@@ -14,10 +14,11 @@ import torch
 from torch.utils.data import DataLoader
 
 from openvad_train.dataset.conceal import silent_frames
+from openvad_train.dataset.config import FULL
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed, label_shift_samples
 from openvad_train.dataset.packet_loss import apply_channel, draw_loss
 from openvad_train.train.data import SEGMENT, STRIDE, CachedSegments, EpochBatches, frame_targets, pad_clips
-from openvad_train.train.line import apply_line
+from openvad_train.train.line import apply_line, apply_upsampling
 
 
 FRAMES = 250
@@ -258,7 +259,9 @@ def test_without_the_phone_line_every_sample_is_the_raw_crop_of_the_same_key(tmp
     assert changed == {"wide", "narrow_leg"}  # otherwise the option would have had nothing to leave out
 
 
-@pytest.mark.parametrize("option", [{"packet_loss": True}, *({key: value} for key, value in LINE.items())])
+@pytest.mark.parametrize(
+    "option", [{"packet_loss": True}, {"upsampling": True}, *({key: value} for key, value in LINE.items())]
+)
 def test_what_needs_the_phone_line_is_refused_without_it(tmp_path: Path, option: dict) -> None:
     cache = write_cache(tmp_path, "train", [("a", "wide", noisy(1600), ones(1600))])
     with pytest.raises(ValueError, match="need the phone line"):
@@ -278,14 +281,16 @@ def test_real_calls_keep_their_level_and_line(tmp_path: Path) -> None:
         assert line[epoch][0].numpy().tobytes() == plain[epoch][0].numpy().tobytes()
 
 
-@pytest.mark.parametrize("option", [{"packet_loss": True}, LOUDNESS, *({key: value} for key, value in LINE.items())])
+@pytest.mark.parametrize(
+    "option", [{"packet_loss": True}, {"upsampling": True}, LOUDNESS, *({key: value} for key, value in LINE.items())]
+)
 def test_validation_takes_no_packet_loss_no_loudness_and_no_line_setting(tmp_path: Path, option: dict) -> None:
     cache = write_cache(tmp_path, "validation", [("a", "wide", noisy(1600), ones(1600))])
     with pytest.raises(ValueError, match="train split only"):
         CachedSegments(cache, "validation", seed=0, **option)
 
 
-@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True, **LINE}])
+@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True, **LINE}, {"upsampling": True}])
 def test_loudness_is_one_gain_on_every_band_behind_everything_else(tmp_path: Path, options: dict) -> None:
     bands = ("wide", "narrow_leg", "narrow_native")
     cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
@@ -306,6 +311,25 @@ def test_loudness_is_one_gain_on_every_band_behind_everything_else(tmp_path: Pat
     assert -30.001 < min(gains) < -29
     assert 9 < max(gains) < 10.001
     assert abs(np.mean(gains) + 10) < 2  # uniform in dB
+
+
+def test_upsampling_is_for_every_narrowband_sample_and_no_other(tmp_path: Path) -> None:
+    bands = ("wide", "narrow_leg", "narrow_native")
+    cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
+    plain = CachedSegments(cache, "train", seed=7, packet_loss=True)
+    mixed = CachedSegments(cache, "train", seed=7, packet_loss=True, upsampling=True)
+    seen = set()
+    for key in range(24 * len(bands)):
+        epoch, index = divmod(key, len(bands))
+        (audio, targets), (before, expected_targets) = (tuple(part.numpy() for part in d[key]) for d in (mixed, plain))
+        assert targets.tolist() == expected_targets.tolist()
+        rng = np.random.default_rng([7, epoch, index])
+        rng.integers(200 + 1)  # the crop
+        narrow = bands[index] != "wide" or rng.random() < FULL.p_narrow
+        expected = apply_upsampling(before, np.random.default_rng([7, epoch, index, 3])) if narrow else before
+        assert audio.tobytes() == expected.tobytes()
+        seen.add((bands[index], narrow))
+    assert len(seen) == 4
 
 
 def test_loudness_clips_at_full_scale(tmp_path: Path) -> None:
@@ -332,7 +356,9 @@ def test_validation_starts_at_zero_and_is_seeded_by_the_sample_id(tmp_path: Path
     assert 0 < processed < len(ids)  # both kinds of draw were seen
 
 
-@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True}, LINE, LOUDNESS])
+@pytest.mark.parametrize(
+    "options", [{}, {"phone_line": False}, {"packet_loss": True, "upsampling": True}, LINE, LOUDNESS]
+)
 def test_workers_give_the_same_bytes_as_the_main_process(tmp_path: Path, options: dict) -> None:
     rows = [(f"s{i}", "wide" if i % 2 else "narrow_leg", noisy(70_000, i), ones(70_000)) for i in range(6)]
     cache = write_cache(tmp_path, "train", rows)
