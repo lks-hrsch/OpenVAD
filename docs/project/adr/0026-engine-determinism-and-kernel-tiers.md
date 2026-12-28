@@ -25,7 +25,7 @@ Engine output is bitwise identical across all kernel tiers and all machines.
 Required tests:
 
 1. Every tier available on the machine against `scalar`, bitwise.
-2. Committed golden checksums for a fixed test file, verified on every machine (and CI runner, if CI is added).
+2. Committed golden checksums for a fixed test file, verified on every machine and on the CI runner (owner, 2026-12-27).
 3. PyTorch parity per layer within the limits of [0002](0002-safetensors-weights.md), offline and streaming. The resampler has no PyTorch mirror, so tests 1 and 2 cover it.
 
 ### Kernel tiers

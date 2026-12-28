@@ -1,0 +1,9 @@
+# JUnit reports of the Tests workflow: `cargo nextest run --profile <name>` writes target/nextest/<name>/junit.xml.
+# Without `fail-fast = false` a run stops at the first failing test and the report misses the rest.
+[profile.ci]
+fail-fast = false
+junit.path = "junit.xml"
+
+[profile.ci-release]
+fail-fast = false
+junit.path = "junit.xml"
