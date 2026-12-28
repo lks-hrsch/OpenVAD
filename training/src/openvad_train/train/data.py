@@ -21,6 +21,7 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import Dataset, Sampler
 
 from openvad.model import STRIDE
+from openvad_train.dataset.config import FULL
 from openvad_train.dataset.labels import SAMPLES_PER_FRAME
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed
 from openvad_train.dataset.packet_loss import apply_channel
@@ -29,7 +30,7 @@ from openvad_train.train.line import Range, apply_line
 
 
 SEGMENT = 64_000  # samples, 4 s: of a train sample
-_P_NARROW = 0.35  # ADR 0021
+_P_NARROW = FULL.p_narrow  # ADR 0021
 
 
 def frame_targets(labels: np.ndarray, n_frames: int) -> np.ndarray:

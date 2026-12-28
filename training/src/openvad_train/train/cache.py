@@ -113,13 +113,18 @@ def _is_current(parquet: Path, pcm: Path, pointers: Path, rows: pl.DataFrame) ->
 
 
 def _to_int16(row: dict, audio: np.ndarray) -> np.ndarray:
+    """The samples as int16. The file of a kept-as-is row may end a few samples early (`load_audio` holds the limit),
+    but `publish` counts the labels from the duration: silence fills the gap where the audio would give one label fewer.
+    """
+    if row["audio_format"] != "flac_tar" and frame_count(len(audio)) != row["n_labels"]:
+        audio = np.pad(audio, (0, max(round(row["duration"] * SAMPLE_RATE) - len(audio), 0)))
     if frame_count(len(audio)) != row["n_labels"]:
         raise ValueError(f"{row['sample_id']}: {row['n_labels']} labels for {len(audio)} samples")
     return np.clip(np.rint(audio * 32768), -32768, 32767).astype("<i2")
 
 
 def _read_callhome(rows: list[dict], data_root: Path, local: Path) -> Iterator[tuple[dict, np.ndarray]]:
-    """Each of `rows`, sorted by shard and recording, with its samples: what `load_audio` returns for it.
+    """Each of `rows`, sorted by shard and recording, with what `_to_int16` makes of what `load_audio` returns for it.
 
     Polars reads a whole shard (about 450 MB, and over 1 GB of memory) for one recording in it, so a shard is copied
     to `local` first, its recordings are read one at a time, and the rows of a recording share one read of their span.

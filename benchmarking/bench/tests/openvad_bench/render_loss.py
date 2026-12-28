@@ -42,6 +42,13 @@ def test_a_file_draws_its_mean_burst_from_the_training_mixture():
     assert np.mean(np.array(bursts)[long]) == pytest.approx(fit["long"], rel=0.15)
 
 
+def test_a_burst_ends_after_one_second(monkeypatch):
+    monkeypatch.setattr(packet_loss, "draw_mean_burst", lambda rate, rng: 500.0)
+    # About 30 bursts, and without the limit 9 of 10 would be longer than it.
+    files = [lost_packets(f"f/{i}", 1200 * SECOND).tobytes() for i in range(5)]
+    assert max(len(burst) for lost in files for burst in lost.split(b"\0")) == 1000 // packet_loss.PACKET_MS
+
+
 @pytest.mark.parametrize(("n_samples", "n_packets"), [(1, 1), (320, 1), (321, 2), (639, 2), (640, 2), (641, 3)])
 def test_a_last_partial_packet_counts(n_samples, n_packets):
     assert len(lost_packets("f/1", n_samples)) == n_packets
