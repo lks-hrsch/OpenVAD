@@ -79,6 +79,7 @@ Both tests:
 - "Both groups above 0" was committed before the first training of the two compared arms (`bbd0e208`), "F1 at the threshold decides" after those trainings and before the first prediction (owner, 2026-12-22).
 - Thresholds: whole validation clips, committed with the rows before the first prediction. `--no-phone-line` changes the training audio only: validation keeps the simulated line for part of its clips in both arms, so the exported weights and the threshold of the arm without the line are chosen on such audio too.
 - Chunks of 32 ms.
+- All result figures are one-off measurements: the code that made them is on the two branches below, not in this repository's `main`, and the result files are not committed.
 - Each test trains and renders `tel5` with the packet loss of [ADR 0021](../adr/0021-telephone-channel-simulation.md) as of its training commits; the second has bursts fitted to the loss traces of the 2022 PLC Challenge.
 - The scripts are on the branches `exp/h1` and `exp/h1-repeat`, which are never merged (owner, 2026-12-24): [first test](https://github.com/lks-hrsch/OpenVAD/tree/7585b927515253dd18e8bc200b98c571b9f08136/experiments/h1), [second test](https://github.com/lks-hrsch/OpenVAD/tree/8184653577bd219f55688c879f07b10843f74561/experiments/h1-repeat). `difference.sh` prints a group; one dataset is the same `openvad_bench difference` command with one `--benchmark`. The shared `tel5` datasets were rendered again on 2026-12-24, so the simulated group now stops with "no finished run". It gives identical tables with each test's kept `tel5` datasets (`experiments/h1/prepared-tel5`, `experiments/h1-repeat/prepared-tel5` in the data folder) linked in their place.
 
@@ -90,6 +91,23 @@ Both tests:
 | Predictions | `simsamu` and `openvad-medium` on the workstation at `6dda2e53` (2026-12-22), the rest on phobos at `7585b927` (2026-12-23) | on phobos at `81846535` (2026-12-24) |
 
 `medium-50k-noline-s4` is the only run of either test that was interrupted and resumed (step 36,083).
+
+### Report fields
+
+From the `meta.json` of the 120 benchmark runs (ten checkpoints on two real and four simulated datasets per test). Predictions are not timed.
+
+| Field | Workstation (20 runs) | phobos (100 runs) |
+| --- | --- | --- |
+| CPU | AMD Ryzen 9 7900X, 12 cores | AMD Ryzen 7 7700X, 8 cores |
+| Flags | avx2, fma, avx512f, avx512bw, avx512vl, avx512_vnni present | the same |
+| Tier | n/a: the PyTorch model, not the engine | the same |
+| Kernel | 6.18.68 | 6.12.120-production+truenas |
+| Governor, boost | powersave, boost on | the same |
+| Compute threads | 1 per process | the same |
+| Pinning | one logical CPU per run | the same |
+| Load average at the start (1 min) | 8.26 to 15.36 | 1.25 to 12.79 |
+| Versions | Python 3.12.15, torch 2.14.1+cpu, numpy 2.5.5, safetensors 0.8.0 | the same |
+| `target-cpu` | not recorded | the same |
 
 ## Limit
 
