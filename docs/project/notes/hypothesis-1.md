@@ -4,7 +4,7 @@ Hypothesis 1 of [ADR 0004](../adr/0004-project-scope.md) is **not confirmed**, i
 
 - **Simulated telephone:** training with the simulated phone line (8 kHz, G.711 and packet loss) raises the F1 by 0.020 in the first test and by 0.026 in the second.
 - **Real calls:** no gain is shown. The first interval [-0.068, +0.125] is wider than the gain on simulated audio and says nothing; the second [-0.051, +0.008] excludes a gain of the simulated size (+0.026).
-- **The real calls can show little:** on Simsamu every checkpoint has a lower F1 than a detector that always says "speech", and on CallHome the checkpoints are barely above it ([Limit](#limit)).
+- **The real calls can show little:** the group holds real conversations (CallHome) and simulated emergency calls over a real telephone network (Simsamu). On Simsamu every checkpoint has a lower F1 than a detector that always says "speech", and on CallHome the checkpoints are barely above it ([Limit](#limit)).
 
 | With minus without the line | First test: Small tier, 10,000 steps | Second test: Medium tier, 50,000 steps, random loudness |
 | --- | --- | --- |
@@ -50,6 +50,8 @@ Second test:
 - **Simsamu:** neither test shows a difference. In the second, F1 is lower with the line for four of the five seeds.
 
 ## Simsamu
+
+Simsamu holds 61 simulated emergency calls by 14 intern speakers. Only the caller's side went through the telephone network, and from there through a phone loudspeaker into the microphone; the regulator speaks into the microphone directly ([datasets](datasets.md#simsamu)). [ADR 0004](../adr/0004-project-scope.md) counts it among the real calls for its telephone channel ([ADR 0020](../adr/0020-evaluation-benchmarks.md)). Its labels are speaker turns, so pauses inside a turn count as speech, which favours a detector that always says "speech".
 
 **Spread between the seeds.** Across the ten checkpoints, F1 at the threshold runs from 0.430 to 0.716 in the first test and from 0.687 to 0.798 in the second. Within one arm, the lowest and the highest seed are 0.20 to 0.24 apart in the first test and 0.07 to 0.08 apart in the second. No number of the real group can be read without this spread.
 
