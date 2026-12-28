@@ -1,17 +1,24 @@
 # Hypothesis 1: training with the simulated phone line
 
-Hypothesis 1 of [ADR 0004](../adr/0004-project-scope.md) is **not confirmed**: training with the simulated phone line (8 kHz, G.711 and packet loss) raises the F1 on simulated telephone audio, but not demonstrably on real calls. The hypothesis needs both.
+Hypothesis 1 of [ADR 0004](../adr/0004-project-scope.md) is **not confirmed**, in either of two tests. Training with the simulated phone line (8 kHz, G.711 and packet loss) raises the F1 on simulated telephone audio, but not demonstrably on real calls. The hypothesis needs both: a 95 % interval above 0 for each group.
 
-| Group | F1 at the threshold, with minus without the line | AUC, same difference |
+| Training and difference | First test | Second test |
 | --- | --- | --- |
-| Real calls | +0.0285 [-0.0682, +0.1253] | -0.0032 [-0.0450, +0.0386] |
-| Simulated telephone | +0.0202 [+0.0114, +0.0290] | +0.0134 [+0.0088, +0.0180] |
+| Training | Small tier, 10,000 steps | Medium tier, 50,000 steps, random loudness |
+| Real calls: F1 at the threshold | +0.0285 [-0.0682, +0.1253] | -0.0218 [-0.0514, +0.0079] |
+| Real calls: AUC | -0.0032 [-0.0450, +0.0386] | -0.0078 [-0.0170, +0.0013] |
+| Simulated telephone: F1 at the threshold | +0.0202 [+0.0114, +0.0290] | +0.0260 [+0.0195, +0.0325] |
+| Simulated telephone: AUC | +0.0134 [+0.0088, +0.0180] | +0.0168 [+0.0148, +0.0188] |
 
-Differences are means over five pairs of runs, one pair per seed, with the 95 % interval over the five pairs. A group is the mean over its datasets. "F1 at the threshold" decides; AUC decides nothing.
+Differences are with minus without the line, as the mean over five pairs of runs, one pair per seed. A group is the mean over its datasets. The 95 % interval joins a bootstrap over the units (calls, clips, utterances) and a t interval over the five pairs. "F1 at the threshold" decides; AUC decides nothing. F1 at 0.5 leads to the same outcome in both tests.
+
+The second test was chosen after the result of the first was read. Its [rule](https://github.com/lks-hrsch/OpenVAD/blob/8184653577bd219f55688c879f07b10843f74561/experiments/h1-repeat/rule.md) was committed before its first training. It stands beside the first result and does not replace it.
 
 ## Each dataset
 
 F1 at the threshold as the mean over five seeds, with the lowest and the highest seed.
+
+First test:
 
 | Group | Dataset | F1 without the line | F1 with the line | Difference in F1 | Difference in AUC |
 | --- | --- | --- | --- | --- | --- |
@@ -22,28 +29,57 @@ F1 at the threshold as the mean over five seeds, with the lowest and the highest
 | Simulated | `librivad-medium-tel` | 0.888 (0.877 to 0.900) | 0.908 (0.906 to 0.913) | +0.0202 [+0.0091, +0.0313] | +0.0136 [+0.0085, +0.0187] |
 | Simulated | `librivad-medium-tel5` | 0.878 (0.863 to 0.891) | 0.905 (0.901 to 0.911) | +0.0266 [+0.0131, +0.0401] | +0.0170 [+0.0118, +0.0221] |
 
-- **Simulated telephone:** every dataset improves with every seed.
-- **CallHome:** no difference that the five pairs can show.
-- **Simsamu:** the seed decides more than the training does. No number of the real group can be read without this spread.
+Second test:
 
-## Why Simsamu varies so much
+| Group | Dataset | F1 without the line | F1 with the line | Difference in F1 | Difference in AUC |
+| --- | --- | --- | --- | --- | --- |
+| Real | `simsamu` | 0.760 (0.723 to 0.798) | 0.717 (0.687 to 0.756) | -0.0433 [-0.1024, +0.0157] | -0.0145 [-0.0310, +0.0021] |
+| Real | `openvad-medium`, CallHome rows | 0.977 (0.976 to 0.978) | 0.977 (0.975 to 0.978) | -0.0003 [-0.0028, +0.0022] | -0.0012 [-0.0058, +0.0034] |
+| Simulated | `openvad-medium-tel` without CallHome | 0.842 (0.838 to 0.848) | 0.860 (0.858 to 0.862) | +0.0182 [+0.0141, +0.0223] | +0.0110 [+0.0084, +0.0135] |
+| Simulated | `openvad-medium-tel5` without CallHome | 0.829 (0.824 to 0.835) | 0.856 (0.854 to 0.859) | +0.0274 [+0.0243, +0.0305] | +0.0184 [+0.0161, +0.0208] |
+| Simulated | `librivad-medium-tel` | 0.894 (0.883 to 0.900) | 0.917 (0.913 to 0.923) | +0.0227 [+0.0097, +0.0358] | +0.0148 [+0.0114, +0.0182] |
+| Simulated | `librivad-medium-tel5` | 0.876 (0.864 to 0.882) | 0.912 (0.908 to 0.919) | +0.0357 [+0.0213, +0.0500] | +0.0230 [+0.0197, +0.0264] |
 
-Not known. One difference stands out: the 61 calls are about 15 dB quieter than the training clips of the Medium tier. The level of a file is the 90th percentile of the RMS of its 32 ms frames.
+- **Simulated telephone:** every dataset improves with every seed, in both tests.
+- **CallHome:** no difference that the five pairs can show, in either test.
+- **Simsamu:** neither test shows a difference. In the second, F1 is lower with the line for four of the five seeds.
+
+## Simsamu
+
+**Spread between the seeds.** Across the ten checkpoints, F1 at the threshold runs from 0.430 to 0.716 in the first test and from 0.687 to 0.798 in the second. Within one arm, the lowest and the highest seed are 0.20 to 0.24 apart in the first test and 0.07 to 0.08 apart in the second. No number of the real group can be read without this spread.
+
+**Loudness.** The 61 calls are about 15 dB quieter than the training clips of the Medium tier:
 
 | Audio | 10 % of the files below | Median |
 | --- | --- | --- |
 | Simsamu, 61 calls | -43.5 dBFS | -36.8 dBFS |
-| Training clips (1,500 of the Medium tier) | -28.5 dBFS | -21.7 dBFS |
+| 1,500 training clips of the Medium tier | -28.5 dBFS | -21.7 dBFS |
 
-In the Medium tier, 1.7 % of the clips are quieter than the median call. The ten runs trained on the Small tier, whose levels were not measured, and without random loudness.
+1.7 % of these clips are quieter than the median call. The first test trained without random loudness, on the Small tier, whose levels were not measured. The smaller spread of the second test fits the assumption that the low level was the reason. It does not prove it: tier, number of steps and packet loss changed as well.
+
+The levels are a one-off measurement with an uncommitted script. The level of a file is the 90th percentile of the RMS of its 32 ms frames. The calls were decoded to 16 kHz mono with ffmpeg; the clips were drawn at random from the Medium training cache.
+
+**Against the baseline.** The AUC of our checkpoints runs from 0.744 to 0.846 in the first test and from 0.848 to 0.884 in the second. In the [baseline results](baseline-results.md), on the same calls (32 ms chunks, no collar), Silero VAD 6.3 reaches 0.950 and `rms-energy`, which only reads the level of the last 20 ms, 0.875. Our models were fed the same chunks. Their thresholds are tuned on dev data, which AUC does not depend on.
 
 ## How it was measured
 
-- Runs: `small-logmel-gru-loss-s0` to `s4` (`--packet-loss`) and `small-logmel-gru-noline-s0` to `s4` (`--no-phone-line`), commit `bbd0e208`: Small tier, 10,000 steps, log-mel, GRU. The seeds of a pair are equal.
-- Scores: branch `exp/h1`, commit `7585b927`, chunks of 32 ms, on phobos and the workstation, evaluated on 2026-12-23. One threshold per checkpoint, the one with the highest F1 on the validation data at 16 kHz; rows and thresholds were committed before the first prediction.
-- The `tel5` datasets and the training use the packet loss of [ADR 0021](../adr/0021-telephone-channel-simulation.md) as of these commits.
+Both tests:
+
+- Arms: `--packet-loss` (with the line) against `--no-phone-line`, log-mel, GRU, seeds 0 to 4. The seeds of a pair are equal.
+- One threshold per checkpoint, the one with the highest F1 on our validation data at 16 kHz, whole clips. Rows and thresholds were committed before the first prediction.
+- Chunks of 32 ms.
+- Each test trains with the packet loss of [ADR 0021](../adr/0021-telephone-channel-simulation.md) as of its training commits and renders its `tel5` datasets with it. The second has bursts fitted to real calls, so the `tel5` audio differs between the tests.
 - Fearless Steps belongs to the real calls as well; it is not scored.
+- The scripts are on the branches `exp/h1` and `exp/h1-repeat`, which are never merged (owner, 2026-12-24): [first test](https://github.com/lks-hrsch/OpenVAD/tree/7585b927515253dd18e8bc200b98c571b9f08136/experiments/h1), [second test](https://github.com/lks-hrsch/OpenVAD/tree/8184653577bd219f55688c879f07b10843f74561/experiments/h1-repeat). `difference.sh` prints the two groups; a dataset alone is the same `openvad_bench difference` command with one `--benchmark`.
 
-## Second test
+| Step | First test | Second test |
+| --- | --- | --- |
+| Runs | `small-logmel-gru-loss-s0` to `s4`, `small-logmel-gru-noline-s0` to `s4` | `medium-50k-loss-s0` to `s4`, `medium-50k-noline-s0` to `s4` |
+| Training commit | `bbd0e208` (seeds 0 to 2), `6a4283f6` (seeds 3 and 4) | `e0b3db56` |
+| Predictions | `simsamu` and `openvad-medium` on the workstation at `6dda2e53` (2026-12-22), the rest on phobos at `7585b927` (2026-12-23) | on phobos at `81846535` (2026-12-24) |
 
-A follow-up with the same rule, chosen after this result was read: Medium tier, 50,000 steps and random loudness, five seeds per arm. Its rule is committed before its first training (branch `exp/h1-repeat`, `experiments/h1-repeat/rule.md`). It has no result yet, and it does not replace the first one.
+`medium-50k-noline-s4` is the only run of either test that was interrupted and resumed (step 36,083).
+
+## Limit
+
+`simsamu`, the simulated telephone datasets and the simulated phone line in training are upsampled with our own interpolator. CallHome's audio arrived at 16 kHz from its mirror, which does not document the upsampling. Neither test says how the models do behind another chosen interpolator, such as production's libsamplerate `sinc_best` ([ADR 0009](../adr/0009-native-16khz-and-one-resampler.md)).
