@@ -289,7 +289,7 @@ def test_validation_takes_no_packet_loss_no_loudness_and_no_line_setting(tmp_pat
         CachedSegments(cache, "validation", seed=0, **option)
 
 
-@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True, **LINE}])
+@pytest.mark.parametrize("options", [{}, {"phone_line": False}, {"packet_loss": True, **LINE}, {"upsampling": True}])
 def test_loudness_is_one_gain_on_every_band_behind_everything_else(tmp_path: Path, options: dict) -> None:
     bands = ("wide", "narrow_leg", "narrow_native")
     cache = write_cache(tmp_path, "train", [(b, b, noisy(96_000, i), ones(96_000)) for i, b in enumerate(bands)])
