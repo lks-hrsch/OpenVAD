@@ -21,29 +21,29 @@ The second test was chosen after the result of the first was read. Its [rule](ht
 
 ## Each dataset
 
-F1 at the threshold as the mean over five seeds, with the lowest and the highest seed.
+F1 at the threshold as the mean over five seeds, with the lowest and the highest seed. The higher mean of a row is bold ([rule](../spec/benchmark-harness.md#scoring)); it does not say that the difference is clear of 0.
 
 First test:
 
 | Group | Dataset | F1 without the line | F1 with the line | Difference in F1 | Difference in AUC |
 | --- | --- | --- | --- | --- | --- |
-| Real | `simsamu` | 0.569 (0.430 to 0.671) | 0.629 (0.519 to 0.716) | +0.0597 [-0.1343, +0.2537] | -0.0030 [-0.0867, +0.0806] |
-| Real | `openvad-medium`, CallHome rows | 0.976 (0.974 to 0.978) | 0.974 (0.973 to 0.975) | -0.0026 [-0.0057, +0.0002] | -0.0034 [-0.0128, +0.0059] |
-| Simulated | `openvad-medium-tel` without CallHome | 0.836 (0.827 to 0.841) | 0.850 (0.846 to 0.851) | +0.0138 [+0.0061, +0.0214] | +0.0096 [+0.0044, +0.0147] |
-| Simulated | `openvad-medium-tel5` without CallHome | 0.826 (0.819 to 0.832) | 0.847 (0.843 to 0.848) | +0.0204 [+0.0124, +0.0284] | +0.0135 [+0.0082, +0.0188] |
-| Simulated | `librivad-medium-tel` | 0.888 (0.877 to 0.900) | 0.908 (0.906 to 0.913) | +0.0202 [+0.0091, +0.0313] | +0.0136 [+0.0085, +0.0187] |
-| Simulated | `librivad-medium-tel5` | 0.878 (0.863 to 0.891) | 0.905 (0.901 to 0.911) | +0.0266 [+0.0131, +0.0401] | +0.0170 [+0.0118, +0.0221] |
+| Real | `simsamu` | 0.569 (0.430 to 0.671) | **0.629** (0.519 to 0.716) | +0.0597 [-0.1343, +0.2537] | -0.0030 [-0.0867, +0.0806] |
+| Real | `openvad-medium`, CallHome rows | **0.976** (0.974 to 0.978) | 0.974 (0.973 to 0.975) | -0.0026 [-0.0057, +0.0002] | -0.0034 [-0.0128, +0.0059] |
+| Simulated | `openvad-medium-tel` without CallHome | 0.836 (0.827 to 0.841) | **0.850** (0.846 to 0.851) | +0.0138 [+0.0061, +0.0214] | +0.0096 [+0.0044, +0.0147] |
+| Simulated | `openvad-medium-tel5` without CallHome | 0.826 (0.819 to 0.832) | **0.847** (0.843 to 0.848) | +0.0204 [+0.0124, +0.0284] | +0.0135 [+0.0082, +0.0188] |
+| Simulated | `librivad-medium-tel` | 0.888 (0.877 to 0.900) | **0.908** (0.906 to 0.913) | +0.0202 [+0.0091, +0.0313] | +0.0136 [+0.0085, +0.0187] |
+| Simulated | `librivad-medium-tel5` | 0.878 (0.863 to 0.891) | **0.905** (0.901 to 0.911) | +0.0266 [+0.0131, +0.0401] | +0.0170 [+0.0118, +0.0221] |
 
 Second test:
 
 | Group | Dataset | F1 without the line | F1 with the line | Difference in F1 | Difference in AUC |
 | --- | --- | --- | --- | --- | --- |
-| Real | `simsamu` | 0.760 (0.723 to 0.798) | 0.717 (0.687 to 0.756) | -0.0433 [-0.1024, +0.0157] | -0.0145 [-0.0310, +0.0021] |
-| Real | `openvad-medium`, CallHome rows | 0.977 (0.976 to 0.978) | 0.977 (0.975 to 0.978) | -0.0003 [-0.0028, +0.0022] | -0.0012 [-0.0058, +0.0034] |
-| Simulated | `openvad-medium-tel` without CallHome | 0.842 (0.838 to 0.848) | 0.860 (0.858 to 0.862) | +0.0182 [+0.0141, +0.0223] | +0.0110 [+0.0084, +0.0135] |
-| Simulated | `openvad-medium-tel5` without CallHome | 0.829 (0.824 to 0.835) | 0.856 (0.854 to 0.859) | +0.0274 [+0.0243, +0.0305] | +0.0184 [+0.0161, +0.0208] |
-| Simulated | `librivad-medium-tel` | 0.894 (0.883 to 0.900) | 0.917 (0.913 to 0.923) | +0.0227 [+0.0097, +0.0358] | +0.0148 [+0.0114, +0.0182] |
-| Simulated | `librivad-medium-tel5` | 0.876 (0.864 to 0.882) | 0.912 (0.908 to 0.919) | +0.0357 [+0.0213, +0.0500] | +0.0230 [+0.0197, +0.0264] |
+| Real | `simsamu` | **0.760** (0.723 to 0.798) | 0.717 (0.687 to 0.756) | -0.0433 [-0.1024, +0.0157] | -0.0145 [-0.0310, +0.0021] |
+| Real | `openvad-medium`, CallHome rows | **0.977** (0.976 to 0.978) | **0.977** (0.975 to 0.978) | -0.0003 [-0.0028, +0.0022] | -0.0012 [-0.0058, +0.0034] |
+| Simulated | `openvad-medium-tel` without CallHome | 0.842 (0.838 to 0.848) | **0.860** (0.858 to 0.862) | +0.0182 [+0.0141, +0.0223] | +0.0110 [+0.0084, +0.0135] |
+| Simulated | `openvad-medium-tel5` without CallHome | 0.829 (0.824 to 0.835) | **0.856** (0.854 to 0.859) | +0.0274 [+0.0243, +0.0305] | +0.0184 [+0.0161, +0.0208] |
+| Simulated | `librivad-medium-tel` | 0.894 (0.883 to 0.900) | **0.917** (0.913 to 0.923) | +0.0227 [+0.0097, +0.0358] | +0.0148 [+0.0114, +0.0182] |
+| Simulated | `librivad-medium-tel5` | 0.876 (0.864 to 0.882) | **0.912** (0.908 to 0.919) | +0.0357 [+0.0213, +0.0500] | +0.0230 [+0.0197, +0.0264] |
 
 - **Simulated telephone:** every dataset improves with every seed, in both tests.
 - **CallHome:** in the first test F1 is lower with the line for all five seeds, by 0.003 on average, and the interval just includes 0; the second shows no difference.
