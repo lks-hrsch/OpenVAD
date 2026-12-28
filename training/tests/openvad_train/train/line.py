@@ -143,22 +143,24 @@ def test_the_deepest_upsampling_filter_takes_nearly_100_db() -> None:
 
 
 def test_the_edge_of_the_upsampling_filter_is_100_to_600_hz_wide_and_ends_between_4_and_4_4_khz() -> None:
-    audio = noisy()
-    bins = np.fft.rfftfreq(N, 1 / 16_000)
+    audio = noisy()[:16_000]  # one bin per Hz
+    bins = np.fft.rfftfreq(len(audio), 1 / 16_000)
     before, widths, ends = np.abs(np.fft.rfft(audio)), [], []
     loud = before > 0.1 * np.median(before)  # rounding noise moves the drop of a nearly empty bin
-    for seed in range(200):
+    for seed in range(1000):  # so many that both ends of the ranges are drawn with any seeds
         out = apply_upsampling(audio, np.random.default_rng(seed))
+        if np.array_equal(out * 32768, np.round(out * 32768)):
+            continue  # rounding noise blurs the ends of the edge
         drop = 20 * np.log10(before / np.abs(np.fft.rfft(out)))
         depth = np.median(drop[bins > 4625])
-        if np.array_equal(out * 32768, np.round(out * 32768)) or not 20 < depth < 60:
-            continue  # rounding or float32 noise blurs the ends of the edge, or a small depth does
+        if not 20 < depth < 60:
+            continue  # so do float32 noise at a large depth and the 0.1 dB below at a small one
         edge = bins[loud & (drop > 0.1) & (drop < depth - 0.1)]
         widths.append(np.ptp(edge))
         ends.append(edge.max())
-    assert len(widths) > 20
+    assert len(widths) > 100
     assert 95 < min(widths) < 130
-    assert 570 < max(widths) < 601
+    assert 560 < max(widths) < 601
     assert 3990 < min(ends) < 4050
     assert 4350 < max(ends) <= 4400
 

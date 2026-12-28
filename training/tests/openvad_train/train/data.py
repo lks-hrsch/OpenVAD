@@ -14,6 +14,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from openvad_train.dataset.conceal import silent_frames
+from openvad_train.dataset.config import FULL
 from openvad_train.dataset.narrowband import apply_narrowband, eval_seed, label_shift_samples
 from openvad_train.dataset.packet_loss import apply_channel, draw_loss
 from openvad_train.train.data import SEGMENT, STRIDE, CachedSegments, EpochBatches, frame_targets, pad_clips
@@ -324,7 +325,7 @@ def test_upsampling_is_for_every_narrowband_sample_and_no_other(tmp_path: Path) 
         assert targets.tolist() == expected_targets.tolist()
         rng = np.random.default_rng([7, epoch, index])
         rng.integers(200 + 1)  # the crop
-        narrow = bands[index] != "wide" or rng.random() < 0.35
+        narrow = bands[index] != "wide" or rng.random() < FULL.p_narrow
         expected = apply_upsampling(before, np.random.default_rng([7, epoch, index, 3])) if narrow else before
         assert audio.tobytes() == expected.tobytes()
         seen.add((bands[index], narrow))
