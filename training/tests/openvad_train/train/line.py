@@ -107,8 +107,9 @@ def test_upsampling_keeps_the_speech_band_and_empties_the_band_above_it_by_a_ran
     audio = resample_only(noisy())
     bins = np.fft.rfftfreq(N, 1 / 16_000)
     speech, above = (bins > 100) & (bins < 3300), bins > 4625
+    behind_edge = (bins > 4400) & (bins < 4625)
     power = np.abs(np.fft.rfft(audio)) ** 2
-    drops, rounded = [], 0
+    drops, rounded, compared = [], 0, 0
     for seed in range(200):
         out = apply_upsampling(audio, np.random.default_rng(seed))
         assert out.dtype == np.float32
@@ -119,6 +120,11 @@ def test_upsampling_keeps_the_speech_band_and_empties_the_band_above_it_by_a_ran
             rounded += 1
         else:
             drops.append(10 * np.log10(power[above].sum() / after[above].sum()))
+            if drops[-1] < 40:  # beyond that float32 limits what is measured above 4,625 Hz
+                edge_drop = 10 * np.log10(power[behind_edge].sum() / after[behind_edge].sum())
+                assert abs(edge_drop - drops[-1]) < 0.1  # the edge ends at 4.4 kHz at the latest
+                compared += 1
+    assert compared > 20
     assert 70 <= rounded <= 130
     assert -0.1 < min(drops) < 5
     assert max(drops) > 50  # float32 itself ends the drop somewhere below that
