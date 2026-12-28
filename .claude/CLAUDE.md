@@ -104,6 +104,7 @@ Details and machine tables: `docs/project/notes/build-and-hardware.md`.
 ## Design records
 
 - Design decisions are ADRs, one decision per record. Before writing or changing one, read `docs/project/adr/README.md` for the status values and the rule that only the owner changes a status.
+- A number that an ADR decision rests on comes from code committed in the same pull request; the record names that code (owner, 2026-12-23). Mark every other measured number as a one-off measurement and say how it was made.
 - New specs go to `docs/project/spec/`, never `docs/superpowers/`. Implementation plans stay uncommitted in `.superpowers/plan/`.
 - `docs/shared/acronyms.tex` is the single source of truth for acronyms. Every new acronym gets `short`, `long` and `definition` there.
 
