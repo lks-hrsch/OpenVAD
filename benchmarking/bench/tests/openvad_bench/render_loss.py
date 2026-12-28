@@ -120,8 +120,11 @@ def test_an_unknown_law_is_an_error_short_or_long(n, law):
 def test_the_input_is_not_modified():
     x = voiced()
     before = x.copy()
-    render_loss.render(x, "A", lost_packets("f/1", len(x)))
+    lost = np.zeros(len(x) // PACKET, bool)
+    lost[40:42] = True
+    rendered = render_loss.render(x, "A", lost)
     assert np.array_equal(x, before)
+    assert not np.array_equal(rendered, render.render(x, "A"))  # the loss reached the audio
 
 
 @pytest.mark.parametrize(("n", "packets"), [(0, 1), (40, 0), (40, 2), (321, 1)])

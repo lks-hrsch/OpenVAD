@@ -3,9 +3,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Where the probabilities of both rows lie in the audio, and what `alkove-8k` waits for, against the real package."""
+"""Where the probabilities of both rows lie in the audio, which values they are, and what `alkove-8k` waits for, against
+the real package.
+"""
 
 import os
+import tomllib
 from pathlib import Path
 
 import alkove
@@ -15,6 +18,7 @@ from openvad_bench_driver import stream_file
 
 from openvad_adapter_alkove import SYSTEMS, make_detector
 from openvad_adapter_alkove._placement import end_sample, lookahead_ms, step_samples
+from openvad_adapter_alkove.adapter import VERSION
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +40,21 @@ def audio(rate: int) -> np.ndarray:
     rng = np.random.default_rng(5)
     level = np.repeat(rng.uniform(0.001, 0.3, 20), rate // 10)
     return (level * rng.standard_normal(len(level))).astype(np.float32)
+
+
+def test_the_installed_package_is_the_stated_version():
+    assert alkove.__version__ == VERSION == tomllib.loads((ROOT / "system.toml").read_text())["version"]
+
+
+@pytest.mark.parametrize("row", SYSTEMS)
+def test_a_row_emits_the_packages_raw_speech_value_of_each_step(row):
+    """`alkove.process` takes the whole file and scores more steps than the stream, which leaves the end unscored."""
+    det, x = detector(row), audio(RATES[row])
+    trace = alkove.process(det._models, x, rate=RATES[row], cue=True, trace=True).trace["cue"]
+    got = [prob for _, prob in det.push(x)]
+    assert len(got) > 60
+    assert any(0.1 < prob < 0.9 for prob in got), "0 and 1 would hide a changed value"
+    assert got == [step["speech"] for step in trace[: len(got)]]
 
 
 def test_the_numbers_of_both_rates():
