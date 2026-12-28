@@ -108,14 +108,17 @@ def test_upsampling_keeps_the_speech_band_and_empties_the_band_above_it_by_a_ran
     bins = np.fft.rfftfreq(N, 1 / 16_000)
     speech, above = (bins > 100) & (bins < 3400), bins > 4625  # the edge begins at 3.4 kHz at the earliest
     behind_edge = (bins > 4400) & (bins < 4625)
-    power = np.abs(np.fft.rfft(audio)) ** 2
+    spectrum = np.fft.rfft(audio)
+    power = np.abs(spectrum) ** 2
     drops, rounded, compared = [], 0, 0
     for seed in range(200):
         out = apply_upsampling(audio, np.random.default_rng(seed))
         assert out.dtype == np.float32
         assert len(out) == N
+        # complex, not only the power: a delay would move the speech against its labels
+        change = np.abs(np.fft.rfft(out) - spectrum)[speech] ** 2
+        assert change.sum() < 1e-6 * power[speech].sum()
         after = np.abs(np.fft.rfft(out)) ** 2
-        assert abs(10 * np.log10(after[speech].sum() / power[speech].sum())) < 0.01
         if np.array_equal(out * 32768, np.round(out * 32768)):  # its rounding noise fills the band again
             rounded += 1
         else:
@@ -127,7 +130,16 @@ def test_upsampling_keeps_the_speech_band_and_empties_the_band_above_it_by_a_ran
     assert compared > 20
     assert 70 <= rounded <= 130
     assert -0.1 < min(drops) < 5
-    assert max(drops) > 50  # float32 itself ends the drop somewhere below that
+    assert max(drops) > 50  # our interpolator has emptied the band already, so float32 ends the drop near there
+
+
+def test_the_deepest_upsampling_filter_takes_nearly_100_db() -> None:
+    audio = noisy()  # full band, so that float32 leaves room for the whole range
+    above = np.fft.rfftfreq(N, 1 / 16_000) > 4625
+    power = (np.abs(np.fft.rfft(audio)) ** 2)[above].sum()
+    outs = [apply_upsampling(audio, np.random.default_rng(seed)) for seed in range(200)]
+    drops = [10 * np.log10(power / (np.abs(np.fft.rfft(out)) ** 2)[above].sum()) for out in outs]
+    assert 90 < max(drops) < 101
 
 
 @pytest.mark.parametrize("rms", [0.0, 0.05, 1.0])
@@ -135,8 +147,10 @@ def test_the_result_is_new_finite_float32_within_full_scale(rms: float) -> None:
     audio = np.clip(noisy(rms), -1, 1)
     before = audio.tobytes()
     for seed in range(20):
-        out = apply_line(audio, True, np.random.default_rng(seed), **ALL)
-        assert (out.dtype, out.shape) == (np.float32, (N,))
-        assert np.isfinite(out).all()
-        assert np.abs(out).max() <= 1
+        line = apply_line(audio, True, np.random.default_rng(seed), **ALL)
+        for out in (line, apply_upsampling(audio, np.random.default_rng(seed))):
+            assert (out.dtype, out.shape) == (np.float32, (N,))
+            assert np.isfinite(out).all()
+            assert np.abs(out).max() <= 1
+            assert not np.shares_memory(out, audio)
     assert audio.tobytes() == before
