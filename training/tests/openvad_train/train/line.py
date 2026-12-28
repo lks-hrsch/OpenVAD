@@ -142,6 +142,23 @@ def test_the_deepest_upsampling_filter_takes_nearly_100_db() -> None:
     assert 90 < max(drops) < 101
 
 
+def test_the_edge_of_the_upsampling_filter_is_100_to_600_hz_wide() -> None:
+    audio = noisy()
+    bins = np.fft.rfftfreq(N, 1 / 16_000)
+    before, widths = np.abs(np.fft.rfft(audio)), []
+    loud = before > 0.1 * np.median(before)  # rounding noise moves the drop of a nearly empty bin
+    for seed in range(200):
+        out = apply_upsampling(audio, np.random.default_rng(seed))
+        drop = 20 * np.log10(before / np.abs(np.fft.rfft(out)))
+        depth = np.median(drop[bins > 4625])
+        if np.array_equal(out * 32768, np.round(out * 32768)) or not 20 < depth < 60:
+            continue  # rounding or float32 noise blurs the ends of the edge, or a small depth does
+        widths.append(np.ptp(bins[loud & (drop > 0.1) & (drop < depth - 0.1)]))
+    assert len(widths) > 20
+    assert 95 < min(widths) < 130
+    assert 570 < max(widths) < 601
+
+
 @pytest.mark.parametrize("rms", [0.0, 0.05, 1.0])
 def test_the_result_is_new_finite_float32_within_full_scale(rms: float) -> None:
     audio = np.clip(noisy(rms), -1, 1)
